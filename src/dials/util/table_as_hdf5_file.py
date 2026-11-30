@@ -11,6 +11,11 @@ from dxtbx import flumpy
 import dials_array_family_flex_ext
 from dials.array_family import flex
 
+
+def compression() -> hdf5plugin.Bitshuffle:
+    return hdf5plugin.Bitshuffle(cname="lz4")
+
+
 dials_to_nx_names = {
     "id": "id",
     "partial_id": "reflection_id",
@@ -60,40 +65,66 @@ dials_to_nx_names_split = {
 }
 
 
-def validate_format(handle):
-    # this is to validate that a h5 file contains the relevant spec to be successfully read
-    # expected hierarchy /dials/{process name}/{data group id}/{data arrays}
-    # with each {data group id} having identifiers and experiment_ids as attributes plus data arrays
-    if "dials" not in handle:
+def validate_format_return_groups(handle):
+    """
+    Validate that a h5 file contains the relevant spec to be successfully read
+    For version 1, expected hierarchy /dials/{process name}/{data group id}/{data arrays}
+    with each {data group id} having identifiers and experiment_ids as attributes plus data arrays
+    i.e. multi-sweep data can be stored as separate groups.
+
+    This function returns the groups (i.e. reflection tables), so that they can be iterated over and
+    optionally combined into a single table in memory.
+    """
+    if (
+        "file_type" not in handle.attrs
+        or handle.attrs["file_type"] != "dials_processed_data"
+        or "file_version" not in handle.attrs
+    ):
         raise ValueError(
-            "Unable to understand h5 file as dials data format (no /dials at the top level)"
+            "h5 file not recognised as DIALS processed data format (requires file_type attribute == dials_processed_data) and file_version attribute."
         )
-    group = handle["dials"]
-    if not isinstance(group, h5py.Group):
-        raise ValueError(f"Expecting a HDF5 Group at {group.name}")
-    if not len(group):
-        raise ValueError("No data groups found in the file under /dials")
-    for d in group.values():
-        if not isinstance(d, h5py.Group):
+    if handle.attrs["file_version"] == 1:
+        if "dials" not in handle:
             raise ValueError(
-                f"Expecting a HDF5 Group at {d.name} (second level of file)"
+                "Unable to understand h5 file as dials data format (no /dials at the top level)"
             )
-        if not len(d):
-            raise ValueError(f"No data groups found in the file under {d}")
-        for g in d.values():
-            if not isinstance(g, h5py.Group):
+        group = handle["dials"]
+        if not isinstance(group, h5py.Group):
+            raise ValueError(f"Expecting a HDF5 Group at {group.name}")
+        if not len(group):
+            raise ValueError("No data groups found in the file under /dials")
+        for d in group.values():
+            if not isinstance(d, h5py.Group):
                 raise ValueError(
-                    f"Expecting a HDF5 Group at {g.name} (third level of file)"
+                    f"Expecting a HDF5 Group at {d.name} (second level of file)"
                 )
-            # Note we allow empty tables to be stored, so no check on len(g) here
-            if "identifiers" not in g.attrs:  # Note this list is allowed to be empty
-                raise ValueError(
-                    f"No 'identifiers' attribute found in the group {g.name}"
-                )
-            if "experiment_ids" not in g.attrs:  # Note this list is allowed to be empty
-                raise ValueError(
-                    f"No 'experiment_ids' attribute found in the group {g.name}"
-                )
+            if not len(d):
+                raise ValueError(f"No data groups found in the file under {d}")
+            for g in d.values():
+                if not isinstance(g, h5py.Group):
+                    raise ValueError(
+                        f"Expecting a HDF5 Group at {g.name} (third level of file)"
+                    )
+                # Note we allow empty tables to be stored, so no check on len(g) here
+                if (
+                    "identifiers" not in g.attrs
+                ):  # Note this list is allowed to be empty
+                    raise ValueError(
+                        f"No 'identifiers' attribute found in the group {g.name}"
+                    )
+                if (
+                    "experiment_ids" not in g.attrs
+                ):  # Note this list is allowed to be empty
+                    raise ValueError(
+                        f"No 'experiment_ids' attribute found in the group {g.name}"
+                    )
+        # Get the group containing the reflection data
+        g = handle["dials"]
+        # get the last group at the second level, i.e. the most recent entry
+        g = g[list(g.keys())[-1]]
+        return g
+    else:
+        raise ValueError(f"file_version {handle.attrs['file_version']} not recognised")
 
 
 class ReflectionListEncoder(object):
@@ -106,6 +137,9 @@ class ReflectionListEncoder(object):
         second_level_name: str = "processing",
     ) -> None:
         """Encode each reflection table to data in a hdf5 group."""
+
+        handle.attrs["file_type"] = "dials_processed_data"
+        handle.attrs["file_version"] = 1
 
         # Create the reflection data group if it hasn't already been created
         if "dials" in handle:
@@ -160,7 +194,11 @@ class ReflectionListEncoder(object):
                 s = data.size()
                 this_data = flumpy.to_numpy(data.as_int()).reshape(s, 6)
                 group.create_dataset(
-                    key, data=this_data, shape=this_data.shape, dtype=this_data.dtype
+                    key,
+                    data=this_data,
+                    shape=this_data.shape,
+                    dtype=this_data.dtype,
+                    compression=compression(),
                 )
             elif isinstance(data, flex.std_string):
                 this_data = [s.encode("utf-8") for s in data]
@@ -168,7 +206,11 @@ class ReflectionListEncoder(object):
             else:
                 this_data = flumpy.to_numpy(data)
                 group.create_dataset(
-                    key, data=this_data, shape=this_data.shape, dtype=this_data.dtype
+                    key,
+                    data=this_data,
+                    shape=this_data.shape,
+                    dtype=this_data.dtype,
+                    compression=compression(),
                 )
             # Create references to the data in the NXReflections group
             ref_dtype = h5py.special_dtype(ref=h5py.RegionReference)
@@ -189,14 +231,14 @@ class ReflectionListEncoder(object):
         panel = data.panels()
         bbox = data.bounding_boxes()
         data = flumpy.to_numpy(sbdata)
-        lz4 = hdf5plugin.LZ4()
+        bitshuffle = compression()
         sbox_group = group.create_group(key)
         sbox_group.create_dataset(
             "shoebox_data",
             data=data,
             shape=data.shape,
             dtype=data.dtype,
-            compression=lz4,
+            compression=bitshuffle,
         )
         data = flumpy.to_numpy(bg)
         sbox_group.create_dataset(
@@ -204,7 +246,7 @@ class ReflectionListEncoder(object):
             data=data,
             shape=data.shape,
             dtype=data.dtype,
-            compression=lz4,
+            compression=bitshuffle,
         )
         data = flumpy.to_numpy(mask)
         sbox_group.create_dataset(
@@ -212,7 +254,7 @@ class ReflectionListEncoder(object):
             data=data,
             shape=data.shape,
             dtype=data.dtype,
-            compression=lz4,
+            compression=bitshuffle,
         )
         s = bbox.size()
         this_data = flumpy.to_numpy(bbox.as_int()).reshape(s, 6)
@@ -221,11 +263,15 @@ class ReflectionListEncoder(object):
             data=this_data,
             shape=this_data.shape,
             dtype=this_data.dtype,
-            compression=lz4,
+            compression=bitshuffle,
         )
         data = flumpy.to_numpy(panel)
         sbox_group.create_dataset(
-            "panel", data=data, shape=data.shape, dtype=data.dtype, compression=lz4
+            "panel",
+            data=data,
+            shape=data.shape,
+            dtype=data.dtype,
+            compression=bitshuffle,
         )
 
     @staticmethod
@@ -237,7 +283,7 @@ class ReflectionListEncoder(object):
         The per-frame arrays vary in length from row to row, so they are stored
         concatenated, alongside the number of frames of each row.
         """
-        lz4 = hdf5plugin.LZ4()
+        bitshuffle = compression()
         fss_group = group.create_group(key)
         arrays = dict(
             zip(
@@ -253,7 +299,7 @@ class ReflectionListEncoder(object):
                 data=this_data,
                 shape=this_data.shape,
                 dtype=this_data.dtype,
-                compression=lz4,
+                compression=bitshuffle,
             )
 
 
@@ -264,16 +310,13 @@ class ReflectionListDecoder(object):
     def decode(handle: h5py.File) -> List[flex.reflection_table]:
         """Decode the data to a list of reflection tables."""
 
-        validate_format(handle)  # raises ValueError if not conforming to expected spec.
-
-        # Get the group containing the reflection data
-        g = handle["dials"]
-        # get the last group at the second level, i.e. the most recent entry
-        g = g[list(g.keys())[-1]]
+        data_groups = validate_format_return_groups(
+            handle
+        )  # raises ValueError if not conforming to expected spec.
 
         # Create the list of reflection tables
         tables = []
-        for dataset in g.values():
+        for dataset in data_groups.values():
             table = flex.reflection_table([])
             identifiers = dataset.attrs["identifiers"]
             experiment_ids = dataset.attrs["experiment_ids"]
@@ -388,7 +431,7 @@ class HDF5TableFile:
     def __init__(self, filename: str, mode="w") -> None:
         """Open the file with the given mode."""
         # h5py raises OSError if not a hdf5 file
-        self._handle = h5py.File(filename, mode)
+        self._handle = h5py.File(filename, mode, libver="latest")
 
     def close(self) -> None:
         """Close the file."""
