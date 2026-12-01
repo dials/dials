@@ -387,6 +387,15 @@ def test_reindex_reference_file_enantiomorph(dials_data, tmp_path):
         P4_reindexed["miller_index"]
     )
 
+    # A change_of_basis_op= is refused, as it is determined by the reference
+    result = subprocess.run(
+        commands + ["change_of_basis_op=a,-b,-c"], cwd=tmp_path, capture_output=True
+    )
+    assert result.returncode
+    assert b"cannot be given together with a reference" in (
+        result.stdout + result.stderr
+    )
+
     # A conflicting space_group= is refused
     commands.append("space_group=P43")
     result = subprocess.run(commands, cwd=tmp_path, capture_output=True)

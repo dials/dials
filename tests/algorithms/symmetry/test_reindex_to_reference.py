@@ -72,3 +72,17 @@ def test_determine_reindex_operator_against_reference_same_laue_group():
     )
     with pytest.raises(Sorry):
         determine_reindex_operator_against_reference(data[0], reference)
+
+
+@pytest.mark.parametrize("space_group", ["P4", "P1"])
+def test_determine_reindex_operator_against_reference_no_overlap(space_group):
+    """Test that a reference with no reflections in common is rejected, whether
+    or not there are alternative indexing operators to test."""
+    data, _ = generate_test_data(
+        space_group=sgtbx.space_group_info(symbol=space_group).group(),
+        sample_size=1,
+    )
+    low_resolution = data[0].resolution_filter(d_min=3)
+    high_resolution = data[0].resolution_filter(d_max=2.9)
+    with pytest.raises(Sorry, match="no reflections in common"):
+        determine_reindex_operator_against_reference(high_resolution, low_resolution)

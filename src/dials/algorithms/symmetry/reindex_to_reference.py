@@ -54,44 +54,48 @@ reindex against a reference dataset if both datasets have the same Laue group.""
     twin_ops = [sgtbx.change_of_basis_op(op.operator.as_xyz()) for op in twin_ops]
 
     if twin_ops:
-        correlations = []
         logger.info(
             "Possible twin operators identified for space group %s:"
             % test_miller_set.space_group().info()
         )
         for op in twin_ops:
             logger.info(op)
-        # Loop through twin operators, calculating cc between two datasets
-        cc = test_miller_set.correlation(
+    else:
+        logger.info("No twin operators found")
+
+    # Always compare with the reference, even if there are no twin operators,
+    # so that the agreement with the reference is reported, and a reference
+    # with no reflections in common with the test dataset is caught.
+    candidate_ops = [sgtbx.change_of_basis_op("a,b,c")] + twin_ops
+    correlations = [
+        test_miller_set.change_basis(op).correlation(
             reference_miller_set, assert_is_similar_symmetry=False
         )
-        correlations.append(cc.coefficient())
-        for op in twin_ops:
-            reindexed = test_miller_set.change_basis(op)
-            cc = reindexed.correlation(
-                reference_miller_set, assert_is_similar_symmetry=False
-            )
-            correlations.append(cc.coefficient())
+        for op in candidate_ops
+    ]
+    if all(cc.n() == 0 for cc in correlations):
+        raise Sorry(
+            """The test and reference datasets have no reflections in common.
+Check that the resolution ranges of the datasets overlap."""
+        )
 
-        # print out table of results and choose best
-        header = ["Reindex op", "CC to reference"]
-        rows = [["a, b, c (no reindex)", f"{correlations[0]:.5f}"]]
-        for i, op in enumerate(twin_ops):
-            rows.append([str(op), f"{correlations[i + 1]:.5f}"])
-        logger.info(dials.util.tabulate(rows, header))
+    # print out table of results and choose best
+    header = ["Reindex op", "CC to reference", "N compared"]
+    rows = []
+    for op, cc in zip(candidate_ops, correlations):
+        label = "a, b, c (no reindex)" if op.is_identity_op() else str(op)
+        rows.append([label, f"{cc.coefficient():.5f}", str(cc.n())])
+    logger.info(dials.util.tabulate(rows, header))
 
-        best_solution_idx = correlations.index(max(correlations))
-        logger.info("\nOutcome of analysis against reference dataset:")
-        if best_solution_idx == 0:
-            logger.info("No reindexing required \n")
-            change_of_basis_op = sgtbx.change_of_basis_op("a,b,c")
-        else:
-            logger.info(
-                f"Reindexing required with the twin operator:{twin_ops[best_solution_idx - 1].as_hkl()}\n"
-            )
-            change_of_basis_op = twin_ops[best_solution_idx - 1]
+    coefficients = [cc.coefficient() for cc in correlations]
+    best_solution_idx = coefficients.index(max(coefficients))
+    change_of_basis_op = candidate_ops[best_solution_idx]
+    logger.info("\nOutcome of analysis against reference dataset:")
+    if best_solution_idx == 0:
+        logger.info("No reindexing required \n")
     else:
-        logger.info("No twin operators found, no reindexing required \n")
-        change_of_basis_op = sgtbx.change_of_basis_op("a,b,c")
+        logger.info(
+            f"Reindexing required with the twin operator:{change_of_basis_op.as_hkl()}\n"
+        )
 
     return change_of_basis_op

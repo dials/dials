@@ -146,6 +146,16 @@ def run(args=None):
         return
     if params.change_of_basis_op is None:
         raise Sorry("Please provide a change_of_basis_op.")
+    if (
+        (params.reference.file or params.reference.reflections)
+        and params.change_of_basis_op is not Auto
+        and not sgtbx.change_of_basis_op(params.change_of_basis_op).is_identity_op()
+    ):
+        raise Sorry(
+            "A change_of_basis_op cannot be given together with a reference "
+            "dataset, as the change of basis operator is determined by "
+            "comparison with the reference."
+        )
 
     reference_crystal = None
     reference_space_group = None
