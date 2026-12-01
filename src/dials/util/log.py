@@ -4,6 +4,7 @@ import logging.config
 import os
 import sys
 import time
+from datetime import datetime
 
 try:
     from colorlog import ColoredFormatter
@@ -13,15 +14,32 @@ except ImportError:
 
 # https://stackoverflow.com/questions/25194864/python-logging-time-since-start-of-program/25196134#25196134
 class DialsLogfileFormatter:
-    """A formatter for log files that prepends messages with the elapsed time
-    or messages at warning level or above with 'WARNING:'"""
+    """A formatter for log files that prepends messages with the elapsed time,
+    an RFC3339 timestamp, or messages at warning level or above with 'WARN:'"""
 
-    def __init__(self, timed):
+    def __init__(self, timed, timestamp=False):
         self.timed = timed
+        # The timestamp can also be enabled by the DIALS_LOG_TIMESTAMP
+        # environment variable.
+        self.timestamp = bool(timestamp) or bool(os.environ.get("DIALS_LOG_TIMESTAMP"))
         self.start_time = time.time()
         self.prefix = ""
 
     def format(self, record):
+        if self.timestamp:
+            # Prepend the RFC3339 timestamp (local time, with UTC offset) of
+            # when the message was logged, e.g. 2026-12-01T09:03:39+02:00,
+            # to every line of the message.
+            prefix = (
+                datetime.fromtimestamp(record.created)
+                .astimezone()
+                .isoformat(timespec="seconds")
+                + " "
+            )
+            if record.levelno >= logging.WARNING:
+                prefix += "WARN: "
+            msg = record.getMessage()
+            return (prefix + msg).replace("\n", "\n" + prefix)
         if self.timed:
             elapsed_seconds = record.created - self.start_time
             prefix = f"{elapsed_seconds:6.1f}: "

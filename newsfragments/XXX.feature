@@ -1,0 +1,1 @@
+DialsLogfileFormatter can now prepend log file lines with the RFC3339 timestamp (local time, with UTC offset) of when they were logged, e.g. 2026-12-01T09:03:39+02:00, enabled by the timestamp option or the DIALS_LOG_TIMESTAMP environment variable.
