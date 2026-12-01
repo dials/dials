@@ -79,11 +79,22 @@ reference {
     .help = "A file containing a reference set of intensities e.g. MTZ/cif, or a"
             "file from which a reference set of intensities can be calculated"
             "e.g. .pdb or .cif . The reference must have the same Laue group"
-            "as the input data. The space group of the reference file will be"
-            "used (e.g. if it is the enantiomorph of the input space group)."
-            "If an indexing ambiguity is present,"
+            "and a similar unit cell to the input data. The space group of the"
+            "reference file will be used (e.g. if it is the enantiomorph of"
+            "the input space group). If an indexing ambiguity is present,"
             "the input data will be reindexed to be consistent with the"
             "indexing mode of this reference file."
+    .expert_level = 2
+  relative_length_tolerance = 0.05
+    .type = float(value_min=0)
+    .help = "Relative tolerance for comparing the unit cell lengths of the"
+            "reference file with those of the reindexed input data."
+    .expert_level = 2
+  absolute_angle_tolerance = 2
+    .type = float(value_min=0)
+    .help = "Absolute tolerance (in degrees) for comparing the unit cell"
+            "angles of the reference file with those of the reindexed input"
+            "data."
     .expert_level = 2
   include scope dials.util.reference.reference_phil_str
 }
@@ -227,6 +238,26 @@ experiments file must also be specified with the option: reference.experiments= 
         change_of_basis_op = change_of_basis_op_against_reference(
             experiments, reflections, reference_miller_set
         )
+        # Only the indexing ambiguities of the input lattice are tested, so a
+        # reference in a different setting (e.g. with permuted axes) would give
+        # a meaningless result. Check that the unit cells agree after reindexing.
+        reindexed_cell = determine_best_unit_cell(experiments).change_basis(
+            change_of_basis_op
+        )
+        if not reference_miller_set.unit_cell().is_similar_to(
+            reindexed_cell,
+            relative_length_tolerance=params.reference.relative_length_tolerance,
+            absolute_angle_tolerance=params.reference.absolute_angle_tolerance,
+        ):
+            raise Sorry(
+                f"The unit cell of the reference file "
+                f"{reference_miller_set.unit_cell()} is not similar to the unit "
+                f"cell of the reindexed input data {reindexed_cell}.\n"
+                "The reference may be in a different setting, or may not be "
+                "isomorphous with the input data. The tolerances can be changed "
+                "with reference.relative_length_tolerance= and "
+                "reference.absolute_angle_tolerance="
+            )
         # The reference may be in a different space group with the same Laue
         # group (e.g. the enantiomorph), in which case its space group is used.
         if (

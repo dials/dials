@@ -394,3 +394,25 @@ def test_reindex_reference_file_enantiomorph(dials_data, tmp_path):
     assert b"does not match space group from reference file" in (
         result.stdout + result.stderr
     )
+
+    # A reference with a dissimilar unit cell (e.g. in a different setting) is
+    # refused, unless the tolerances are relaxed
+    a, b, c, alpha, beta, gamma = intensities.unit_cell().parameters()
+    intensities.customized_copy(
+        unit_cell=(a, b, 1.1 * c, alpha, beta, gamma)
+    ).as_mtz_dataset(column_root_label="I").mtz_object().write(
+        str(tmp_path / "reference_long_c.mtz")
+    )
+    commands = [
+        shutil.which("dials.reindex"),
+        "P4.refl",
+        "P4.expt",
+        "reference.file=reference_long_c.mtz",
+    ]
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert result.returncode
+    assert b"is not similar to the unit cell" in (result.stdout + result.stderr)
+
+    commands.append("reference.relative_length_tolerance=0.15")
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
