@@ -50,3 +50,25 @@ def test_determine_reindex_operator_against_reference():
     )
     cb_op = determine_reindex_operator_against_reference(data[0], data[0])
     assert cb_op.as_abc() == "a,b,c"
+
+
+def test_determine_reindex_operator_against_reference_same_laue_group():
+    """Test reindexing against a reference in a different space group with the
+    same Laue group, e.g. the enantiomorph."""
+    data, _ = generate_test_data(
+        space_group=sgtbx.space_group_info(symbol="P41").group(), sample_size=1
+    )
+    reference = (
+        data[0]
+        .change_basis("a,-b,-c")
+        .customized_copy(space_group_info=sgtbx.space_group_info(symbol="P43"))
+    )
+    cb_op = determine_reindex_operator_against_reference(data[0], reference)
+    assert cb_op.as_abc() == "a,-b,-c"
+
+    # A reference with a different Laue group is rejected
+    reference = data[0].customized_copy(
+        space_group_info=sgtbx.space_group_info(symbol="P422")
+    )
+    with pytest.raises(Sorry):
+        determine_reindex_operator_against_reference(data[0], reference)

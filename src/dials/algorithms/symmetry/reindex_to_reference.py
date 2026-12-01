@@ -32,13 +32,17 @@ def determine_reindex_operator_against_reference(test_miller_set, reference_mill
       cctbx.sgtbx.change_of_basis_op: The change of basis operator which should be
       applied to the test dataset to give consistent indexing with the reference.
     """
+    # The comparison of intensities only requires that both datasets share the
+    # same Laue group (in the same setting), so that e.g. a reference in the
+    # enantiomorphic space group can be used.
     if (
-        reference_miller_set.space_group().type().number()
-        != test_miller_set.space_group().type().number()
+        reference_miller_set.space_group().build_derived_laue_group()
+        != test_miller_set.space_group().build_derived_laue_group()
     ):
         raise Sorry(
-            """Space groups are not equal. Can only reindex against a
-reference dataset if both dataset are in the same spacegroup."""
+            f"""The Laue groups of the input ({test_miller_set.space_group_info()}) and
+reference ({reference_miller_set.space_group_info()}) datasets are not equal. Can only
+reindex against a reference dataset if both datasets have the same Laue group."""
         )
 
     # Work around surprising behaviour of common_sets, as reported in
