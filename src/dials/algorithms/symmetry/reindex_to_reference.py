@@ -21,7 +21,8 @@ def determine_reindex_operator_against_reference(test_miller_set, reference_mill
     space group is checked to see if any reindexing may be required to give
     consistent indexing between both datasets. If possible twin operators exist,
     the different indexing options are tested against the reference set, using
-    the correlation between datasets as the test.
+    the correlation between datasets as the test. Both datasets are merged and
+    compared in the asymmetric unit, so either may be merged or unmerged.
 
 
     Args:
@@ -63,14 +64,25 @@ reindex against a reference dataset if both datasets have the same Laue group.""
     else:
         logger.info("No twin operators found")
 
+    # Compare merged intensities in the asymmetric unit, as in dials.cosym, so
+    # that every observation contributes and each candidate operator is scored
+    # on the same set of unique reflections. Unmerged data keep their observed
+    # indices, which would otherwise only match the reference if they happened
+    # to lie in its asymmetric unit.
+    test_merged = test_miller_set.as_non_anomalous_array().merge_equivalents().array()
+    reference_merged = (
+        reference_miller_set.as_non_anomalous_array().merge_equivalents().array()
+    )
+
     # Always compare with the reference, even if there are no twin operators,
     # so that the agreement with the reference is reported, and a reference
     # with no reflections in common with the test dataset is caught.
     candidate_ops = [sgtbx.change_of_basis_op("a,b,c")] + twin_ops
     correlations = [
-        test_miller_set.change_basis(op).correlation(
-            reference_miller_set, assert_is_similar_symmetry=False
-        )
+        test_merged.change_basis(op)
+        .customized_copy(space_group_info=reference_merged.space_group_info())
+        .map_to_asu()
+        .correlation(reference_merged, assert_is_similar_symmetry=False)
         for op in candidate_ops
     ]
     if all(cc.n() == 0 for cc in correlations):
@@ -80,7 +92,7 @@ Check that the resolution ranges of the datasets overlap."""
         )
 
     # print out table of results and choose best
-    header = ["Reindex op", "CC to reference", "N compared"]
+    header = ["Reindex op", "CC to reference", "N reflections"]
     rows = []
     for op, cc in zip(candidate_ops, correlations):
         label = "a, b, c (no reindex)" if op.is_identity_op() else str(op)
