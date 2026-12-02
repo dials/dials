@@ -354,6 +354,9 @@ class Target:
         wij_matrix = wij_matrix.toarray().astype(np.float64)
         wij_matrix += wij_matrix.T
 
+        return self._finalise_rij_wij(rij_matrix, wij_matrix)
+
+    def _finalise_rij_wij(self, rij_matrix, wij_matrix):
         ## Check if we have a dataset where no correlations could be calculated.
         zero_rows = np.where(np.all(wij_matrix == 0, axis=1))[0]
         if zero_rows.any():

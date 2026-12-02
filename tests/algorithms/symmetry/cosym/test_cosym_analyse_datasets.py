@@ -8,8 +8,7 @@ from cctbx import sgtbx
 from dials.algorithms.symmetry.cosym import CosymAnalysis, phil_scope
 from dials.algorithms.symmetry.cosym._generate_test_data import generate_test_data
 
-
-@pytest.mark.parametrize(
+test_parameters = (
     (
         "space_group",
         "unit_cell",
@@ -64,7 +63,12 @@ from dials.algorithms.symmetry.cosym._generate_test_data import generate_test_da
         ),
     ],
 )
+
+
+@pytest.mark.parametrize("algorithm", ["base", "counting_sort"])
+@pytest.mark.parametrize(*test_parameters)
 def test_cosym(
+    algorithm,
     space_group,
     unit_cell,
     dimensions,
@@ -72,7 +76,6 @@ def test_cosym(
     use_known_space_group,
     use_known_lattice_group,
     best_monoclinic_beta,
-    tmp_path,
 ):
     import matplotlib
 
@@ -90,6 +93,7 @@ def test_cosym(
     expected_space_group = sgtbx.space_group_info(symbol=space_group).group()
 
     params = phil_scope.extract()
+    params.target.algorithm = algorithm
     params.dimensions = dimensions
     params.best_monoclinic_beta = best_monoclinic_beta
     if use_known_space_group:

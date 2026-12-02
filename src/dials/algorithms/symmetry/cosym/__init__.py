@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 
 import numpy as np
 from sklearn.neighbors import NearestNeighbors
@@ -26,8 +27,8 @@ import dials.util
 import dials.util.system
 from dials.algorithms.indexing.symmetry import find_matching_symmetry
 from dials.algorithms.symmetry import median_unit_cell, symmetry_base
+from dials.algorithms.symmetry.cosym import cpp_target, target
 from dials.algorithms.symmetry.cosym import engine as cosym_engine
-from dials.algorithms.symmetry.cosym import target
 from dials.algorithms.symmetry.laue_group import ScoreCorrelationCoefficient
 from dials.util.observer import Subject
 from dials.util.reference import intensities_from_reference_file
@@ -98,6 +99,14 @@ cc_weights = None sigma
   .help = "If not None, a weighted cc-half formula is used for calculating pairwise correlation coefficients and degrees of"
           "freedom in the cosym procedure."
           "weights=sigma uses the intensity uncertainties to perform inverse variance weighting during the cc calculation."
+
+target
+ .short_caption = "Target"
+{
+  algorithm = *base counting_sort
+    .type = choice
+    .short_caption = "Algorithm"
+}
 
 min_pairs = 3
   .type = int(value_min=1)
@@ -294,16 +303,30 @@ class CosymAnalysis(symmetry_base, Subject):
                 .primitive_setting()
                 .group()
             )
-        self.target = target.Target(
-            self.intensities,
-            self.dataset_ids.as_numpy_array(),
-            min_pairs=self.params.min_pairs,
-            lattice_group=self.lattice_group,
-            dimensions=dimensions,
-            weights=self.params.weights,
-            cc_weights=self.params.cc_weights,
-            nproc=self.params.nproc,
-        )
+        if self.params.target.algorithm == "base":
+            self.target = target.Target(
+                self.intensities,
+                self.dataset_ids.as_numpy_array(),
+                min_pairs=self.params.min_pairs,
+                lattice_group=self.lattice_group,
+                dimensions=dimensions,
+                weights=self.params.weights,
+                cc_weights=self.params.cc_weights,
+                nproc=self.params.nproc,
+            )
+        elif self.params.target.algorithm == "counting_sort":
+            logger.info("Using counting sort algorithm for cosym target calculation")
+            self.target = cpp_target.TargetInvSort(
+                self.intensities,
+                self.dataset_ids.as_numpy_array(),
+                min_pairs=self.params.min_pairs,
+                lattice_group=self.lattice_group,
+                dimensions=dimensions,
+                weights=self.params.weights,
+                cc_weights=self.params.cc_weights,
+                nproc=self.params.nproc,
+                block=250,
+            )
 
     def _functional_by_minimization(self, dims_to_test, outlier_rejection=False):
         """Minimise once for each candidate number of dimensions."""
@@ -432,19 +455,29 @@ class CosymAnalysis(symmetry_base, Subject):
             self.target.set_dimensions(2)
         else:
             self.target.set_dimensions(x_g)
-        logger.info(f"Using {self.target.dim} dimensions for analysis")
 
         return dimensions, functional
 
     def run(self):
+        t0 = time.perf_counter()
         self._intialise_target()
+        logger.info(f"Initialised target ({time.perf_counter() - t0:.2f} seconds)")
+
         if self.params.dimensions is Auto and self.target.dim != 2:
+            t0 = time.perf_counter()
             self._determine_dimensions(self.target.dim)
+            logger.info(
+                f"Using {self.target.dim} dimensions for analysis ({time.perf_counter() - t0:.2f} seconds)"
+            )
+
+        t0 = time.perf_counter()
         self._optimise(
             self.params.minimization.engine,
             max_iterations=self.params.minimization.max_iterations,
             max_calls=self.params.minimization.max_calls,
         )
+        logger.info(f"Optimised ({time.perf_counter() - t0:.2f} seconds)")
+
         self._principal_component_analysis()
 
         self._analyse_symmetry()
