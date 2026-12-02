@@ -22,10 +22,21 @@ from libtbx.phil import parse
 from libtbx.utils import Abort, Sorry
 
 import dials.util
+from dials.algorithms.image.distortion.maps import attach_offset_maps
 from dials.array_family import flex
 from dials.util import log
 
 logger = logging.getLogger("dials.command_line.stills_process")
+
+try:
+    # Maps read through dxtbx's registry are shared and pickled by reference
+    from dxtbx.offset_maps import load as load_offset_map
+except ImportError:
+
+    def load_offset_map(filename):
+        with open(filename, "rb") as f:
+            return pickle.load(f)
+
 
 help_message = """
 DIALS script for processing still images. Import, index, refine, and integrate are all done for each image
@@ -57,6 +68,16 @@ def _control_phil_str():
     max_images = None
       .type = int
       .help = Limit total number of processed images to max_images
+    lookup {
+      dx = None
+        .type = path
+        .help = Distortion map of pixel offsets along the fast axis, as for dials.import \
+                lookup.dx, for example from dials.generate_distortion_maps
+      dy = None
+        .type = path
+        .help = Distortion map of pixel offsets along the slow axis, as for dials.import \
+                lookup.dy
+    }
     ignore_gain_mismatch = False
       .type = bool
       .expert_level = 3
@@ -439,6 +460,7 @@ class Script:
 
         self.tag = None
         self.reference_detector = None
+        self.distortion_maps = None
 
         # Create the parser
         self.parser = ArgumentParser(usage=usage, phil=phil_scope, epilog=help_message)
@@ -466,6 +488,16 @@ class Script:
         else:
             assert len(ref_experiments.detectors()) == 1
             self.reference_detector = ref_experiments.detectors()[0]
+
+    def apply_distortion_maps(self, experiments):
+        """Attach the distortion maps, if any, to the experiments of one image."""
+        if self.distortion_maps is not None:
+            attach_offset_maps(
+                experiments,
+                *self.distortion_maps,
+                dx_filename=self.params.input.lookup.dx,
+                dy_filename=self.params.input.lookup.dy,
+            )
 
     def run(self, args=None):
         """Execute the script."""
@@ -566,6 +598,14 @@ class Script:
         for mask_path in params.spotfinder.lookup.mask, params.integration.lookup.mask:
             if mask_path is not None and not os.path.isfile(mask_path):
                 raise Sorry(f"Mask {mask_path} not found")
+
+        # Distortion maps, read once and attached to the detector of each image
+        lookup = params.input.lookup
+        if lookup.dx is not None or lookup.dy is not None:
+            self.distortion_maps = (
+                load_offset_map(lookup.dx),
+                load_offset_map(lookup.dy),
+            )
 
         # Save the options
         self.options = options
@@ -708,6 +748,8 @@ class Script:
                         else:
                             experiment.detector = copy.deepcopy(self.reference_detector)
 
+                    self.apply_distortion_maps(experiments)
+
                     processor.process_experiments(tag, experiments)
                     imageset.clear_cache()
                 if finalize:
@@ -782,6 +824,8 @@ class Script:
                             experiments[0].detector = copy.deepcopy(
                                 self.reference_detector
                             )
+
+                    self.apply_distortion_maps(experiments)
 
                     processor.process_experiments(tag, experiments)
                 if finalize:
