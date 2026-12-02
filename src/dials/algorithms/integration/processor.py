@@ -802,6 +802,18 @@ class _Manager:
         # Get the current memory usage
         current_memory_usage = psutil.Process(os.getpid()).memory_info().rss
 
+        # Distortion maps, counted once however many detectors share them
+        map_bytes = {}
+        for detector in self.experiments.detectors():
+            for panel in detector:
+                strategy = panel.get_px_mm_strategy()
+                if strategy.name() in (
+                    "OffsetPxMmStrategy",
+                    "OffsetParallaxCorrectedPxMmStrategy",
+                ):
+                    for distortion_map in (strategy.dx(), strategy.dy()):
+                        map_bytes[distortion_map.id()] = distortion_map.size() * 8
+
         memory_required_per_process = (
             required_shoebox_memory + required_image_memory + current_memory_usage
         )
@@ -815,6 +827,10 @@ class _Manager:
         _report("Available system memory", available_memory)
         _report("Maximum memory for processing", available_limit)
         _report("Current memory usage", current_memory_usage)
+        if map_bytes:
+            _report(
+                "Distortion maps (in current memory usage)", sum(map_bytes.values())
+            )
         _report("Memory required for shoeboxes", required_shoebox_memory)
         _report("Memory required for images", required_image_memory)
         _report("Memory required per process", memory_required_per_process)
