@@ -21,7 +21,11 @@ def image(level=1.0, shape=(120, 160)):
 
 def shoebox_on(img, x0, y0, size=20, radius=4.0):
     """A shoebox cut from `img` with a disc foreground at its centre."""
-    sb = flex.shoebox(flex.size_t([0]), flex.int6([(x0, x0 + size, y0, y0 + size, 0, 1)]), allocate=True)[0]
+    sb = flex.shoebox(
+        flex.size_t([0]),
+        flex.int6([(x0, x0 + size, y0, y0 + size, 0, 1)]),
+        allocate=True,
+    )[0]
     cut = img[y0 : y0 + size, x0 : x0 + size].astype(np.float32)
     yy, xx = np.indices(cut.shape)
     disc = np.hypot(xx - (size - 1) / 2, yy - (size - 1) / 2) < radius
@@ -81,7 +85,9 @@ def test_radial_removes_the_bias_of_a_constant_background():
     success, mse, disp = calc(sbs)
     assert success[0]
     assert abs(per_pixel_intensity(sbs[0], disc)) < 0.1
-    assert (sbs[0].mask.as_numpy_array() & MaskCode.BackgroundUsed).astype(bool).sum() == (~disc).sum()
+    assert (sbs[0].mask.as_numpy_array() & MaskCode.BackgroundUsed).astype(
+        bool
+    ).sum() == (~disc).sum()
 
 
 def test_scale_follows_the_local_level():
@@ -107,7 +113,9 @@ def test_local_gradient_absorbs_an_asymmetric_background():
         sb, disc = shoebox_on(tilted, 100, 40)
         sbs = flex.shoebox(flex.size_t([0]), flex.int6([sb.bbox]), allocate=True)
         sbs[0].data, sbs[0].mask = sb.data, sb.mask
-        success, _, _ = RadialBackgroundCalculator(profile, local_gradient=gradient)(sbs)
+        success, _, _ = RadialBackgroundCalculator(profile, local_gradient=gradient)(
+            sbs
+        )
         assert success[0]
         results[gradient] = per_pixel_intensity(sbs[0], disc)
     # The box is symmetric about its centre, so a pure tilt averages out of the scale;
@@ -135,7 +143,9 @@ def test_local_gradient_removes_an_edge_gradient():
         sb.mask = cut
         sbs = flex.shoebox(flex.size_t([0]), flex.int6([sb.bbox]), allocate=True)
         sbs[0].data, sbs[0].mask = sb.data, sb.mask
-        success, _, _ = RadialBackgroundCalculator(profile, local_gradient=gradient)(sbs)
+        success, _, _ = RadialBackgroundCalculator(profile, local_gradient=gradient)(
+            sbs
+        )
         assert success[0]
         data = sbs[0].data.as_numpy_array().reshape(disc.shape)
         bgm = sbs[0].background.as_numpy_array().reshape(disc.shape)
@@ -147,7 +157,9 @@ def test_local_gradient_removes_an_edge_gradient():
 def test_fails_where_simple_would():
     profile = RadialProfile(image(), np.ones((120, 160), bool), CENTRE)
     # Too few background pixels.
-    sb = flex.shoebox(flex.size_t([0]), flex.int6([(100, 103, 40, 41, 0, 1)]), allocate=True)
+    sb = flex.shoebox(
+        flex.size_t([0]), flex.int6([(100, 103, 40, 41, 0, 1)]), allocate=True
+    )
     sb[0].data = _flat(3, 1, 5.0)
     sb[0].mask = _mask(3, 1, BG)
     assert not RadialBackgroundCalculator(profile)(sb)[0][0]

@@ -89,7 +89,10 @@ class RadialBackgroundExt:
 
     @classmethod
     def _profile(cls, experiment, p):
-        from dials.algorithms.background.radial import RadialProfile, geometry_correction
+        from dials.algorithms.background.radial import (
+            RadialProfile,
+            geometry_correction,
+        )
 
         iset = experiment.imageset
         key = (
@@ -111,9 +114,7 @@ class RadialBackgroundExt:
         valid = iset.get_mask(0)[0].as_numpy_array().astype(bool)
         valid &= (raw >= trusted[0]) & (raw <= trusted[1])
         centre = experiment.detector[0].get_beam_centre_px(experiment.beam.get_s0())
-        correction = (
-            geometry_correction(experiment) if p.geometry_correction else None
-        )
+        correction = geometry_correction(experiment) if p.geometry_correction else None
         profile = RadialProfile(
             data,
             valid,
@@ -133,7 +134,6 @@ class RadialBackgroundExt:
 
         :param reflections: The list of reflections
         """
-        from dials.array_family import flex
 
         if image_volume is not None:
             raise RuntimeError(

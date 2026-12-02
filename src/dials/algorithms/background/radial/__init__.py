@@ -136,7 +136,9 @@ class RadialProfile:
         values = np.interp(np.arange(n), known, s12[known] / cnt2[known])
         half = smoothing_width // 2
         padded = np.pad(values, half, mode="edge")
-        self._values = np.convolve(padded, np.ones(smoothing_width) / smoothing_width, "valid")
+        self._values = np.convolve(
+            padded, np.ones(smoothing_width) / smoothing_width, "valid"
+        )
         self._centre = (float(centre[0]), float(centre[1]))
         self._centres = np.arange(n) + 0.5
 
