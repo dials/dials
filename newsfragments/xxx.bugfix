@@ -1,0 +1,1 @@
+``dials.index`` uses much less memory when the experiments have distortion maps.
