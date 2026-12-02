@@ -77,6 +77,7 @@ setup_kwargs = {
             "glm = dials.extensions.glm_background_ext:GLMBackgroundExt",
             "gmodel = dials.extensions.gmodel_background_ext:GModelBackgroundExt",
             "simple = dials.extensions.simple_background_ext:SimpleBackgroundExt",
+            "radial = dials.extensions.radial_background_ext:RadialBackgroundExt",
             "null = dials.extensions.null_background_ext:NullBackgroundExt",
         ],
         "dials.integration.centroid": [

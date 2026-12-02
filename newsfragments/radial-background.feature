@@ -1,0 +1,1 @@
+Add a `radial` background algorithm (`integration.background.algorithm=radial`) that scales a per-image radial profile to each shoebox, instead of subtracting a constant. A constant background is biased high where the image background is curved, which makes summed intensities beyond the resolution of the real signal negative on average.
