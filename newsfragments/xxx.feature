@@ -1,1 +1,1 @@
-``dials.generate_distortion_maps`` can fit lens-distortion maps to indexed reflections (``mode=fit``) and write the maps of a given lens-distortion model (``mode=lens``).
+``dials.generate_distortion_maps`` can fit lens-distortion maps to indexed reflections (``mode=fit``) and write the maps of a given lens-distortion model (``mode=lens``), and ``dials.stills_process`` can apply distortion maps (``input.lookup.dx``, ``input.lookup.dy``).
