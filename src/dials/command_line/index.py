@@ -284,6 +284,8 @@ def run(args=None, phil=working_phil):
     reflections, experiments = reflections_and_experiments_from_files(
         params.input.reflections, params.input.experiments
     )
+    params.input.reflections = []
+    params.input.experiments = []
 
     if len(experiments) == 0:
         parser.print_help()
