@@ -11,18 +11,36 @@ import numpy as np
 import pytest
 from skimage.measure import EllipseModel
 
+from dxtbx import flumpy
 from dxtbx.format.Format import Reader
-from dxtbx.imageset import ImageSet, ImageSetData
+from dxtbx.format.FormatCBFMini import FormatCBFMini
+from dxtbx.imageset import ImageSet, ImageSetData, ImageSetFactory
+from dxtbx.model import (
+    BeamFactory,
+    Crystal,
+    Experiment,
+    GoniometerFactory,
+    ScanFactory,
+)
 from dxtbx.model.beam import Beam
 from dxtbx.model.detector import Detector
 from dxtbx.model.experiment_list import ExperimentList, ExperimentListFactory
+from iotbx import phil
 from libtbx import easy_run
 from scitbx import matrix
 
+from dials.algorithms.image.distortion.lens import (
+    DistortionPlane,
+    LensDistortionModel,
+    lens_distortion_maps,
+)
+from dials.algorithms.spot_prediction import ScanStaticReflectionPredictor
 from dials.array_family import flex
 from dials.command_line.generate_distortion_maps import (
     circle_to_ellipse_transform,
     ellipse_to_circle_transform,
+    run,
+    scope,
 )
 from dials.util.image_viewer.slip_viewer.ellipse_frame import extract_ellipse_parameters
 
@@ -689,3 +707,160 @@ def test_undistort_an_ellipse_precise(dials_data, tmp_path):
     # plt.gca().set_aspect("equal", adjustable="box")
     # plt.title("pixel intersections before/after correction")
     # plt.savefig(tmp_path / "pixel_intersections.png")
+
+
+def distorted_reflections(experiment, model):
+    """Return reflections observed with the distortion of a model.
+
+    The reflections are predicted for the experiment and placed where the
+    model corrects them to the predicted positions (p - e(p) = predicted),
+    with 0.1 pixel of noise, as a refined reflection table.
+    """
+    reflections = ScanStaticReflectionPredictor(experiment, dmin=0.5).for_ub(
+        experiment.crystal.get_A()
+    )
+    # Positions in the plane of the first panel, from dxtbx's panel geometry
+    detector = experiment.detector
+    fast0 = np.array(detector[0].get_fast_axis())
+    slow0 = np.array(detector[0].get_slow_axis())
+    centre_lab = np.array(detector[0].get_lab_coord(model.centre))
+    panels = flumpy.to_numpy(reflections["panel"]).astype(int)
+    u, v, _ = flumpy.to_numpy(reflections["xyzcal.mm"]).T
+    lab = np.zeros((len(u), 3))
+    for i, panel in enumerate(detector):
+        sel = panels == i
+        mm = flex.vec2_double(flumpy.from_numpy(u[sel]), flumpy.from_numpy(v[sel]))
+        lab[sel] = flumpy.to_numpy(panel.get_lab_coord(mm))
+    ideal_x, ideal_y = (lab - centre_lab) @ fast0, (lab - centre_lab) @ slow0
+    x, y = ideal_x, ideal_y
+    for _ in range(20):
+        ex, ey = model.correction(x, y)
+        x, y = ideal_x + ex, ideal_y + ey
+    # The displacement in the plane, along each reflection's panel axes
+    shift = np.outer(x - ideal_x, fast0) + np.outer(y - ideal_y, slow0)
+    du = np.einsum(
+        "ij,ij->i", shift, [detector[int(p)].get_fast_axis() for p in panels]
+    )
+    dv = np.einsum(
+        "ij,ij->i", shift, [detector[int(p)].get_slow_axis() for p in panels]
+    )
+    rng = np.random.default_rng(0)
+    pixel = 0.05
+    fast = (u + du) / pixel + rng.normal(0, 0.1, len(u))
+    slow = (v + dv) / pixel + rng.normal(0, 0.1, len(u))
+    _, _, z = flumpy.to_numpy(reflections["xyzcal.px"]).T
+    z = z + rng.normal(0, 0.01, len(u))
+    keep = (fast > 0) & (fast < 512) & (slow > 0) & (slow < 512)
+    reflections["xyzobs.px.value"] = flumpy.vec_from_numpy(
+        np.column_stack((fast, slow, z))
+    )
+    reflections = reflections.select(flumpy.from_numpy(keep))
+    n = len(reflections)
+    reflections["xyzobs.px.variance"] = flex.vec3_double(n, (0.01, 0.01, 0.01))
+    reflections["intensity.sum.value"] = flex.double(n, 100)
+    reflections["id"] = flex.int(n, 0)
+    reflections["imageset_id"] = flex.int(n, 0)
+    reflections.experiment_identifiers()[0] = experiment.identifier
+    reflections.set_flags(flex.bool(n, True), reflections.flags.indexed)
+    # Unindexed reflections, as in any refined reflection table
+    unindexed = flex.size_t(range(0, n, 20))
+    reflections["id"].set_selected(unindexed, -1)
+    reflections["miller_index"].set_selected(unindexed, (0, 0, 0))
+    reflections.unset_flags(unindexed, reflections.flags.indexed)
+    reflections["ideal.mm"] = reflections["xyzcal.mm"]
+    reflections.centroid_px_to_mm(ExperimentList([experiment]))
+    return reflections
+
+
+def two_by_two_experiment(path):
+    """Return a rotation experiment on a 2 x 2 detector, beam in the gap.
+
+    The last panel is turned through 90 degrees.
+    """
+    detector = Detector()
+    for j in range(2):
+        for i in range(2):
+            panel = detector.hierarchy().add_panel()
+            origin = (-25.85 + i * 26.1, 25.85 - j * 26.1, -300)
+            if i == j == 1:
+                panel.set_frame((0, -1, 0), (-1, 0, 0), (25.85, -0.25, -300))
+            else:
+                panel.set_frame((1, 0, 0), (0, -1, 0), origin)
+            panel.set_pixel_size((0.05, 0.05))
+            panel.set_image_size((512, 512))
+            panel.set_trusted_range((-1, 1e6))
+    crystal = Crystal(
+        (4.007, 0, 0), (0, 4.007, 0), (0, 0, 4.007), space_group_symbol="P1"
+    )
+    crystal.set_U(matrix.sqr((0.8, 0.6, 0, -0.48, 0.64, 0.6, 0.36, -0.48, 0.8)))
+    beam = BeamFactory.simple(0.025)
+    goniometer = GoniometerFactory.known_axis((1, 0, 0))
+    scan = ScanFactory.make_scan((1, 300), 0.0, (0.0, 0.25), list(range(300)))
+    imageset = ImageSetFactory.make_sequence(
+        str(path / "image_#####.cbf"),
+        list(range(1, 301)),
+        format_class=FormatCBFMini,
+        beam=beam,
+        detector=detector,
+        goniometer=goniometer,
+        scan=scan,
+        check_format=False,
+    )
+    return Experiment(
+        imageset=imageset,
+        beam=beam,
+        detector=detector,
+        goniometer=goniometer,
+        scan=scan,
+        crystal=crystal,
+    )
+
+
+def test_fit_lens_distortion_and_apply_the_maps(run_in_tmp_path):
+    experiment = two_by_two_experiment(run_in_tmp_path)
+    centre = experiment.detector[0].get_bidirectional_ray_intersection(
+        experiment.beam.get_s0()
+    )
+    # Every term, with directions not aligned with the detector axes
+    truth = LensDistortionModel(
+        {
+            "elliptical": (0.004, 0.002),
+            "barrel": (6e-6,),
+            "spiral": (-4e-6,),
+            "parabolic": (5e-5, -3e-5),
+        },
+        centre,
+    )
+    ExperimentList([experiment]).as_file("refined.expt")
+    distorted_reflections(experiment, truth).as_file("refined.refl")
+
+    run(["refined.expt", "refined.refl", "mode=fit"])
+
+    # The corrected files carry the maps, and the observed positions of the
+    # indexed reflections match the predictions to within the noise
+    experiments = ExperimentListFactory.from_json_file(
+        "distortion_corrected.expt", check_format=False
+    )
+    for panel in experiments[0].detector:
+        assert panel.get_px_mm_strategy().name() == "OffsetPxMmStrategy"
+    corrected = flex.reflection_table.from_file("distortion_corrected.refl")
+    corrected = corrected.select(corrected["id"] == 0)
+    difference = corrected["xyzobs.mm.value"] - corrected["ideal.mm"]
+    for d in difference.parts()[:2]:
+        assert flex.mean(d * d) ** 0.5 / 0.05 < 0.12
+
+    # Inside the region the reflections cover, the maps match the distortion
+    params = scope.fetch(phil.parse(file_name="distortion_model.phil")).extract()
+    fitted_radius = params.lens.clip_radius / 1.1
+    with open("dx.pickle", "rb") as f:
+        dx = pickle.load(f)
+    with open("dy.pickle", "rb") as f:
+        dy = pickle.load(f)
+    true_dx, true_dy = lens_distortion_maps(experiment.detector, truth)
+    plane = DistortionPlane(experiment.detector, centre)
+    for i, maps in enumerate(zip(dx, dy, true_dx, true_dy)):
+        x, y = plane.to_plane(i, *plane.pixel_centres(i))
+        inside = np.hypot(x, y) < fitted_radius
+        for fitted, true in zip(maps[:2], maps[2:]):
+            difference = flumpy.to_numpy(fitted) - flumpy.to_numpy(true)
+            assert np.max(np.abs(difference[inside])) < 0.1
