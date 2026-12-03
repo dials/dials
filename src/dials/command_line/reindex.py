@@ -78,10 +78,23 @@ reference {
     .type = path
     .help = "A file containing a reference set of intensities e.g. MTZ/cif, or a"
             "file from which a reference set of intensities can be calculated"
-            "e.g. .pdb or .cif . The space group of the reference file will"
-            "be used and if an indexing ambiguity is present, the input"
-            "data will be reindexed to be consistent with the indexing mode of"
-            "this reference file."
+            "e.g. .pdb or .cif . The reference must have the same Laue group"
+            "and a similar unit cell to the input data. The space group of the"
+            "reference file will be used (e.g. if it is the enantiomorph of"
+            "the input space group). If an indexing ambiguity is present,"
+            "the input data will be reindexed to be consistent with the"
+            "indexing mode of this reference file."
+    .expert_level = 2
+  relative_length_tolerance = 0.05
+    .type = float(value_min=0)
+    .help = "Relative tolerance for comparing the unit cell lengths of the"
+            "reference file with those of the reindexed input data."
+    .expert_level = 2
+  absolute_angle_tolerance = 2
+    .type = float(value_min=0)
+    .help = "Absolute tolerance (in degrees) for comparing the unit cell"
+            "angles of the reference file with those of the reindexed input"
+            "data."
     .expert_level = 2
   include scope dials.util.reference.reference_phil_str
 }
@@ -133,8 +146,19 @@ def run(args=None):
         return
     if params.change_of_basis_op is None:
         raise Sorry("Please provide a change_of_basis_op.")
+    if (
+        (params.reference.file or params.reference.reflections)
+        and params.change_of_basis_op is not Auto
+        and not sgtbx.change_of_basis_op(params.change_of_basis_op).is_identity_op()
+    ):
+        raise Sorry(
+            "A change_of_basis_op cannot be given together with a reference "
+            "dataset, as the change of basis operator is determined by "
+            "comparison with the reference."
+        )
 
     reference_crystal = None
+    reference_space_group = None
     if params.reference.experiments is not None:
         from dxtbx.serialize import load
 
@@ -213,9 +237,44 @@ experiments file must also be specified with the option: reference.experiments= 
         reference_miller_set = intensities_from_reference_file(
             params.reference.file, wavelength=wavelength
         )
+        if (
+            params.space_group is not None
+            and params.space_group.group() != reference_miller_set.space_group()
+        ):
+            raise Sorry(
+                f"Input space group ({params.space_group}) does not match space group "
+                f"from reference file ({reference_miller_set.space_group_info()})"
+            )
         change_of_basis_op = change_of_basis_op_against_reference(
             experiments, reflections, reference_miller_set
         )
+        # Only the indexing ambiguities of the input lattice are tested, so a
+        # reference in a different setting (e.g. with permuted axes) would give
+        # a meaningless result. Check that the unit cells agree after reindexing.
+        reindexed_cell = determine_best_unit_cell(experiments).change_basis(
+            change_of_basis_op
+        )
+        if not reference_miller_set.unit_cell().is_similar_to(
+            reindexed_cell,
+            relative_length_tolerance=params.reference.relative_length_tolerance,
+            absolute_angle_tolerance=params.reference.absolute_angle_tolerance,
+        ):
+            raise Sorry(
+                f"The unit cell of the reference file "
+                f"{reference_miller_set.unit_cell()} is not similar to the unit "
+                f"cell of the reindexed input data {reindexed_cell}.\n"
+                "The reference may be in a different setting, or may not be "
+                "isomorphous with the input data. The tolerances can be changed "
+                "with reference.relative_length_tolerance= and "
+                "reference.absolute_angle_tolerance="
+            )
+        # The reference may be in a different space group with the same Laue
+        # group (e.g. the enantiomorph), in which case its space group is used.
+        if (
+            reference_miller_set.space_group()
+            != experiments[0].crystal.get_space_group()
+        ):
+            reference_space_group = reference_miller_set.space_group()
 
     elif len(experiments) and params.change_of_basis_op is Auto:
         if reference_crystal is not None:
@@ -269,6 +328,11 @@ experiments file must also be specified with the option: reference.experiments= 
         space_group = params.space_group
         if space_group is not None:
             space_group = space_group.group()
+        elif reference_space_group is not None:
+            logger.info(
+                f"Using space group {reference_space_group.info()} from reference file"
+            )
+            space_group = reference_space_group
         try:
             experiments = reindex_experiments(
                 experiments, change_of_basis_op, space_group=space_group

@@ -15,6 +15,7 @@ from dxtbx.serialize import load
 import dials.command_line.reindex
 from dials.array_family import flex
 from dials.command_line.reindex import reindex_experiments
+from dials.util.filter_reflections import filtered_arrays_from_experiments_reflections
 
 
 def test_reindex(dials_data, tmp_path):
@@ -315,3 +316,112 @@ def test_reindex_reference_file(dials_data, tmp_path):
     assert not result.returncode and not result.stderr
     assert (tmp_path / "reindexed.expt").is_file()
     assert (tmp_path / "reindexed.refl").is_file()
+
+
+def test_reindex_reference_file_enantiomorph(dials_data, tmp_path):
+    """Test reindexing against a reference file in a different space group with
+    the same Laue group, which should be applied to the output."""
+    data_dir = dials_data("i04_weak_data")
+    commands = [
+        shutil.which("dials.reindex"),
+        data_dir / "indexed.pickle",
+        data_dir / "experiments.json",
+        "space_group=P4",
+        "output.reflections=P4.refl",
+        "output.experiments=P4.expt",
+    ]
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
+
+    # Make a copy in the other indexing mode, to use as the reference
+    commands = [
+        shutil.which("dials.reindex"),
+        "P4.refl",
+        "P4.expt",
+        "change_of_basis_op=a,-b,-c",
+        "output.experiments=P4_reindexed.expt",
+        "output.reflections=P4_reindexed.refl",
+    ]
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
+
+    # Write the reference intensities to an MTZ file, in space group P41
+    experiments = load.experiment_list(
+        tmp_path / "P4_reindexed.expt", check_format=False
+    )
+    reflections = flex.reflection_table.from_file(tmp_path / "P4_reindexed.refl")
+    reflections.set_flags(
+        flex.bool(reflections.size(), True), reflections.flags.integrated_sum
+    )
+    intensities = filtered_arrays_from_experiments_reflections(
+        experiments, [reflections]
+    )[0]
+    intensities = (
+        intensities.customized_copy(space_group_info=sgtbx.space_group_info("P41"))
+        .merge_equivalents()
+        .array()
+    )
+    intensities.as_mtz_dataset(column_root_label="I").mtz_object().write(
+        str(tmp_path / "reference.mtz")
+    )
+
+    commands = [
+        shutil.which("dials.reindex"),
+        "P4.refl",
+        "P4.expt",
+        "reference.file=reference.mtz",
+    ]
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
+
+    reindexed_experiments = load.experiment_list(
+        tmp_path / "reindexed.expt", check_format=False
+    )
+    assert (
+        reindexed_experiments[0].crystal.get_space_group().info().type().lookup_symbol()
+        == "P 41"
+    )
+    reindexed_reflections = flex.reflection_table.from_file(tmp_path / "reindexed.refl")
+    P4_reindexed = flex.reflection_table.from_file(tmp_path / "P4_reindexed.refl")
+    assert list(reindexed_reflections["miller_index"]) == list(
+        P4_reindexed["miller_index"]
+    )
+
+    # A change_of_basis_op= is refused, as it is determined by the reference
+    result = subprocess.run(
+        commands + ["change_of_basis_op=a,-b,-c"], cwd=tmp_path, capture_output=True
+    )
+    assert result.returncode
+    assert b"cannot be given together with a reference" in (
+        result.stdout + result.stderr
+    )
+
+    # A conflicting space_group= is refused
+    commands.append("space_group=P43")
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert result.returncode
+    assert b"does not match space group from reference file" in (
+        result.stdout + result.stderr
+    )
+
+    # A reference with a dissimilar unit cell (e.g. in a different setting) is
+    # refused, unless the tolerances are relaxed
+    a, b, c, alpha, beta, gamma = intensities.unit_cell().parameters()
+    intensities.customized_copy(
+        unit_cell=(a, b, 1.1 * c, alpha, beta, gamma)
+    ).as_mtz_dataset(column_root_label="I").mtz_object().write(
+        str(tmp_path / "reference_long_c.mtz")
+    )
+    commands = [
+        shutil.which("dials.reindex"),
+        "P4.refl",
+        "P4.expt",
+        "reference.file=reference_long_c.mtz",
+    ]
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert result.returncode
+    assert b"is not similar to the unit cell" in (result.stdout + result.stderr)
+
+    commands.append("reference.relative_length_tolerance=0.15")
+    result = subprocess.run(commands, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
