@@ -86,6 +86,8 @@ class RadialProfileSpotFinderThresholdExt:
         else:
             self.kernel = None
 
+        self._lookups = {}
+
     def compute_threshold(
         self, image, mask, *, imageset, i_panel, region_of_interest=None, **kwargs
     ):
@@ -104,20 +106,28 @@ class RadialProfileSpotFinderThresholdExt:
         panel = imageset.get_detector()[i_panel]
         beam = imageset.get_beam()
 
-        # Get 2θ array for the panel or ROI
-        two_theta_array = panel.get_two_theta_array(beam.get_unit_s0())
-        if region_of_interest:
-            x0, x1, y0, y1 = region_of_interest
-            two_theta_array = two_theta_array[y0:y1, x0:x1]
-
-        # Convert to 2θ bin selections
-        lookup = two_theta_array - flex.min(two_theta_array)
         n_bins = self.params.spotfinder.threshold.radial_profile.n_bins
-        multiplier = n_bins / flex.max(lookup + 1e-10)
-        lookup *= multiplier  # values now in range [0,n_bins+1)
-        lookup = (
-            flex.floor(lookup).iround().as_size_t()
-        )  # values now in range [0,n_bins-1]
+
+        # The 2θ bins depend only on the geometry, so reuse them between images
+        key = (panel.to_dict(), beam.get_unit_s0(), region_of_interest, n_bins)
+        cached = self._lookups.get(i_panel)
+        if cached and cached[0] == key:
+            lookup = cached[1]
+        else:
+            # Get 2θ array for the panel or ROI
+            two_theta_array = panel.get_two_theta_array(beam.get_unit_s0())
+            if region_of_interest:
+                x0, x1, y0, y1 = region_of_interest
+                two_theta_array = two_theta_array[y0:y1, x0:x1]
+
+            # Convert to 2θ bin selections
+            lookup = two_theta_array - flex.min(two_theta_array)
+            multiplier = n_bins / flex.max(lookup + 1e-10)
+            lookup *= multiplier  # values now in range [0,n_bins+1)
+            lookup = (
+                flex.floor(lookup).iround().as_size_t()
+            )  # values now in range [0,n_bins-1]
+            self._lookups[i_panel] = (key, lookup)
 
         # Calculate median intensity and IQR within each bin of masked values
         masked_lookup = lookup.select(mask.as_1d())
