@@ -8,7 +8,6 @@ import logging
 from math import ceil, exp, log
 
 import numpy as np
-from scipy.special import ndtr, ndtri
 
 from dxtbx import flumpy
 from iotbx import phil
@@ -513,6 +512,9 @@ class BasicErrorModel:
 
     def calculate_sorted_deviations(self, parameters):
         """Sort the x,y data."""
+
+        from scipy.special import ndtr, ndtri
+
         sigmaprime = calc_sigmaprime(parameters, self.filtered_Ih_table)
         delta_hl = calc_deltahl(
             self.filtered_Ih_table, self.filtered_Ih_table.calc_nh(), sigmaprime
