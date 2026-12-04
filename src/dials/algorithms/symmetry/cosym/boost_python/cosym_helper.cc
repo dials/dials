@@ -8,7 +8,6 @@
 
 namespace cosym { namespace boost_python {
   using namespace boost::python;
-  namespace inv_sort = dials::algorithms::inv_sort;
 
   void export_match_indices() {
     class_<matcher>("matcher", no_init)

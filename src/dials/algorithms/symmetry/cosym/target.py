@@ -253,6 +253,12 @@ class Target:
         logger.debug(
             "Patterson group: %s", self._patterson_group.info().symbol_and_number()
         )
+        n_lattices, n_sym_ops = len(self._lattices), len(self.sym_ops)
+        nn = n_lattices * n_sym_ops
+        logger.info(
+            f"Constructing rij and wij matrices of size {nn} x {nn} "
+            f"({n_lattices} datasets x {n_sym_ops} symmetry operators) "
+        )
         self.rij_matrix, self.wij_matrix = self._compute_rij_wij(
             cc_weights=(cc_weights == "sigma"), nproc=self._nproc
         )

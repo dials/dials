@@ -84,7 +84,7 @@ class TargetInvSort(Target):
             miller.map_to_asu(space_group_type, False, hkl)
             hkl_k.append(hkl)
 
-        # discard reflections with epsilon > 1, consistent with matcher defined in cosym_helper.h
+        # discard reflections with epsilon > 1, consistent with matcher in base algorithm
         keep = self._patterson_group.epsilon(hkl_k[0]) == 1
         intensities = self._data.data().select(keep)
         sigmas = self._data.sigmas().select(keep)
@@ -96,9 +96,17 @@ class TargetInvSort(Target):
         del hkl_k
 
         # assume lattices ids are sorted and contiguous (NOTE why does Target.__init__ not assume this?)
+        assert np.all(self._lattice_ids[:-1] <= self._lattice_ids[1:]), "verify sorting"
+        self._lattice_ids = np.concatenate(
+            ([0], np.cumsum(self._lattice_ids[1:] != self._lattice_ids[:-1]))
+        )  # TODO clean up this mess / Target.__init__ mess
+        # assert self._lattice_ids[-1] == n_datasets - 1, "lattice ids must be 0..N-1"
         n_datasets = len(self._lattices)
-        assert self._lattice_ids[-1] == n_datasets - 1, "lattice ids must be 0..N-1"
-        bins = np.zeros(n_datasets + 1, np.uint64)
+        print(f"n_datasets = {n_datasets}, n_obs = {len(intensities)}")
+
+        bins = np.zeros(
+            n_datasets + 1, np.uint64
+        )  # observation bins, i.e. counting observations per dataset
         bins[1:] = np.cumsum(
             np.bincount(self._lattice_ids[keep.as_numpy_array()], minlength=n_datasets)
         )
@@ -148,6 +156,7 @@ class TargetInvSort(Target):
         logger.info(
             f"Calculating rij matrix for {N} datasets x {s} operators "
             f"({n_reflections} distinct reflections)"
+            f"({len(intensities)} observations)"
         )
         rij = np.zeros((N * s, N * s), np.float64)
         wij = np.zeros((N * s, N * s), np.float64)
