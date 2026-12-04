@@ -7,7 +7,6 @@ import math
 
 import numpy as np
 from jinja2 import ChoiceLoader, Environment, PackageLoader
-from scipy.special import ndtri
 
 from scitbx.array_family import flex
 
@@ -256,6 +255,8 @@ class ScrewAxis(Subject):
 
     def score_axis_direct(self, reflection_table, significance_level=0.95):
         """Score the axis given a reflection table of data."""
+
+        from scipy.special import ndtri
 
         self.get_all_suitable_reflections(reflection_table)
 

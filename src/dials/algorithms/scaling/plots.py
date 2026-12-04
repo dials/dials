@@ -8,7 +8,6 @@ import itertools
 import math
 
 import numpy as np
-from scipy.special import ndtri
 
 from dxtbx import flumpy
 from scitbx import math as scitbxmath
@@ -817,6 +816,8 @@ equivalents i.e. sigma_obs^2 = (Sum (I - g<Ih>)^2) / N-1.
 
 def normal_probability_plot(data, label=None):
     """Plot the distribution of normal probabilities of errors."""
+
+    from scipy.special import ndtri
 
     n = data["delta_hl"].size
     y = np.sort(data["delta_hl"])

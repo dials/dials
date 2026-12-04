@@ -9,8 +9,6 @@ import logging
 from io import StringIO
 
 import numpy as np
-from scipy.optimize import least_squares
-from scipy.special import ndtri
 
 from cctbx import uctbx
 from dxtbx import flumpy
@@ -371,6 +369,8 @@ class IntensityStatisticsPlots:
     def wilson_plot(self):
         if not self._xanalysis or not self._xanalysis.wilson_scaling:
             return {}
+
+        from scipy.optimize import least_squares
 
         dstarsq = self.wilson_plot_result.binner.bin_centers(2)
         observed = self.wilson_plot_result.data[1:-1]
@@ -1420,6 +1420,9 @@ https://doi.org/10.1107/S0907444905036693
     @staticmethod
     def del_anom_normal_plot(intensities, strong_cutoff=0.0):
         """Make a normal probability plot of the normalised anomalous differences."""
+
+        from scipy.special import ndtri
+
         diff_array = intensities.anomalous_differences()
         if not diff_array.data().size():
             return {}
