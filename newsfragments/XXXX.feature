@@ -1,0 +1,1 @@
+New ``spotfinder.threshold.radial_profile.subsample`` option: calculate the background and IQR in each 2θ bin from that fraction of the pixels, keeping every pixel of bins with fewer than ``subsample_min_pixels``. A value of 0.1 halves the time of ``radial_profile`` spot finding.
