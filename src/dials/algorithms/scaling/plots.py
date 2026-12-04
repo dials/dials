@@ -8,7 +8,7 @@ import itertools
 import math
 
 import numpy as np
-from scipy.stats import norm
+from scipy.special import ndtri
 
 from dxtbx import flumpy
 from scitbx import math as scitbxmath
@@ -822,7 +822,7 @@ def normal_probability_plot(data, label=None):
     y = np.sort(data["delta_hl"])
     delta = 0.5 / n
     v = np.linspace(start=delta, stop=1.0 - delta, endpoint=True, num=n)
-    x = norm.ppf(v)
+    x = ndtri(v)
 
     H, xedges, yedges = np.histogram2d(x, y, bins=(200, 200))
     nonzeros = np.nonzero(H)

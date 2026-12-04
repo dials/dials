@@ -10,7 +10,7 @@ from io import StringIO
 
 import numpy as np
 from scipy.optimize import least_squares
-from scipy.stats import norm
+from scipy.special import ndtri
 
 from cctbx import uctbx
 from dxtbx import flumpy
@@ -1429,7 +1429,7 @@ https://doi.org/10.1107/S0907444905036693
         y = np.sort(flumpy.to_numpy(delta))
         d = 0.5 / n
         v = np.linspace(start=d, stop=1.0 - d, endpoint=True, num=n)
-        x = norm.ppf(v)
+        x = ndtri(v)
 
         H, xedges, yedges = np.histogram2d(x, y, bins=(200, 200))
         nonzeros = np.nonzero(H)

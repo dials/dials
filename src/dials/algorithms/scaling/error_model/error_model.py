@@ -8,7 +8,7 @@ import logging
 from math import ceil, exp, log
 
 import numpy as np
-from scipy.stats import norm
+from scipy.special import ndtr, ndtri
 
 from dxtbx import flumpy
 from iotbx import phil
@@ -520,8 +520,8 @@ class BasicErrorModel:
         central_cutoff = 1.5
         n = delta_hl.size
         self.sortedy = np.sort(delta_hl)
-        v1 = norm.cdf(-central_cutoff)
-        v2 = norm.cdf(central_cutoff)
+        v1 = ndtr(-central_cutoff)
+        v2 = ndtr(central_cutoff)
         idx_cutoff_min = ceil(
             (v1 * n) - 0.5
         )  # first one within the central cutoff range
@@ -536,7 +536,7 @@ class BasicErrorModel:
             num=central_n,
         )
 
-        self.sortedx = flumpy.from_numpy(norm.ppf(v))
+        self.sortedx = flumpy.from_numpy(ndtri(v))
         self.sortedy = flumpy.from_numpy(self.sortedy[idx_cutoff_min:idx_cutoff_max])
 
     def update(self, parameters):
