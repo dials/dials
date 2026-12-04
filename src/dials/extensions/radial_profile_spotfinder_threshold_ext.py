@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from scitbx.array_family import flex
 
-from dials.algorithms.image.filter import convolve, convolve_separable
+from dials.algorithms.image.filter import convolve_separable
 from dials.algorithms.image.threshold import lookup_threshold
 from dials.algorithms.statistics import BinnedStatistics
 
@@ -69,20 +69,11 @@ class RadialProfileSpotFinderThresholdExt:
             # A 3×3 Gaussian approximation, applied along the rows then the columns
             self.kernel = flex.double((0.25, 0.5, 0.25))
         elif self.params.spotfinder.threshold.radial_profile.blur == "wide":
-            # fmt: off
-            self.kernel = (
-                flex.double(
-                    (
-                        1,  4,  7,  4,  1,
-                        4, 16, 26, 16,  4,
-                        7, 26, 41, 26,  7,
-                        4, 16, 26, 16,  4,
-                        1,  4,  7,  4,  1,
-                    )
-                ) / 273
+            # The 1D kernel whose outer product is closest to the 5×5 Gaussian
+            # approximation (1, 4, 7, 4, 1 / 4, 16, 26, 16, 4 / 7, 26, 41, 26, 7) / 273
+            self.kernel = flex.double(
+                (0.063198, 0.242533, 0.388538, 0.242533, 0.063198)
             )
-            # fmt: on
-            self.kernel.reshape(flex.grid((5, 5)))
         else:
             self.kernel = None
 
@@ -98,9 +89,7 @@ class RadialProfileSpotFinderThresholdExt:
         :returns: A boolean mask showing foreground/background pixels
         """
 
-        if self.kernel and self.kernel.nd() == 2:
-            image = convolve(image, self.kernel)
-        elif self.kernel:
+        if self.kernel:
             # Blur into an image kept between calls
             blurred = self._blurred.get(i_panel)
             if blurred is None or blurred.all() != image.all():
