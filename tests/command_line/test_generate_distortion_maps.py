@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import math
 import pickle
 import random
@@ -11,18 +12,30 @@ import numpy as np
 import pytest
 from skimage.measure import EllipseModel
 
+from dxtbx import flumpy
 from dxtbx.format.Format import Reader
-from dxtbx.imageset import ImageSet, ImageSetData
+from dxtbx.format.FormatCBFMini import FormatCBFMini
+from dxtbx.imageset import ImageSet, ImageSetData, ImageSetFactory
+from dxtbx.model import (
+    BeamFactory,
+    Crystal,
+    Experiment,
+    GoniometerFactory,
+    ScanFactory,
+)
 from dxtbx.model.beam import Beam
 from dxtbx.model.detector import Detector
 from dxtbx.model.experiment_list import ExperimentList, ExperimentListFactory
 from libtbx import easy_run
 from scitbx import matrix
 
+from dials.algorithms.image.distortion.lens import LensDistortionModel
+from dials.algorithms.spot_prediction import ScanStaticReflectionPredictor
 from dials.array_family import flex
 from dials.command_line.generate_distortion_maps import (
     circle_to_ellipse_transform,
     ellipse_to_circle_transform,
+    run,
 )
 from dials.util.image_viewer.slip_viewer.ellipse_frame import extract_ellipse_parameters
 
@@ -689,3 +702,142 @@ def test_undistort_an_ellipse_precise(dials_data, tmp_path):
     # plt.gca().set_aspect("equal", adjustable="box")
     # plt.title("pixel intersections before/after correction")
     # plt.savefig(tmp_path / "pixel_intersections.png")
+
+
+def distorted_reflections(experiment, distorted):
+    """Return reflections observed with the distortion of a detector model.
+
+    The reflections are predicted for the experiment and placed where the
+    lens distortion of the distorted detector corrects them to the predicted
+    positions, with 0.1 pixel of noise, as a refined reflection table.
+    """
+    reflections = ScanStaticReflectionPredictor(experiment, dmin=0.5).for_ub(
+        experiment.crystal.get_A()
+    )
+    panels = flumpy.to_numpy(reflections["panel"]).astype(int)
+    u, v, _ = flumpy.to_numpy(reflections["xyzcal.mm"]).T
+    fast, slow = np.zeros_like(u), np.zeros_like(v)
+    for i, panel in enumerate(distorted):
+        sel = panels == i
+        mm = flex.vec2_double(flumpy.from_numpy(u[sel]), flumpy.from_numpy(v[sel]))
+        fast[sel], slow[sel] = flumpy.to_numpy(panel.millimeter_to_pixel(mm)).T
+    rng = np.random.default_rng(0)
+    fast += rng.normal(0, 0.1, len(u))
+    slow += rng.normal(0, 0.1, len(u))
+    _, _, z = flumpy.to_numpy(reflections["xyzcal.px"]).T
+    z = z + rng.normal(0, 0.01, len(u))
+    keep = (fast > 0) & (fast < 512) & (slow > 0) & (slow < 512)
+    reflections["xyzobs.px.value"] = flumpy.vec_from_numpy(
+        np.column_stack((fast, slow, z))
+    )
+    reflections = reflections.select(flumpy.from_numpy(keep))
+    n = len(reflections)
+    reflections["xyzobs.px.variance"] = flex.vec3_double(n, (0.01, 0.01, 0.01))
+    reflections["intensity.sum.value"] = flex.double(n, 100)
+    reflections["id"] = flex.int(n, 0)
+    reflections["imageset_id"] = flex.int(n, 0)
+    reflections.experiment_identifiers()[0] = experiment.identifier
+    reflections.set_flags(flex.bool(n, True), reflections.flags.indexed)
+    # Unindexed reflections, as in any refined reflection table
+    unindexed = flex.size_t(range(0, n, 20))
+    reflections["id"].set_selected(unindexed, -1)
+    reflections["miller_index"].set_selected(unindexed, (0, 0, 0))
+    reflections.unset_flags(unindexed, reflections.flags.indexed)
+    reflections["ideal.mm"] = reflections["xyzcal.mm"]
+    reflections.centroid_px_to_mm(ExperimentList([experiment]))
+    return reflections
+
+
+def two_by_two_experiment(path):
+    """Return a rotation experiment on a 2 x 2 detector, beam in the gap.
+
+    The last panel is turned through 90 degrees.
+    """
+    detector = Detector()
+    for j in range(2):
+        for i in range(2):
+            panel = detector.hierarchy().add_panel()
+            origin = (-25.85 + i * 26.1, 25.85 - j * 26.1, -300)
+            if i == j == 1:
+                panel.set_frame((0, -1, 0), (-1, 0, 0), (25.85, -0.25, -300))
+            else:
+                panel.set_frame((1, 0, 0), (0, -1, 0), origin)
+            panel.set_pixel_size((0.05, 0.05))
+            panel.set_image_size((512, 512))
+            panel.set_trusted_range((-1, 1e6))
+    crystal = Crystal(
+        (4.007, 0, 0), (0, 4.007, 0), (0, 0, 4.007), space_group_symbol="P1"
+    )
+    crystal.set_U(matrix.sqr((0.8, 0.6, 0, -0.48, 0.64, 0.6, 0.36, -0.48, 0.8)))
+    beam = BeamFactory.simple(0.025)
+    goniometer = GoniometerFactory.known_axis((1, 0, 0))
+    scan = ScanFactory.make_scan((1, 300), 0.0, (0.0, 0.25), list(range(300)))
+    imageset = ImageSetFactory.make_sequence(
+        str(path / "image_#####.cbf"),
+        list(range(1, 301)),
+        format_class=FormatCBFMini,
+        beam=beam,
+        detector=detector,
+        goniometer=goniometer,
+        scan=scan,
+        check_format=False,
+    )
+    return Experiment(
+        imageset=imageset,
+        beam=beam,
+        detector=detector,
+        goniometer=goniometer,
+        scan=scan,
+        crystal=crystal,
+    )
+
+
+def test_fit_lens_distortion_and_apply_the_model(run_in_tmp_path):
+    experiment = two_by_two_experiment(run_in_tmp_path)
+    beam_centre = experiment.detector[0].get_bidirectional_ray_intersection(
+        experiment.beam.get_s0()
+    )
+    # Every term, with directions not aligned with the detector axes, about
+    # an optical axis away from the beam, given as lens.centre.
+    axis = (beam_centre[0] + 0.4, beam_centre[1] - 0.3)
+    truth = LensDistortionModel(
+        LensDistortionModel.COEFFICIENTS,
+        axis,
+        (0.004, 0.002, 6e-6, -1.6e-5, 5e-5, -3e-5),
+    )
+    distorted = copy.deepcopy(experiment.detector)
+    truth.attach(ExperimentList([Experiment(detector=distorted)]))
+    ExperimentList([experiment]).as_file("refined.expt")
+    distorted_reflections(experiment, distorted).as_file("refined.refl")
+
+    run(
+        [
+            "refined.expt",
+            "refined.refl",
+            "mode=fit",
+            f"lens.centre={axis[0]},{axis[1]}",
+        ]
+    )
+
+    # The fitted model keeps the optical axis and recovers the correction
+    experiments = ExperimentListFactory.from_json_file(
+        "distortion_corrected.expt", check_format=False
+    )
+    fitted = experiments[0].detector[0].get_px_mm_strategy()
+    assert fitted.optics().axis() == pytest.approx(axis, abs=1e-9)
+    mm = flex.vec2_double([(15, 15), (20, 10), (12, 24)])
+    e_fitted = flumpy.to_numpy(fitted.correction(experiments[0].detector[0], mm))
+    e_true = flumpy.to_numpy(
+        distorted[0].get_px_mm_strategy().correction(distorted[0], mm)
+    )
+    assert np.max(np.abs(e_fitted - e_true)) / 0.05 < 0.05
+
+    # mode=phil applies the saved model to other experiments
+    run(["refined.expt", "distortion_model.phil", "output.experiments=lens.expt"])
+    applied = ExperimentListFactory.from_json_file("lens.expt", check_format=False)
+    for panel, fitted_panel in zip(applied[0].detector, experiments[0].detector):
+        a = panel.get_px_mm_strategy().optics()
+        b = fitted_panel.get_px_mm_strategy().optics()
+        assert a.axis() == pytest.approx(b.axis(), abs=1e-6)
+        assert a.radial() == pytest.approx(b.radial(), rel=1e-4)
+        assert a.parabolic() == pytest.approx(b.parabolic(), rel=1e-4)
