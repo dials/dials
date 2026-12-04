@@ -89,6 +89,17 @@ def get_git_version(
 # DIALS module directory.
 
 
+def _head_moved_since_written(version_file: Path, git_dir: Path) -> bool:
+    """Running git is slow, so only do it if HEAD has moved (commit, checkout,
+    merge, ...) since .gitversion was written. The reflog records every move."""
+    try:
+        return (
+            version_file.stat().st_mtime <= (git_dir / "logs" / "HEAD").stat().st_mtime
+        )
+    except OSError:
+        return True
+
+
 def dials_version() -> str:
     """Try to obtain the current git revision number
     and store a copy in .gitversion"""
@@ -100,10 +111,11 @@ def dials_version() -> str:
         version_file = dials_path / ".gitversion"
 
         # 1. Try to access information in .git directory
-        #    Regenerate .gitversion if possible
+        #    Regenerate .gitversion if it is out of date
         if (
             not os.environ.get("DIALS_SKIP_GIT_VERSIONING")
             and (repo_root / ".git").is_dir()
+            and _head_moved_since_written(version_file, repo_root / ".git")
         ):
             try:
                 version = get_git_version(dials_path)
