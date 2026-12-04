@@ -58,6 +58,40 @@ namespace dials { namespace algorithms {
   }
 
   /**
+   * Threshold the image with one value per class of pixel.
+   *
+   * mask && pixel > threshold[lookup[pixel]] ? object : background
+   *
+   * @param image The image to threshold
+   * @param mask The mask of valid pixels
+   * @param lookup The threshold index of each pixel
+   * @param threshold The threshold values
+   * @returns The thresholded image
+   */
+  template <typename FloatType>
+  af::versa<bool, af::c_grid<2> > lookup_threshold(
+    const af::const_ref<FloatType, af::c_grid<2> >& image,
+    const af::const_ref<bool, af::c_grid<2> >& mask,
+    const af::const_ref<std::size_t>& lookup,
+    const af::const_ref<double>& threshold) {
+    DIALS_ASSERT(mask.accessor().all_eq(image.accessor()));
+    DIALS_ASSERT(lookup.size() == image.size());
+    af::versa<bool, af::c_grid<2> > result(image.accessor(),
+                                           af::init_functor_null<bool>());
+    const FloatType* im = image.begin();
+    const bool* mk = mask.begin();
+    const std::size_t* lk = lookup.begin();
+    const double* th = threshold.begin();
+    const std::size_t n_threshold = threshold.size();
+    bool* out = result.begin();
+    for (std::size_t i = 0; i < image.size(); ++i) {
+      DIALS_ASSERT(lk[i] < n_threshold);
+      out[i] = mk[i] && im[i] > th[lk[i]];
+    }
+    return result;
+  }
+
+  /**
    * Threshold the image using the sauvola method.
    *
    * pixel > mean * (1 + k * (sdev / (r - 1)))
