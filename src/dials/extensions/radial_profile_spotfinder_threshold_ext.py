@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from scitbx.array_family import flex
 
-from dials.algorithms.image.filter import convolve
+from dials.algorithms.image.filter import convolve, convolve_separable
 from dials.algorithms.image.threshold import lookup_threshold
 from dials.algorithms.statistics import BinnedStatistics
 
@@ -61,14 +61,8 @@ class RadialProfileSpotFinderThresholdExt:
 
         # Set approximate Gaussian kernel for blurring
         if self.params.spotfinder.threshold.radial_profile.blur == "narrow":
-            # fmt: off
-            self.kernel = flex.double(
-                (0.0625, 0.125, 0.0625,
-                 0.125,  0.25,  0.125,
-                 0.0625, 0.125, 0.0625)
-            )
-            # fmt: on
-            self.kernel.reshape(flex.grid((3, 3)))
+            # A 3×3 Gaussian approximation, applied along the rows then the columns
+            self.kernel = flex.double((0.25, 0.5, 0.25))
         elif self.params.spotfinder.threshold.radial_profile.blur == "wide":
             # fmt: off
             self.kernel = (
@@ -88,6 +82,7 @@ class RadialProfileSpotFinderThresholdExt:
             self.kernel = None
 
         self._lookups = {}
+        self._blurred = {}
 
     def compute_threshold(
         self, image, mask, *, imageset, i_panel, region_of_interest=None, **kwargs
@@ -101,8 +96,16 @@ class RadialProfileSpotFinderThresholdExt:
         :returns: A boolean mask showing foreground/background pixels
         """
 
-        if self.kernel:
+        if self.kernel and self.kernel.nd() == 2:
             image = convolve(image, self.kernel)
+        elif self.kernel:
+            # Blur into an image kept between calls
+            blurred = self._blurred.get(i_panel)
+            if blurred is None or blurred.all() != image.all():
+                blurred = flex.double(flex.grid(image.all()))
+                self._blurred[i_panel] = blurred
+            convolve_separable(image, self.kernel, blurred)
+            image = blurred
 
         panel = imageset.get_detector()[i_panel]
         beam = imageset.get_beam()
