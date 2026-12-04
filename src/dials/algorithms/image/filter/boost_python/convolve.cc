@@ -20,6 +20,18 @@ namespace dials { namespace algorithms { namespace boost_python {
   void convolve_suite() {
     def("convolve", &convolve<FloatType>, (arg("image"), arg("kernel")));
 
+    af::versa<FloatType, af::c_grid<2> > (*separable)(
+      const af::const_ref<FloatType, af::c_grid<2> >&,
+      const af::const_ref<FloatType>&) = &convolve_separable<FloatType>;
+    void (*separable_into)(const af::const_ref<FloatType, af::c_grid<2> >&,
+                           const af::const_ref<FloatType>&,
+                           af::ref<FloatType, af::c_grid<2> >) =
+      &convolve_separable<FloatType>;
+    def("convolve_separable", separable, (arg("image"), arg("kernel")));
+    def("convolve_separable",
+        separable_into,
+        (arg("image"), arg("kernel"), arg("result")));
+
     def("convolve_row", &convolve_row<FloatType>, (arg("image"), arg("kernel")));
 
     def("convolve_col", &convolve_col<FloatType>, (arg("image"), arg("kernel")));
