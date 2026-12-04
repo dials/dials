@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import pickle
 
 import libtbx
@@ -9,9 +10,13 @@ from iotbx import phil
 from scitbx import matrix
 
 from dials.algorithms.image.distortion import PlaneLinearTransformationMaps
+from dials.algorithms.image.distortion.lens import (
+    LensDistortionModel,
+    fit_lens_distortion,
+)
 from dials.array_family import flex
 from dials.util import Sorry, log, show_mail_handle_errors
-from dials.util.options import ArgumentParser, flatten_experiments
+from dials.util.options import ArgumentParser, reflections_and_experiments_from_files
 from dials.util.version import dials_version
 
 logger = logging.getLogger("dials.command_line.generate_distortion_maps")
@@ -24,15 +29,43 @@ represent distortion within the millimetre to pixel mapping. For elliptical
 distortion note that the ellipse parameters should describe the observed
 ellipse, which will then be corrected to a circle.
 
+mode=fit fits a model of the projector lens distortion of electron diffraction
+patterns (elliptical, radial, spiral and parabolic terms; Brázda et al. 2022,
+IUCrJ 9, 735-755) to indexed reflections. The terms act about the optical axis,
+by default at the beam centre (lens.centre). With fit.optical_axis=True the
+axis is fitted too. It writes copies of the input files with the model in the
+detector model (dxtbx Optics) and the observed positions recalculated, and the
+model as a PHIL file that mode=lens applies to other experiments. The terms are
+given in % at 1/d = 1 A^-1, as normalised by Brázda et al. With
+output.maps=True it also writes the model as dx, dy maps. The model has no
+parallax correction, which it replaces: electrons arrive at small angles, and
+parallax then acts like a change of camera length.
+
+Workflow::
+
+  1. dials.import, with reference_geometry= for a calibrated multi-panel detector
+  2. dials.find_spots
+  3. dials.index
+  4. dials.refine, static, without a resolution cut
+  5. dials.generate_distortion_maps refined.expt refined.refl mode=fit
+  6. dials.refine distortion_corrected.expt distortion_corrected.refl
+  7. dials.integrate
+
+Distortion depends on the microscope settings, so fit it for each session. Use
+the model for other data of the same session with dials.import
+reference_geometry=distortion_corrected.expt, or with mode=lens.
+
 Examples::
 
   dials.generate_distortion_maps image_001.cbf dx=0.5 dy=1.5
   dials.generate_distortion_maps models.expt mode=ellipse phi=10 l2=0.95
+  dials.generate_distortion_maps refined.expt refined.refl mode=fit
+  dials.generate_distortion_maps models.expt distortion_model.phil
 """
 
 scope = phil.parse(
     """
-  mode = *translate ellipse
+  mode = *translate ellipse fit lens
     .type = choice
 
   translate
@@ -69,15 +102,81 @@ scope = phil.parse(
               "first panel. If Auto, this will be set to the beam centre."
   }
 
+  fit
+    .help = "Options for fitting a lens distortion model to indexed reflections"
+  {
+    terms = *elliptical *radial *spiral *parabolic
+      .type = choice(multi=True)
+      .help = "The terms to fit"
+    optical_axis = False
+      .type = bool
+      .help = "Fit the optical axis, starting from lens.centre. If False, the"
+              "axis is kept at lens.centre."
+
+    include scope dials.algorithms.refinement.refiner.phil_scope
+  }
+
+  lens
+    .help = "A lens distortion model, as fitted by mode=fit and used by"
+            "mode=lens. Each term is given by its size in % at 1/d = 1 A^-1,"
+            "from the geometry of the first experiment: the displacement"
+            "relative to the distance from the optical axis,"
+            "radial for elliptical, radial and parabolic distortion and"
+            "tangential for spiral distortion. Directions are in degrees from"
+            "lab x towards lab y."
+  {
+    centre = Auto
+      .type = floats(size=2)
+      .help = "The optical axis in millimetres along fast, slow of the first"
+              "panel. For mode=fit, the start of its fit; if Auto, the mean"
+              "beam centre of the experiments."
+    elliptical = 0 0
+      .type = floats(size=2)
+      .help = "Elliptical distortion: size (%) and direction of the long axis"
+              "of the observed ellipse"
+    radial = 0
+      .type = float
+      .help = "Pincushion (positive) or barrel (negative) distortion (%)"
+    spiral = 0
+      .type = float
+      .help = "Spiral distortion (%), positive from lab x towards lab y"
+    parabolic = 0 0
+      .type = floats(size=2)
+      .help = "Parabolic distortion: size (%) and the direction in which it"
+              "moves observed positions"
+    clip_radius = 0
+      .type = float(value_min=0)
+      .help = "Beyond this distance from the optical axis (mm), the correction"
+              "is held, along each line from the axis, at its value at this"
+              "distance. Needed by mode=lens; set by mode=fit to 1.1 times the"
+              "distance of the outermost fitted reflection."
+  }
+
   output {
     x_map = dx.pickle
       .type = str
     y_map = dy.pickle
       .type = str
+    maps = False
+      .type = bool
+      .help = "Also write the lens distortion model as dx, dy maps (mode=fit,"
+              "mode=lens)"
+    model = distortion_model.phil
+      .type = str
+      .help = "The fitted model (mode=fit)"
+    experiments = distortion_corrected.expt
+      .type = str
+      .help = "The experiments with the lens distortion model (mode=fit,"
+              "mode=lens)"
+    reflections = distortion_corrected.refl
+      .type = str
+      .help = "The reflections with observed positions recalculated with the"
+              "model (mode=fit, and mode=lens if reflections are given)"
     log = dials.generate_distortion_maps.log
       .type = str
   }
-"""
+""",
+    process_includes=True,
 )
 
 
@@ -182,14 +281,59 @@ def make_dx_dy_ellipse(imageset, phi, l1, l2, centre_xy):
     return distortion_map_x, distortion_map_y
 
 
+def mean_beam_centre(experiments):
+    """Return the mean beam centre of the experiments, mm on the first panel."""
+    centres = [
+        e.detector[0].get_bidirectional_ray_intersection(e.beam.get_s0())
+        for e in experiments
+    ]
+    return tuple(sum(c[i] for c in centres) / len(centres) for i in (0, 1))
+
+
+def model_as_phil(model, experiment):
+    """Return PHIL text that applies a model with mode=lens.
+
+    Args:
+        model: The LensDistortionModel
+        experiment: The experiment whose geometry sets 1/d = 1 A^-1
+    """
+    params = scope.extract()
+    params.mode = "lens"
+    model.set_phil(params.lens, experiment)
+    working = scope.format(python_object=params)
+    return working.get("mode").as_str() + working.get("lens").as_str()
+
+
+def check_map_outputs(experiments, params):
+    """Stop if the output maps would overwrite maps the experiments use.
+
+    Overwriting them would silently change every file that refers to them.
+    """
+    outputs = {
+        os.path.realpath(params.output.x_map),
+        os.path.realpath(params.output.y_map),
+    }
+    for imageset in experiments.imagesets():
+        for lookup in (imageset.external_lookup.dx, imageset.external_lookup.dy):
+            if lookup.filename and os.path.realpath(lookup.filename) in outputs:
+                raise Sorry(
+                    f"The input experiments use the map {lookup.filename}. "
+                    "Choose other names with output.x_map and output.y_map."
+                )
+
+
 @show_mail_handle_errors()
 def run(args=None):
-    usage = "dials.generate_distortion_maps [options] image_*.cbf"
+    usage = (
+        "dials.generate_distortion_maps [options] image_*.cbf | models.expt "
+        "[observations.refl]"
+    )
 
     parser = ArgumentParser(
         usage=usage,
         phil=scope,
         read_experiments=True,
+        read_reflections=True,
         read_experiments_from_images=True,
         check_format=False,
         epilog=help_message,
@@ -208,19 +352,42 @@ def run(args=None):
         logger.info("The following parameters have been modified:\n")
         logger.info(diff_phil)
 
-    experiments = flatten_experiments(params.input.experiments)
+    reflections, experiments = reflections_and_experiments_from_files(
+        params.input.reflections, params.input.experiments
+    )
 
     if len(experiments) == 0:
         parser.print_help()
         exit()
 
-    assert len(experiments) == 1
+    lens_modes = ("fit", "lens")
+    if params.mode not in lens_modes:
+        assert len(experiments) == 1
 
-    imagesets = experiments.imagesets()
+        imagesets = experiments.imagesets()
 
-    assert len(imagesets) == 1
+        assert len(imagesets) == 1
 
-    imageset = imagesets[0]
+        imageset = imagesets[0]
+    else:
+        if len(reflections) > 1:
+            raise Sorry(f"mode={params.mode} takes one reflection file")
+        if params.mode == "fit" and not reflections:
+            raise Sorry("mode=fit needs the reflections of dials.refine")
+        if params.output.maps:
+            check_map_outputs(experiments, params)
+        if params.lens.centre is not libtbx.Auto:
+            centre = tuple(params.lens.centre)
+        elif params.mode == "fit":
+            centre = mean_beam_centre(experiments)
+        else:
+            raise Sorry("mode=lens needs lens.centre, the optical axis")
+        if params.mode == "fit":
+            logger.info(
+                "Optical axis %s: %.3f, %.3f mm on the first panel",
+                "fit from" if params.fit.optical_axis else "fixed at",
+                *centre,
+            )
 
     if params.mode == "translate":
         op = params.translate
@@ -237,16 +404,56 @@ def run(args=None):
             "l2={}, centre_xy={},{}".format(op.phi, op.l1, op.l2, *op.centre_xy)
         )
         dx, dy = make_dx_dy_ellipse(imageset, op.phi, op.l1, op.l2, op.centre_xy)
+    elif params.mode == "fit":
+        model = fit_lens_distortion(experiments, reflections[0], params.fit, centre)
+    elif params.mode == "lens":
+        if not params.lens.clip_radius:
+            raise Sorry(
+                "mode=lens needs lens.clip_radius, above 0, so that the correction "
+                "is not extrapolated: mode=fit writes it"
+            )
+        params.lens.centre = centre
+        model = LensDistortionModel.from_phil(params.lens, experiments[0])
     else:
         raise Sorry("Unrecognised mode")
 
-    logger.info(f"Saving X distortion map to {params.output.x_map}")
-    with open(params.output.x_map, "wb") as f:
-        pickle.dump(dx, f, pickle.HIGHEST_PROTOCOL)
+    if params.mode in lens_modes:
+        corrected = reflections[0] if reflections else None
+        model.attach(experiments, corrected)
+        if params.mode == "fit" and params.output.model:
+            logger.info(f"Saving the distortion model to {params.output.model}")
+            with open(params.output.model, "w") as f:
+                f.write(model_as_phil(model, experiments[0]))
+        if params.output.maps:
+            dx, dy = model.maps(experiments[0].detector)
 
-    logger.info(f"Saving Y distortion map to {params.output.y_map}")
-    with open(params.output.y_map, "wb") as f:
-        pickle.dump(dy, f, pickle.HIGHEST_PROTOCOL)
+    if params.mode not in lens_modes or params.output.maps:
+        logger.info(f"Saving X distortion map to {params.output.x_map}")
+        with open(params.output.x_map, "wb") as f:
+            pickle.dump(dx, f, pickle.HIGHEST_PROTOCOL)
+
+        logger.info(f"Saving Y distortion map to {params.output.y_map}")
+        with open(params.output.y_map, "wb") as f:
+            pickle.dump(dy, f, pickle.HIGHEST_PROTOCOL)
+
+    if params.mode not in lens_modes:
+        return
+
+    if params.output.experiments:
+        logger.info(f"Saving experiments with the model to {params.output.experiments}")
+        experiments.as_file(params.output.experiments)
+    if corrected is not None and params.output.reflections:
+        # dials.refine recalculates zero s1 vectors from the observed positions
+        corrected["s1"] = flex.vec3_double(len(corrected), (0, 0, 0))
+        logger.info(
+            f"Saving reflections with corrected positions to {params.output.reflections}"
+        )
+        corrected.as_file(params.output.reflections)
+        if params.output.experiments:
+            logger.info(
+                "Next, refine the geometry: dials.refine "
+                f"{params.output.experiments} {params.output.reflections}"
+            )
 
 
 if __name__ == "__main__":

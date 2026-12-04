@@ -1,0 +1,1 @@
+``dials.generate_distortion_maps``: new ``mode=fit`` fits a lens distortion model for electron diffraction (optionally with its optical axis) to indexed reflections and stores it in the output experiments, replacing any parallax correction; ``dials.stills_process`` uses such a model from ``input.reference_geometry``.
