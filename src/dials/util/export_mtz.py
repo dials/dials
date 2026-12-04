@@ -11,7 +11,6 @@ from math import isclose
 import dateutil.parser
 import gemmi
 import numpy as np
-import pandas as pd
 
 from cctbx import uctbx
 from dxtbx import flumpy
@@ -404,6 +403,8 @@ def write_columns(mtz, reflection_table, polychromatic=False):
         "PANEL": "I",
         "TOF": "R",
     }
+
+    import pandas as pd
 
     mtz_data = pd.DataFrame(
         flumpy.to_numpy(reflection_table["miller_index"]).astype("float32"),
