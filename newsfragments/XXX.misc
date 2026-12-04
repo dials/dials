@@ -1,1 +1,1 @@
-Defer some expensive imports. Saves 0.25 to 0.8 s per program on startup.
+Defer some expensive imports and other startup tasks. Saves 1-1.5s per program.
