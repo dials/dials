@@ -9,7 +9,6 @@ from collections import OrderedDict
 
 import numpy as np
 import optuna
-import scipy.spatial.distance as ssd
 from scipy.cluster import hierarchy
 from sklearn.cluster import OPTICS
 from sklearn.metrics import silhouette_score
@@ -317,6 +316,8 @@ class CorrelationMatrix:
 
         """
 
+        import scipy.spatial.distance as ssd
+
         logger.info("\nCalculating Correlation Matrix (rij matrix - see dials.cosym)")
         logger.info(
             f"Hierarchical clustering performed using the {linkage_method} linkage method"
@@ -361,6 +362,9 @@ class CorrelationMatrix:
             cos_linkage_matrix(numpy.ndarray): linkage matrix describing clustering of cos angle matrix in dendrogram-style
 
         """
+
+        import scipy.spatial.distance as ssd
+
         logger.info(
             "\nCalculating Cos Angle Matrix from optimised cosym coordinates (see dials.cosym)"
         )
