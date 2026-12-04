@@ -3,6 +3,7 @@ from __future__ import annotations
 from scitbx.array_family import flex
 
 from dials.algorithms.image.filter import convolve
+from dials.algorithms.image.threshold import lookup_threshold
 from dials.algorithms.statistics import BinnedStatistics
 
 # Module-level definition imported by the image viewer
@@ -147,9 +148,5 @@ class RadialProfileSpotFinderThresholdExt:
         add_level.set_selected(add_level <= adu, 2.0 * adu)
         threshold = med_I + add_level
 
-        # Now construct a threshold image
-        thresh_im = threshold.select(lookup.as_1d())
-
-        # Peaks are unmasked pixels greater than the threshold
-        peaks = image > thresh_im
-        return peaks & mask
+        # Peaks are unmasked pixels greater than the threshold of their bin
+        return lookup_threshold(image, mask, lookup.as_1d(), threshold)
