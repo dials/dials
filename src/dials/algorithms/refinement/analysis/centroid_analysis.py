@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 from scitbx.math.periodogram import Periodogram
 
 from dials.array_family import flex
@@ -59,25 +61,23 @@ class CentroidAnalyser:
             phi_width = phi_range[1] - phi_range[0]
             ideal_block_size = 1.0
             old_nblocks = 0
+            phi_sorted = np.sort(phi_obs_deg.as_numpy_array())
             while True:
                 nblocks = int(phi_width // ideal_block_size)
                 if nblocks == old_nblocks:
                     nblocks -= 1
                 nblocks = max(nblocks, 1)
                 block_size = phi_width / nblocks
-                nr = flex.int()
-                for i in range(nblocks - 1):
-                    blk_start = phi_range[0] + i * block_size
-                    blk_end = blk_start + block_size
-                    sel = (phi_obs_deg >= blk_start) & (phi_obs_deg < blk_end)
-                    nref_in_block = sel.count(True)
-                    nr.append(nref_in_block)
-                # include max phi in the final block
-                blk_start = phi_range[0] + (nblocks - 1) * block_size
-                blk_end = phi_range[1]
-                sel = (phi_obs_deg >= blk_start) & (phi_obs_deg <= blk_end)
-                nref_in_block = sel.count(True)
-                nr.append(nref_in_block)
+                # count phi in [blk_start, blk_end) per block, including max phi in
+                # the final block
+                blk_start = [phi_range[0] + i * block_size for i in range(nblocks)]
+                blk_end = [b + block_size for b in blk_start[:-1]]
+                n_below_end = np.append(
+                    np.searchsorted(phi_sorted, blk_end, side="left"),
+                    np.searchsorted(phi_sorted, phi_range[1], side="right"),
+                )
+                n_below_start = np.searchsorted(phi_sorted, blk_start, side="left")
+                nr = flex.int((n_below_end - n_below_start).tolist())
                 # Break if there are enough reflections, otherwise increase block size,
                 # unless only one block remains
                 if nblocks == 1:
