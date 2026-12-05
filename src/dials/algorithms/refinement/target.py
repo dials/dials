@@ -414,6 +414,8 @@ class Target:
         # ensure at least 100 reflections per block
         nblocks = min(nblocks, int(len(self._matches) / 100))
         nblocks = max(nblocks, 1)
+        if nblocks == 1:
+            return [self._matches]
         blocksize = int(math.floor(len(self._matches) / nblocks))
         blocks = []
         for block_num in range(nblocks - 1):
