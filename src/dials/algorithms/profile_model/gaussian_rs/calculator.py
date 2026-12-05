@@ -16,7 +16,6 @@ import math
 import numpy as np
 
 import scitbx.math
-from dxtbx import flumpy
 
 from dials.array_family import flex
 
@@ -64,7 +63,7 @@ class ComputeEsdBeamDivergence:
         xyz = reflections["xyzobs.px.value"]
 
         # Loop through all the reflections
-        variance = np.array([], dtype=np.float64)
+        variance = []
 
         if centroid_definition == "com":
             # Calculate the beam vector at the centroid
@@ -80,17 +79,17 @@ class ComputeEsdBeamDivergence:
             # FIXME maybe I note in Kabsch (2010) s3.1 step (v) is
             # background subtraction, appears to be missing here.
             mask = shoebox[r].mask != 0
-            values = flumpy.to_numpy(shoebox[r].values(mask))
+            values = shoebox[r].values(mask).as_numpy_array()
             s1 = shoebox[r].beam_vectors(detector, mask)
 
-            angles = flumpy.to_numpy(s1.angle(s1_centroid[r], deg=False))
+            angles = s1.angle(s1_centroid[r], deg=False).as_numpy_array()
 
             if np.sum(values) > 1:
                 var = np.sum(values * np.square(angles)) / (np.sum(values) - 1)
-                variance = np.append(variance, var)
+                variance.append(var)
 
         # Return a list of variances
-        return variance
+        return np.array(variance, dtype=np.float64)
 
 
 class FractionOfObservedIntensity:
@@ -379,13 +378,21 @@ class ComputeEsdReflectingRange:
             # as a prior for sigma, which accounts for which reflections were actually
             # recorded.
             #
-            L = 0
-            for kj, nj, i0, i1 in zip(
-                self.K, self.nj, self.indices[:-1], self.indices[1:]
-            ):
-                zj = zi[i0:i1]
-                logZ = math.log(flex.sum(zj))
-                L += flex.sum(nj * flex.log(zj)) - kj * logZ + logZ
+            # Vectorized form (equivalent algebra, no Python loop):
+            #   per-segment term = sum(nj * log(zj)) + (1 - kj) * log(sum(zj))
+            # which matches the original: flex.sum(nj*flex.log(zj)) - kj*logZ + logZ
+            zi_np = zi.as_numpy_array()
+            log_zi = np.log(zi_np)
+            # nj values are stored as a list of flex.double segments; concatenate
+            # into a flat numpy array aligned element-wise with zi_np.
+            nj_np = np.concatenate([nj.as_numpy_array() for nj in self.nj])
+            K_np = self.K.as_numpy_array()
+            # self.indices is flex.size_t; reduceat requires intp (native int index).
+            idx = self.indices.as_numpy_array().astype(np.intp)
+            # Per-segment sums via reduceat over the flat arrays.
+            seg_zi = np.add.reduceat(zi_np, idx[:-1])  # sum(zj) per segment
+            weighted = np.add.reduceat(nj_np * log_zi, idx[:-1])  # sum(nj*log(zj))
+            L = float(np.sum(weighted + (1.0 - K_np) * np.log(seg_zi)))
             logger.debug("Sigma M: %f, log(L): %f", sigma_m * 180 / math.pi, L)
 
             # Return the logarithm of r
