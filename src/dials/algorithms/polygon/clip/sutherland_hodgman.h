@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_POLYGON_CLIPPING_SUTHERLAND_HODGMAN_H
 #define DIALS_ALGORITHMS_POLYGON_CLIPPING_SUTHERLAND_HODGMAN_H
 
+#include <algorithm>
 #include <dials/error.h>
 
 namespace dials { namespace algorithms { namespace polygon {
@@ -135,9 +136,12 @@ namespace dials { namespace algorithms { namespace polygon {
     // Get the polygon and vertex type
     typedef typename OutputPolygonType::value_type vertex_type;
 
-    // Create the buffers
-    OutputPolygonType input(MAX_VERTICES);
-    OutputPolygonType output(MAX_VERTICES);
+    // Create the buffers. Plain stack arrays swapped by pointer: swapping two
+    // af::small objects with std::swap copies their inline storage three times.
+    vertex_type buffer_a[MAX_VERTICES];
+    vertex_type buffer_b[MAX_VERTICES];
+    vertex_type* input = buffer_a;
+    vertex_type* output = buffer_b;
 
     // Copy the subject vertices to the output buffer
     std::size_t input_size = 0, output_size = subject.size();
@@ -187,8 +191,7 @@ namespace dials { namespace algorithms { namespace polygon {
     }
 
     // Return the clipped polygon vertices
-    output.resize(output_size);
-    return output;
+    return OutputPolygonType(output, output + output_size);
   }
 
   // Enum of sides
