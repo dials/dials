@@ -187,6 +187,16 @@ class StateDerivativeCache:
         else:
             raise TypeError("Unrecognised model state derivative type")
 
+        # Select the elements relevant to the current gradient calculation block,
+        # then those reflections from that block that are affected by this
+        # parameterisation
+        if imatch is not None and isel is not None:
+            sel = imatch.select(isel)
+        elif imatch is not None:
+            sel = imatch
+        else:
+            sel = isel
+
         # Loop over the data for each parameter
         for p_data in entry:
             # Reconstitute full array from the cache and pack into a SparseFlex
@@ -196,15 +206,8 @@ class StateDerivativeCache:
                 recon.add_data(pair.derivative, pair.iselection)
             ds_dp = SparseFlex(self._nref, recon.get_data(), recon.get_indices())
 
-            # First select only elements relevant to the current gradient calculation
-            # block (i.e. if nproc > 1 or gradient_calculation_blocksize was set)
-            if imatch is not None:
-                ds_dp = ds_dp.select(imatch)
-
-            # Now select only those reflections from the full list that are affected
-            # by this parameterisation
-            if isel is not None:
-                ds_dp = ds_dp.select(isel)
+            if sel is not None:
+                ds_dp = ds_dp.select(sel)
 
             yield ds_dp
 
