@@ -482,12 +482,13 @@ class Target:
         may be overridden for the case where these vectors use sparse storage"""
 
         jacobian = flex.double(flex.grid(nelem, nparam))
-        # loop over parameters
-        for i in range(nparam):
-            col = grads_each_dim[0][i]
-            for g in grads_each_dim[1:]:
-                col.extend(g[i])
-            jacobian.matrix_paste_column_in_place(col, i)
+        nref = nelem // len(grads_each_dim)
+        column = flex.grid(nref, 1)
+        # paste the gradients for each dimension as a block of rows
+        for d, grads in enumerate(grads_each_dim):
+            for i, g in enumerate(grads):
+                g.reshape(column)
+                jacobian.matrix_paste_block_in_place(g, d * nref, i)
 
         return jacobian
 
