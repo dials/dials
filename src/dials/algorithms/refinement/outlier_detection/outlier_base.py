@@ -229,7 +229,9 @@ class CentroidOutlier:
                 col: reflections[col].select(job["indices"]) for col in self._cols
             }
         if self.nproc > 1:
-            with concurrent.futures.ProcessPoolExecutor(max_workers=self.nproc) as pool:
+            # Start no more processes than there are jobs
+            nproc = max(min(self.nproc, len(jobs3)), 1)
+            with concurrent.futures.ProcessPoolExecutor(max_workers=nproc) as pool:
                 outlier_detection_runs = [
                     pool.submit(self._run_job, job, i) for i, job in enumerate(jobs3)
                 ]
