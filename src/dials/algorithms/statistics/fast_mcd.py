@@ -5,7 +5,11 @@ import math
 from scitbx.array_family import flex
 
 from dials_refinement_helpers_ext import maha_dist_sq as maha_dist_sq_cpp
-from dials_refinement_helpers_ext import mcd_consistency
+from dials_refinement_helpers_ext import (
+    mcd_concentration_step,
+    mcd_consistency,
+    mcd_means_and_covariance,
+)
 
 
 def sample_covariance(a, b):
@@ -33,21 +37,23 @@ def cov(*args):
     return cov
 
 
+def observation_matrix(cols):
+    """Pack the vectors contained in the list cols into the columns of an
+    observation matrix, with one row per observation"""
+
+    obs = flex.double(flex.grid(len(cols[0]), len(cols)))
+    for i, col in enumerate(cols):
+        obs.matrix_paste_column_in_place(col, i)
+    return obs
+
+
 def maha_dist_sq(cols, center, cov):
     """Calculate squared Mahalanobis distance of all observations (rows in the
     vectors contained in the list cols) from the center vector with respect to
     the covariance matrix cov"""
 
-    n = len(cols[0])
-    p = len(cols)
-    assert len(center) == p
-
-    # observation matrix
-    obs = flex.double(flex.grid(n, p))
-    for i, col in enumerate(cols):
-        obs.matrix_paste_column_in_place(col, i)
-
-    d2 = maha_dist_sq_cpp(obs, flex.double(center), cov)
+    assert len(center) == len(cols)
+    d2 = maha_dist_sq_cpp(observation_matrix(cols), flex.double(center), cov)
     return d2
 
 
@@ -167,6 +173,9 @@ class FastMCD:
             f"FastMCD init: assert self._n > self._p ({self._n} > {self._p})"
         )
 
+        # the full dataset as an observation matrix
+        self._obs = observation_matrix(self._data)
+
         # default initial subset size
         self._alpha = alpha
         n2 = (self._n + self._p + 1) // 2
@@ -223,17 +232,6 @@ class FastMCD:
         return self._T_raw, self._S_raw * fac
 
     @staticmethod
-    def means_and_covariance(vecs):
-        """Prepare a dataset of equal length vectors for Mahalanobis distance
-        squared calculation. The maha_dist_sq function requires the vectors,
-        the vector of their means and their covariance matrix. Given the vectors,
-        return the latter pair as a tuple"""
-
-        center = flex.double([flex.mean(e) for e in vecs])
-        covmat = cov(*vecs)
-        return (center, covmat)
-
-    @staticmethod
     def sample_data(data, sample_size):
         """sample (without replacement) the data vectors to select the same
         sample_size rows from each."""
@@ -271,34 +269,29 @@ class FastMCD:
 
         return groups
 
-    def form_initial_subset(self, h, data):
-        """Method 2 of subsection 3.1 of R&vD"""
+    def form_initial_subset(self, h, obs):
+        """Method 2 of subsection 3.1 of R&vD. Return the location, scatter and
+        scatter determinant of the subset H1 of the rows of obs"""
 
         # permutation of input data for sampling
-        p = flex.random_permutation(len(data[0]))
-        permuted = [col.select(p) for col in data]
+        p = flex.random_permutation(obs.all()[0])
 
         # draw random p+1 subset J (or larger if required)
         detS0 = 0.0
         i = 0
         while not detS0 > 0.0:
             subset_size = self._p + 1 + i
-            J = [e[0:subset_size] for e in permuted]
             i += 1
-            T0, S0 = self.means_and_covariance(J)
-            detS0 = S0.matrix_determinant_via_lu()
+            T0, S0, detS0 = mcd_means_and_covariance(obs, p[0:subset_size])
 
-        H1 = self.concentration_step(h, data, T0, S0)
-        return H1
+        return self.concentration_step(h, obs, T0, S0)
 
     @staticmethod
-    def concentration_step(h, data, T, S):
-        """Practical application of Theorem 1 of R&vD"""
+    def concentration_step(h, obs, T, S):
+        """Practical application of Theorem 1 of R&vD. Return the location,
+        scatter and scatter determinant of the h rows of obs closest to T"""
 
-        d2s = maha_dist_sq(data, T, S)
-        p = flex.sort_permutation(d2s)
-        H1 = [col.select(p)[0:h] for col in data]
-        return H1
+        return mcd_concentration_step(obs, h, T, S)
 
     def small_dataset_estimate(self):
         """When a dataset is small, perform the initial trials directly on the
@@ -306,16 +299,14 @@ class FastMCD:
 
         trials = []
         for i in range(self._n_trials):
-            H1 = self.form_initial_subset(h=self._h, data=self._data)
-            T1, S1 = self.means_and_covariance(H1)
-            detS1 = S1.matrix_determinant_via_lu()
+            T1, S1, detS1 = self.form_initial_subset(h=self._h, obs=self._obs)
 
             # perform concentration steps
             detScurr, Tcurr, Scurr = detS1, T1, S1
             for j in range(self._k1):  # take maximum of k1 steps
-                Hnew = self.concentration_step(self._h, self._data, Tcurr, Scurr)
-                Tnew, Snew = self.means_and_covariance(Hnew)
-                detSnew = Snew.matrix_determinant_via_lu()
+                Tnew, Snew, detSnew = self.concentration_step(
+                    self._h, self._obs, Tcurr, Scurr
+                )
 
                 # detS3 < detS2 < detS1 by Theorem 1. In practice (rounding errors?)
                 # this is not always the case here. Ensure that detScurr is no smaller than
@@ -331,9 +322,9 @@ class FastMCD:
         for i in range(10):
             detCurr, Tcurr, Scurr = trials[i]
             for j in range(self._k3):  # take maximum of k3 steps
-                Hnew = self.concentration_step(self._h, self._data, Tcurr, Scurr)
-                Tnew, Snew = self.means_and_covariance(Hnew)
-                detNew = Snew.matrix_determinant_via_lu()
+                Tnew, Snew, detNew = self.concentration_step(
+                    self._h, self._obs, Tcurr, Scurr
+                )
                 if detNew == detCurr:
                     # print "trial {0}; iteration {1}; convergence".format(i,j)
                     break
@@ -361,6 +352,7 @@ class FastMCD:
         # sample the data and split into groups
         sampled = self.sample_data(self._data, sample_size=sample_size)
         groups = self.split_into_groups(sample=sampled, ngroups=ngroups)
+        sampled = observation_matrix(sampled)
 
         # work within the groups now
         n_trials = self._n_trials // ngroups
@@ -368,18 +360,17 @@ class FastMCD:
         h_frac = self._h / self._n
         for group in groups:
             h_sub = int(len(group[0]) * h_frac)
+            group = observation_matrix(group)
             gp_trials = []
             for i in range(n_trials):
-                H1 = self.form_initial_subset(h=h_sub, data=group)
-                T1, S1 = self.means_and_covariance(H1)
-                detS1 = S1.matrix_determinant_via_lu()
+                T1, S1, detS1 = self.form_initial_subset(h=h_sub, obs=group)
 
                 # perform concentration steps
                 detScurr, Tcurr, Scurr = detS1, T1, S1
                 for j in range(self._k1):  # take k1 steps
-                    Hnew = self.concentration_step(h_sub, group, Tcurr, Scurr)
-                    Tnew, Snew = self.means_and_covariance(Hnew)
-                    detSnew = Snew.matrix_determinant_via_lu()
+                    Tnew, Snew, detSnew = self.concentration_step(
+                        h_sub, group, Tcurr, Scurr
+                    )
 
                     # detS3 < detS2 < detS1 by Theorem 1. In practice (rounding errors?)
                     # this is not always the case here. Ensure that detScurr is no smaller than
@@ -400,9 +391,9 @@ class FastMCD:
         for trial in trials:
             detScurr, Tcurr, Scurr = trial
             for j in range(self._k2):  # take k2 steps
-                Hnew = self.concentration_step(h_mrgd, sampled, Tcurr, Scurr)
-                Tnew, Snew = self.means_and_covariance(Hnew)
-                detSnew = Snew.matrix_determinant_via_lu()
+                Tnew, Snew, detSnew = self.concentration_step(
+                    h_mrgd, sampled, Tcurr, Scurr
+                )
                 detScurr, Tcurr, Scurr = detSnew, Tnew, Snew
 
             mrgd_trials.append((detSnew, Tnew, Snew))
@@ -442,9 +433,9 @@ class FastMCD:
         for i in range(n_reps):
             detCurr, Tcurr, Scurr = mrgd_trials[i]
             for j in range(k4):  # take maximum of k4 steps
-                Hnew = self.concentration_step(self._h, self._data, Tcurr, Scurr)
-                Tnew, Snew = self.means_and_covariance(Hnew)
-                detNew = Snew.matrix_determinant_via_lu()
+                Tnew, Snew, detNew = self.concentration_step(
+                    self._h, self._obs, Tcurr, Scurr
+                )
                 if detNew == detCurr:
                     # print "trial {0}; iteration {1}; convergence".format(i,j)
                     break
