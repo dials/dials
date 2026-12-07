@@ -146,8 +146,7 @@ class CrystalUnitCellMixin:
                 "experiments match the indexing of the reflections."
             )
 
-        # orient on the new B, so that the derivatives are taken there
-        S.set_orientation(orientation=newB)
+        # convert at the new B, so that the derivatives are taken there
         S.forward_independent_parameters()
 
         # get the derivatives of state wrt metrical matrix parameters on the
