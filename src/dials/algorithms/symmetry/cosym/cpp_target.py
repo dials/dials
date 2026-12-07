@@ -160,14 +160,14 @@ class TargetInvSort(Target):
         )
         rij = np.zeros((N * s, N * s), np.float64)
         wij = np.zeros((N * s, N * s), np.float64)
-        cache = {}  # handles the role of rij_cache in Target._compute_rij_matrix_one_row_block but we track whole NxN blocks
+        cache = {}  # handles the role of rij_cache in Target._compute_rij_matrix_one_row_block but we compute whole NxN blocks
         for k in range(s):
             for kk in range(k, s):
                 rows, cols = slice(k * N, (k + 1) * N), slice(kk * N, (kk + 1) * N)
                 key = str(cb_ops[k].inverse() * cb_ops[kk])
                 inv_key = str(
                     cb_ops[kk].inverse() * cb_ops[k]
-                )  # Target does not need inv_key because checks k<kk (TODO we also should do it)
+                )  # Target does not need inv_key because loops over j>=i and makes symmetric later (TODO we also should do it)
                 if key in cache:
                     r0, c0 = cache[key]
                     rij[rows, cols] = rij[r0, c0]
@@ -184,7 +184,7 @@ class TargetInvSort(Target):
                         sigmas=sigmas,
                         bins=bins,
                         n_reflections=n_reflections,
-                        reference=flex.size_t_range(N),  #
+                        reference=flex.size_t_range(N),  # reference[c] = c
                         sigma_weighted=cc_weights,
                         min_pairs=self._min_pairs,
                         # TODO delete when we don't need backwards compatibility with current implementation. i.e. discuss whether current implementation should exclude all diagonal elements?
@@ -192,9 +192,8 @@ class TargetInvSort(Target):
                         block=self._block,
                         nproc=nproc,
                     )
-                    rij[rows, cols] = (
-                        rij_block.as_numpy_array()
-                    )  # NOTE consider avoiding copy?
+                    # NOTE consider avoiding copy?
+                    rij[rows, cols] = rij_block.as_numpy_array()
                     wij[rows, cols] = wij_block.as_numpy_array()
                     cache[key] = (rows, cols)
                 if kk != k:

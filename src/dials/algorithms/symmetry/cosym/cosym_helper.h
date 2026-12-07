@@ -116,12 +116,11 @@ inline RefIndex ref_index(af::const_ref<int> const& ref_ids,
   index.inv_uid.resize(nb);
   index.inv_val.resize(nb);
   if (with_var) index.inv_var.resize(nb);
-  // visiting observations in order keeps preserves the order of the
-  // crystals/observations in each bucket
-  std::vector<std::size_t> cur(index.bins.begin(), index.bins.end() - 1);
+  // counting sort
+  std::vector<std::size_t> cursor(index.bins.begin(), index.bins.end() - 1);
   for (std::size_t c = c0; c < c1; ++c) {
     for (std::size_t t = bins[reference[c]]; t < bins[reference[c] + 1]; ++t) {
-      const std::size_t e = cur[ref_ids[t]]++;
+      const std::size_t e = cursor[ref_ids[t]]++;
       index.inv_uid[e] = c;
       index.inv_val[e] = data[t];
       if (with_var) {
@@ -233,10 +232,11 @@ inline std::pair<matrix_type, matrix_type> cc_reference(
   bool exclude_self,
   std::size_t block,
   std::size_t nproc) {
-  DIALS_ASSERT(bins.size() >= 1);
   const std::size_t N = bins.size() - 1;
   const std::size_t w = reference.size();
   const std::size_t n_obs = ids.size();
+
+  DIALS_ASSERT(bins.size() >= 1);
   DIALS_ASSERT(ref_ids.size() == n_obs);
   DIALS_ASSERT(data.size() == n_obs);
   DIALS_ASSERT(sigmas.size() == n_obs);

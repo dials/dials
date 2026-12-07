@@ -365,7 +365,7 @@ class Target:
     def _finalise_rij_wij(self, rij_matrix, wij_matrix):
         ## Check if we have a dataset where no correlations could be calculated.
         zero_rows = np.where(np.all(wij_matrix == 0, axis=1))[0]
-        if zero_rows.any():
+        if zero_rows.size > 0:
             # only a problem if zero for all rows for dataset i
             Nlatt = len(self._lattices)
             Nsym = len(self.sym_ops)
