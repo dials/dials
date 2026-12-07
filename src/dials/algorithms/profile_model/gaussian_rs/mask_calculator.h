@@ -31,7 +31,6 @@ namespace dials { namespace algorithms { namespace profile_model {
     using dials::model::Foreground;
     using dials::model::ImageVolume;
     using dials::model::MultiPanelImageVolume;
-    using dials::model::Overlapped;
     using dials::model::Shoebox;
     using dials::model::Valid;
     using dxtbx::model::BeamBase;
@@ -53,8 +52,7 @@ namespace dials { namespace algorithms { namespace profile_model {
       virtual void single(Shoebox<>& shoebox,
                           vec3<double> s1,
                           double frame,
-                          std::size_t panel,
-                          bool adjacent = false) const = 0;
+                          std::size_t panel) const = 0;
 
       virtual void array(af::ref<Shoebox<> > shoebox,
                          const af::const_ref<vec3<double> >& s1,
@@ -149,12 +147,11 @@ namespace dials { namespace algorithms { namespace profile_model {
       virtual void single(Shoebox<>& shoebox,
                           vec3<double> s1,
                           double frame,
-                          std::size_t panel,
-                          bool adjacent = false) const {
+                          std::size_t panel) const {
         if (shoebox.flat) {
           single_flat(shoebox, s1, frame, panel);
         } else {
-          single_normal(shoebox, s1, frame, panel, adjacent);
+          single_normal(shoebox, s1, frame, panel);
         }
       }
 
@@ -306,8 +303,7 @@ namespace dials { namespace algorithms { namespace profile_model {
       void single_normal(Shoebox<>& shoebox,
                          vec3<double> s1,
                          double frame,
-                         std::size_t panel_number,
-                         bool adjacent = false) const {
+                         std::size_t panel_number) const {
         // Get some bits from the shoebox
         af::ref<uint8_t, af::c_grid<3> > mask = shoebox.mask.ref();
         int6 bbox = shoebox.bbox;
@@ -319,24 +315,19 @@ namespace dials { namespace algorithms { namespace profile_model {
         int ysize = y1 - y0;
         int zsize = z1 - z0;
 
-        // Get the divergence and mosaicity for this point
+        // Get the divergence for this point
         double delta_b_r2 = 0.0;
-        double delta_m_r2 = 0.0;
         if (delta_b_r_.size() == 1) {
           delta_b_r2 = delta_b_r_[0] * delta_b_r_[0];
-          delta_m_r2 = delta_m_r_[0] * delta_m_r_[0];
         } else {
           int frame0 = index0_;
           int index = (int)std::floor(frame) - frame0;
           if (index < 0) {
             delta_b_r2 = delta_b_r_.front() * delta_b_r_.front();
-            delta_m_r2 = delta_m_r_.front() * delta_m_r_.front();
           } else if (index >= delta_b_r_.size()) {
             delta_b_r2 = delta_b_r_.back() * delta_b_r_.back();
-            delta_m_r2 = delta_m_r_.back() * delta_m_r_.back();
           } else {
             delta_b_r2 = delta_b_r_[index] * delta_b_r_[index];
-            delta_m_r2 = delta_m_r_[index] * delta_m_r_[index];
           }
         }
 
@@ -384,21 +375,8 @@ namespace dials { namespace algorithms { namespace profile_model {
             double dxy = std::min(std::min(dxy1, dxy2), std::min(dxy3, dxy4));
             for (std::size_t k = 0; k < zsize; ++k) {
               if (z0 + (int)k >= index0_ && z0 + (int)k < index1_) {
-                double gz1 =
-                  cs.from_rotation_angle_fast(phi0_ + (z0 + k - index0_) * dphi_);
-                double gz2 =
-                  cs.from_rotation_angle_fast(phi0_ + (z0 + k + 1 - index0_) * dphi_);
-                double gz = std::abs(gz1) < std::abs(gz2) ? gz1 : gz2;
-                double gzc2 = gz * gz * delta_m_r2;
-                /* int mask_value = (dxy + gzc2 <= 1.0) ? Foreground : Background; */
-                if (!adjacent) {
-                  uint8_t mask_value = (dxy <= 1.0) ? Foreground : Background;
-                  mask(k, j, i) |= mask_value;
-                } else {
-                  if (dxy + gzc2 <= 1.0) {
-                    mask(k, j, i) |= Overlapped;
-                  }
-                }
+                uint8_t mask_value = (dxy <= 1.0) ? Foreground : Background;
+                mask(k, j, i) |= mask_value;
               }
             }
           }
@@ -537,8 +515,7 @@ namespace dials { namespace algorithms { namespace profile_model {
       virtual void single(Shoebox<>& shoebox,
                           vec3<double> s1,
                           double frame,
-                          std::size_t panel_number,
-                          bool adjacent = false) const {
+                          std::size_t panel_number) const {
         DIALS_ASSERT(shoebox.is_consistent());
         // Get some bits from the shoebox
         af::ref<uint8_t, af::c_grid<3> > mask = shoebox.mask.ref();
