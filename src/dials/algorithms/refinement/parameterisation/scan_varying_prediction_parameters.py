@@ -637,17 +637,18 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         return S_list
 
     # overloaded for the scan-varying case
-    def _get_model_data_for_experiment(self, experiment, reflections):
+    def _get_model_data_for_experiment(self, experiment, reflections, isel):
         """helper function to return model data s0, U, B, D and S for a particular
-        experiment. In this scan-varying overload this is trivial because these
-        values are already set as arrays in the reflection table"""
+        experiment, whose reflections are the rows isel of the table. In this
+        scan-varying overload this is trivial because these values are already
+        set as arrays in the reflection table"""
 
         return {
-            "s0": reflections["s0_vector"],
-            "U": reflections["u_matrix"],
-            "B": reflections["b_matrix"],
-            "D": reflections["D_matrix"],
-            "S": reflections["S_matrix"],
+            "s0": reflections["s0_vector"].select(isel),
+            "U": reflections["u_matrix"].select(isel),
+            "B": reflections["b_matrix"].select(isel),
+            "D": reflections["D_matrix"].select(isel),
+            "S": reflections["S_matrix"].select(isel),
         }
 
     def _beam_derivatives(self, isel, parameterisation, reflections):

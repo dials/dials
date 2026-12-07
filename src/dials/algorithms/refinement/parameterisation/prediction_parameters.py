@@ -338,8 +338,7 @@ class PredictionParameterisation:
             sel = reflections["id"] == iexp
             isel = sel.iselection()
             self._experiment_to_idx.append(isel)
-            subref = reflections.select(sel)
-            states = self._get_model_data_for_experiment(exp, subref)
+            states = self._get_model_data_for_experiment(exp, reflections, isel)
 
             self._D.set_selected(sel, states["D"])
             self._s0.set_selected(sel, states["s0"])
@@ -410,22 +409,22 @@ class PredictionParameterisation:
 
         return results
 
-    def _get_model_data_for_experiment(self, experiment, reflections):
+    def _get_model_data_for_experiment(self, experiment, reflections, isel):
         """Helper function to return model data s0, U, B, D and S for a particular
-        experiment. D is always returned as an array the same length as the
-        reflections for the experiment, whereas here s0, U, B and S are returned as
-        single matrices or vectors. In the scan-varying overload these will all be
-        arrays."""
+        experiment, whose reflections are the rows isel of the table. D is always
+        returned as an array the same length as isel, whereas here s0, U, B and S
+        are returned as single matrices or vectors. In the scan-varying overload
+        these will all be arrays."""
 
         # D matrix array
-        D = flex.mat3_double(len(reflections))
-        panels = reflections["panel"]
+        D = flex.mat3_double(len(isel))
+        panels = reflections["panel"].select(isel)
         for ipanel, D_mat in enumerate([p.get_D_matrix() for p in experiment.detector]):
             sel = panels == ipanel
             D.set_selected(sel, D_mat)
 
         if "s0" in reflections:
-            s0 = reflections["s0"]
+            s0 = reflections["s0"].select(isel)
         else:
             s0 = experiment.beam.get_s0()
 
@@ -1015,8 +1014,7 @@ class LauePredictionParameterisation(PredictionParameterisation):
             sel = reflections["id"] == iexp
             isel = sel.iselection()
             self._experiment_to_idx.append(isel)
-            subref = reflections.select(sel)
-            states = self._get_model_data_for_experiment(exp, subref)
+            states = self._get_model_data_for_experiment(exp, reflections, isel)
 
             self._D.set_selected(sel, states["D"])
             self._s0.set_selected(sel, states["s0"])
