@@ -481,16 +481,16 @@ class Target:
         of gradients of the associated residual for each parameter. This method
         may be overridden for the case where these vectors use sparse storage"""
 
-        jacobian = flex.double(flex.grid(nelem, nparam))
+        # paste each gradient vector as a contiguous row of the transpose
+        jacobian_t = flex.double(flex.grid(nparam, nelem))
         nref = nelem // len(grads_each_dim)
-        column = flex.grid(nref, 1)
-        # paste the gradients for each dimension as a block of rows
+        row = flex.grid(1, nref)
         for d, grads in enumerate(grads_each_dim):
             for i, g in enumerate(grads):
-                g.reshape(column)
-                jacobian.matrix_paste_block_in_place(g, d * nref, i)
+                g.reshape(row)
+                jacobian_t.matrix_paste_block_in_place(g, i, d * nref)
 
-        return jacobian
+        return jacobian_t.matrix_transpose()
 
     @staticmethod
     def _concatenate_gradients(grads):
