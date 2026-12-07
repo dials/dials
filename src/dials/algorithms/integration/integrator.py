@@ -919,8 +919,9 @@ class IntegratorExecutor(Executor):
         # Exclude reflections where a high fraction of the foreground is masked
         # e.g. due to a panel edge, as this will make the fitting unreliable.
         sbox = reflections["shoebox"]
-        nvalfg = sbox.count_mask_values(MaskCode.Valid | MaskCode.Foreground)
-        nforeg = sbox.count_mask_values(MaskCode.Foreground)
+        nvalfg, nforeg = sbox.count_mask_values_multi(
+            [MaskCode.Valid | MaskCode.Foreground, MaskCode.Foreground]
+        )
         fraction_valid = nvalfg.as_double() / nforeg.as_double()
         selection = fraction_valid < self.valid_foreground_threshold
         reflections.set_flags(selection, reflections.flags.dont_integrate)
@@ -938,12 +939,16 @@ class IntegratorExecutor(Executor):
             reflections.compute_fitted_intensity(self.profile_fitter)
 
         # Compute the number of background/foreground pixels
-        reflections["num_pixels.valid"] = sbox.count_mask_values(MaskCode.Valid)
-        reflections["num_pixels.background"] = sbox.count_mask_values(
-            MaskCode.Valid | MaskCode.Background
-        )
-        reflections["num_pixels.background_used"] = sbox.count_mask_values(
-            MaskCode.Valid | MaskCode.Background | MaskCode.BackgroundUsed
+        (
+            reflections["num_pixels.valid"],
+            reflections["num_pixels.background"],
+            reflections["num_pixels.background_used"],
+        ) = sbox.count_mask_values_multi(
+            [
+                MaskCode.Valid,
+                MaskCode.Valid | MaskCode.Background,
+                MaskCode.Valid | MaskCode.Background | MaskCode.BackgroundUsed,
+            ]
         )
         reflections["num_pixels.foreground"] = nvalfg
 
