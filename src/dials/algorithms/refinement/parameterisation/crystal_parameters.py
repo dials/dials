@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from rstbx.symmetry.constraints import AGconvert
 from rstbx.symmetry.constraints.parameter_reduction import symmetrize_reduce_enlarge
 from scitbx import matrix
 
@@ -127,12 +128,14 @@ class CrystalUnitCellMixin:
         # obtain metrical matrix parameters on natural scale
         vals = [v * 1.0e-5 for v in raw_vals]
 
-        # set parameter values in the symmetrizing object and obtain new B
+        # set parameter values in the symmetrizing object and obtain new B. The
+        # converter's identity rotation gives B in the crystal model's setting from
+        # the parameter values alone
         S = symmetrize_reduce_enlarge(self._model.get_space_group())
-        S.set_orientation(orientation=self._model.get_B())
-        S.forward_independent_parameters()  # Set Bconverter as side-effect
+        S.Bconverter = AGconvert()
+        S.Bconverter.setAngles(0, 0, 0)
         try:
-            newB = matrix.sqr(S.backward_orientation(vals).reciprocal_matrix())
+            newB = S.backward_orientation(vals).reciprocal_matrix()
         except RuntimeError as e:
             # write original error to debug log
             logger.debug("Unable to compose the crystal model")
@@ -143,15 +146,15 @@ class CrystalUnitCellMixin:
                 "experiments match the indexing of the reflections."
             )
 
-        # returns the independent parameters given the set_orientation() B matrix
-        # used here for side effects
+        # orient on the new B, so that the derivatives are taken there
+        S.set_orientation(orientation=newB)
         S.forward_independent_parameters()
 
         # get the derivatives of state wrt metrical matrix parameters on the
         # adjusted sale
         dB_dval = [matrix.sqr(g) * 1.0e-5 for g in S.forward_gradients()]
 
-        return newB, dB_dval
+        return matrix.sqr(newB), dB_dval
 
 
 class CrystalUnitCellParameterisation(ModelParameterisation, CrystalUnitCellMixin):
