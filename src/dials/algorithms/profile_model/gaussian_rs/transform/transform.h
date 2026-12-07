@@ -12,6 +12,7 @@
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_TRANSFORM_H
 
 #include <memory>
+#include <vector>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
 #include <scitbx/array_family/tiny_types.h>
@@ -312,11 +313,7 @@ namespace dials { namespace algorithms { namespace profile_model {
 
         af::versa<vec2<double>, af::c_grid<2> > gc_array(
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
-        for (int j = 0; j <= shoebox_size_[1]; ++j) {
-          for (int i = 0; i <= shoebox_size_[2]; ++i) {
-            gc_array(j, i) = gc(panel, j, i, attenuation_length);
-          }
-        }
+        gc_grid(panel, attenuation_length, gc_array);
 
         // Loop through all the points in the shoebox. Calculate the polygon
         // formed by the pixel in the local coordinate system. Find the points
@@ -403,11 +400,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // Mapping from shoebox image coordinate to transformed grid coordinate
         af::versa<vec2<double>, af::c_grid<2> > gc_array(
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
-        for (int j = 0; j <= shoebox_size_[1]; ++j) {
-          for (int i = 0; i <= shoebox_size_[2]; ++i) {
-            gc_array(j, i) = gc(panel, j, i, attenuation_length);
-          }
-        }
+        gc_grid(panel, attenuation_length, gc_array);
 
         // Loop through all the points in the shoebox. Calculate the polygon
         // formed by the pixel in the local coordinate system. Find the points
@@ -475,6 +468,27 @@ namespace dials { namespace algorithms { namespace profile_model {
         vec3<double> ds = sp.normalize() * s1_.length() - s1_;
         return vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
                             grid_cent_[1] + (e2_ * ds) / step_size_[1]);
+      }
+
+      /**
+       * Fill gc_array with the grid coordinates of the shoebox pixel corners,
+       * gc_array(j, i) = gc(panel, j, i, attenuation_length), getting their
+       * lab coordinates from the panel in one call.
+       */
+      void gc_grid(const Panel& panel,
+                   double attenuation_length,
+                   af::versa<vec2<double>, af::c_grid<2> >& gc_array) const {
+        std::size_t ny = gc_array.accessor()[0];
+        std::size_t nx = gc_array.accessor()[1];
+        std::vector<vec3<double> > sp(nx * ny);
+        panel.get_pixel_lab_coords(x0_, y0_, nx, ny, attenuation_length, &sp[0]);
+        for (std::size_t j = 0; j < ny; ++j) {
+          for (std::size_t i = 0; i < nx; ++i) {
+            vec3<double> ds = sp[j * nx + i].normalize() * s1_.length() - s1_;
+            gc_array(j, i) = vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
+                                          grid_cent_[1] + (e2_ * ds) / step_size_[1]);
+          }
+        }
       }
 
       int x0_, y0_;
