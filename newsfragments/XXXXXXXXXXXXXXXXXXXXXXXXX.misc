@@ -1,0 +1,1 @@
+Faster centroid outlier rejection in refinement: the MCD concentration steps run in C++, and no more worker processes are started than there are jobs. ``FastMCD.means_and_covariance`` is removed, and ``FastMCD.form_initial_subset`` and ``FastMCD.concentration_step`` now take an observation matrix and return ``(T, S, det)``.
