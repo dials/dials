@@ -1,0 +1,1 @@
+``dials.refine``: the unit cell derivatives depend only on the current parameter values, so refinement results no longer depend on how many times the parameters were set.
