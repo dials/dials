@@ -269,9 +269,6 @@ class ScalingLstbxBuildUpMixin(ScalingRefinery):
 
     def build_up(self, objective_only=False):
         "overwrite method from Adaptlstbx"
-        # set current parameter values
-        self.prepare_for_step()
-
         # Reset the state to construction time, i.e. no equations accumulated
         self.reset()
 
