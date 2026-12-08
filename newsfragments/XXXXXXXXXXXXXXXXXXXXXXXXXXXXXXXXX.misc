@@ -1,0 +1,1 @@
+``dials.refine``: faster scan-varying refinement. The scan-varying models are composed in one ordered pass over the blocks, and the reflections managed during refinement no longer carry shoeboxes. The tables from ``Refiner.get_matches()`` and ``Refiner.get_free_reflections()``, and the ``output.matches`` debugging table, no longer have a ``shoebox`` column.
