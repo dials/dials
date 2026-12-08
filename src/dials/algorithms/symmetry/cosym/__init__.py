@@ -13,7 +13,6 @@ import logging
 import math
 
 import numpy as np
-from sklearn.neighbors import NearestNeighbors
 
 import iotbx.phil
 from cctbx import miller, sgtbx
@@ -573,6 +572,9 @@ class CosymAnalysis(symmetry_base, Subject):
           List[sgtbx.change_of_basis_op]: A list of reindexing operators corresponding
             to each dataset.
         """
+
+        from sklearn.neighbors import NearestNeighbors
+
         reindexing_ops = []
         n_datasets = len(set(self.dataset_ids))
         n_sym_ops = len(sym_ops)
