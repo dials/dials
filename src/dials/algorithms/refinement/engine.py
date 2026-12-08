@@ -1082,4 +1082,3 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
 
     def run(self):
         self._run_core()
-        self.calculate_esds()
