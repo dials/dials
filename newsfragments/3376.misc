@@ -1,0 +1,1 @@
+``dials.refine``: lower peak memory by releasing the previous Jacobian before building the next, the static-refinement refiner before the scan-varying macrocycle, and each finished group's refiner when experiments are refined in independent groups. Output is unchanged.
