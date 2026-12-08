@@ -154,12 +154,9 @@ class IntegrateHKLImporter:
         logger.info(f"Read {len(hkl)} reflections from {self._integrate_hkl}")
 
         # XDS outputs zero values for xyzobs if "unobserved" (i.e. not strong).
-        # These are set to the calculated values as the best available estimate,
-        # here, before anything is derived from the observed position (the mm
-        # centroids, s1, zeta and the Lorentz-polarisation correction); otherwise
-        # those would be computed for pixel (0,0) on the first image.  The test
-        # is done on the values as read, as the panel offsets applied below move
-        # them away from zero.  Refinements (e.g. two theta refinement) must only
+        # These are set to the calculated values as the best available estimate.
+        # The test is done on the values as read, as the panel offsets applied
+        # below move them away from zero.  Refinements (e.g. two theta refinement) must only
         # be run on the valid observations: this is codified in the
         # not_suitable_for_refinement flag, which is used as a filter in the
         # setup of the refinement reflection manager.  Any non-refinement code
@@ -244,7 +241,10 @@ class IntegrateHKLImporter:
         # same as prf?
         table["intensity.sum.value"] = iobs * peak / rlp
         table["intensity.sum.variance"] = flex.pow2(sigma * peak / rlp)
-        table.map_centroids_to_reciprocal_space(self._experiments)
+        # s1 (hence zeta and the Lorentz-polarisation correction) from the
+        # calculated positions, for every reflection: XDS integrates at, and
+        # computes the RLP that is undone above for, the calculated position.
+        table.map_centroids_to_reciprocal_space(self._experiments, calculated=True)
 
         # LP-corrected fulls:
         table["intensity.cor.value"] = iobs

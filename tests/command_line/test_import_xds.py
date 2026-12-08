@@ -33,7 +33,8 @@ def test_import_integrate_hkl(dials_data, tmp_path):
 
 def check_imported_positions(table, experiments):
     """xyzcal.mm is xyzcal.px in mm/rad; unobserved reflections (XDS's zero
-    xyzobs) have xyzobs set to xyzcal, and s1 and lp derived from that."""
+    xyzobs) have xyzobs set to xyzcal; s1, zeta and lp of every reflection
+    are those of the calculated position."""
     expt = experiments[0]
     unobserved = table.get_flags(table.flags.not_suitable_for_refinement)
     assert unobserved.count(True) > 0
@@ -51,22 +52,23 @@ def check_imported_positions(table, experiments):
     assert sel["xyzobs.mm.value"].as_numpy_array() == pytest.approx(
         sel["xyzcal.mm"].as_numpy_array()
     )
-    recomputed = sel.copy()
-    recomputed["xyzobs.mm.value"] = xyzcal_mm.select(unobserved)
+    recomputed = table.copy()
+    recomputed["xyzobs.mm.value"] = xyzcal_mm
     recomputed.map_centroids_to_reciprocal_space(experiments)
+    recomputed.compute_zeta(expt)
     recomputed.compute_corrections(experiments)
-    assert sel["s1"].as_numpy_array() == pytest.approx(
-        recomputed["s1"].as_numpy_array()
-    )
-    assert sel["lp"].as_numpy_array() == pytest.approx(
-        recomputed["lp"].as_numpy_array()
-    )
+    for column in ("s1", "zeta", "lp"):
+        assert table[column].as_numpy_array() == pytest.approx(
+            recomputed[column].as_numpy_array()
+        )
 
 
-def test_import_integrate_hkl_unobserved(dials_data, tmp_path):
-    # Reflections that XDS did not observe as strong have XOBS = YOBS = ZOBS = 0
-    # in INTEGRATE.HKL: their s1 and Lorentz-polarisation correction must come
-    # from the calculated position, not from pixel (0,0) on the first image.
+def test_import_integrate_hkl_calculated_positions(dials_data, tmp_path):
+    # XDS integrates at, and computes the RLP of INTEGRATE.HKL for, the
+    # calculated position: the s1, zeta and Lorentz-polarisation correction of
+    # the import must be those of the calculated position too, for every
+    # reflection.  For those that XDS did not observe as strong (XOBS = YOBS =
+    # ZOBS = 0) the observed position would be pixel (0,0) on the first image.
     result = subprocess.run(
         [shutil.which("dials.import_xds"), dials_data("insulin_processed_xds_1")],
         cwd=tmp_path,
