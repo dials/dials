@@ -153,6 +153,22 @@ class IntegrateHKLImporter:
             panel = flex.size_t(len(hkl), 0)
         logger.info(f"Read {len(hkl)} reflections from {self._integrate_hkl}")
 
+        # XDS outputs zero values for xyzobs if "unobserved" (i.e. not strong).
+        # These are set to the calculated values as the best available estimate,
+        # here, before anything is derived from the observed position (the mm
+        # centroids, s1, zeta and the Lorentz-polarisation correction); otherwise
+        # those would be computed for pixel (0,0) on the first image.  The test
+        # is done on the values as read, as the panel offsets applied below move
+        # them away from zero.  Refinements (e.g. two theta refinement) must only
+        # be run on the valid observations: this is codified in the
+        # not_suitable_for_refinement flag, which is used as a filter in the
+        # setup of the refinement reflection manager.  Any non-refinement code
+        # can also use this flag to handle imported xds data if true xyzobs
+        # values are necessary for a given analysis.
+        x, y, z = xyzobs.parts()
+        unobserved = (x == 0) & (y == 0) & (z == 0)
+        xyzobs.set_selected(unobserved, xyzcal.select(unobserved))
+
         undo_ab = True
 
         # ideally we would like to do that - but because of limited precision in
@@ -219,8 +235,8 @@ class IntegrateHKLImporter:
             xyzcal_mm, _, _ = centroid_px_to_mm_panel(
                 self._experiment.detector[i_panel],
                 self._experiment.scan,
-                table["xyzobs.px.value"].select(sel),
-                table["xyzobs.px.variance"].select(sel),
+                table["xyzcal.px"].select(sel),
+                cctbx.array_family.flex.vec3_double(sel.count(True), (0, 0, 0)),
                 cctbx.array_family.flex.vec3_double(sel.count(True), (1, 1, 1)),
             )
             table["xyzcal.mm"].set_selected(sel, xyzcal_mm)
@@ -244,24 +260,7 @@ class IntegrateHKLImporter:
         table.set_flags(flex.bool(table.size(), True), table.flags.predicted)
         table.set_flags(flex.bool(table.size(), True), table.flags.integrated)
 
-        # XDS outputs zero values for xyzobs if "unobserved" (i.e. not strong)
-        # So we must either remove the xyzobs.px.value column, set the unobserved
-        # to sensible values, or handle the (0,0,0) values when encountered in the
-        # code. The choice is to set them to the calculated values as the best available,
-        # estimate, then any refinements (e.g. two theta refinement) can be run, but must
-        # only be run on the valid observations. This is codified in the
-        # not_suitable_for_refinement flag, which is used as a filter in the
-        # setup of the refinement reflection manager. Any non-refinement code can
-        # also use this flag to handle imported xds data if true xyzobs values are necessary
-        # for a given analysis.
-        x, y, z = table["xyzobs.px.value"].parts()
-        unobserved = (x == 0) and (y == 0) and (z == 0)
-        table["xyzobs.px.value"].set_selected(
-            unobserved, table["xyzcal.px"].select(unobserved)
-        )
-        table["xyzobs.mm.value"].set_selected(
-            unobserved, table["xyzcal.mm"].select(unobserved)
-        )
+        # unobserved reflections: xyzobs was set to xyzcal on reading (see above)
         table.set_flags(unobserved, table.flags.not_suitable_for_refinement)
         table.set_flags(~unobserved, table.flags.strong)
         logger.info(f"""Warning: {unobserved.count(True)} unobserved reflections did not have an xyzobs value: for

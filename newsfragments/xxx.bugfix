@@ -1,0 +1,1 @@
+``dials.import_xds``: for reflections XDS did not observe as strong (zero XOBS, YOBS, ZOBS in INTEGRATE.HKL), compute the reciprocal-space position and the Lorentz-polarisation correction from the calculated position rather than from pixel (0,0) on the first image; ``xyzcal.mm`` is now converted from ``xyzcal.px``.
