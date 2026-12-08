@@ -1,0 +1,1 @@
+Fix intermittent segfault or corrupted shoeboxes when reading HDF5 reflection files containing unallocated shoeboxes.
