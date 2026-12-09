@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-import scipy.spatial.distance as ssd
-from scipy.cluster import hierarchy
 
 from cctbx import crystal, uctbx
 from cctbx.sgtbx.lattice_symmetry import metric_subgroups
@@ -164,6 +162,10 @@ def cluster_unit_cells(
     no_plot: bool = True,
     linkage: str = "single",
 ) -> ClusteringResult | None:
+
+    import scipy.spatial.distance as ssd
+    from scipy.cluster import hierarchy
+
     if not lattice_ids:
         lattice_ids = list(range(len(crystal_symmetries)))
     cluster = Cluster(crystal_symmetries, lattice_ids)

@@ -304,7 +304,8 @@ namespace dials { namespace model {
      */
     int count_mask_values(uint8_t code) const {
       int count = 0;
-      for (std::size_t i = 0; i < mask.size(); ++i) {
+      std::size_t mask_size = mask.size();
+      for (std::size_t i = 0; i < mask_size; ++i) {
         if ((mask[i] & code) == code) {
           count++;
         }

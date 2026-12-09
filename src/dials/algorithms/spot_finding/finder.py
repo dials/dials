@@ -11,8 +11,6 @@ from collections import defaultdict
 from copy import deepcopy
 
 import numpy as np
-from scipy.signal import find_peaks
-from scipy.spatial import cKDTree
 
 import libtbx
 from dxtbx import flumpy
@@ -952,6 +950,8 @@ class TOFSpotFinder(SpotFinder):
         largest bounding box is retained.
         """
 
+        from scipy.spatial import cKDTree
+
         def find(parent, i):
             if parent[i] != i:
                 parent[i] = find(parent, parent[i])
@@ -967,6 +967,8 @@ class TOFSpotFinder(SpotFinder):
             Threshold is based on a histogram of distances in reciprocal space
             and taking the distance to the first peak * threshold_multiplier
             """
+
+            from scipy.signal import find_peaks
 
             # Sample points for efficiency
             sample_size = min(1000, len(points))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import h5py
 import hdf5plugin
+import pytest
 
 from dials.algorithms.shoebox import MaskCode
 from dials.array_family import flex
@@ -102,3 +103,31 @@ def test_table_as_hdf5_file_compression(tmp_path):
     )
     for key in ("id", "bbox", "xyzobs.px.value", "flags", "entering", "label"):
         assert list(new_table[key]) == list(table[key]), key
+
+
+def test_table_as_hdf5_file_unallocated_shoeboxes(tmp_path):
+    # Regression test for https://github.com/dials/dials/issues/3354
+    panel = flex.size_t([0, 0])
+    bbox = flex.int6([(0, 3, 0, 4, 0, 2), (1, 5, 2, 6, 0, 1)])
+
+    # Unallocated shoeboxes are written with empty pixel arrays and must be
+    # read back unallocated, not allocated and filled from out of bounds.
+    table = flex.reflection_table()
+    table["shoebox"] = flex.shoebox(panel, bbox, allocate=False)
+    table.as_hdf5(tmp_path / "unallocated.refl")
+    with h5py.File(tmp_path / "unallocated.refl", "r") as handle:
+        group = handle["dials"]["processing"]["group_0"]["shoebox"]
+        assert group["shoebox_data"].shape == (0,)
+    new_table = flex.reflection_table.from_file(tmp_path / "unallocated.refl")
+    assert list(new_table["shoebox"].bounding_boxes()) == list(bbox)
+    assert new_table["shoebox"].is_data_allocated().count(True) == 0
+    assert new_table["shoebox"].is_background_allocated().count(True) == 0
+
+    # A partially allocated column cannot be restored, so reading it must
+    # raise an error rather than read out of bounds.
+    shoeboxes = flex.shoebox(panel, bbox, allocate=True)
+    shoeboxes[1].deallocate()
+    table["shoebox"] = shoeboxes
+    table.as_hdf5(tmp_path / "partial.refl")
+    with pytest.raises(RuntimeError, match="DIALS_ASSERT"):
+        flex.reflection_table.from_file(tmp_path / "partial.refl")

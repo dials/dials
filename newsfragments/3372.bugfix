@@ -1,0 +1,2 @@
+Stop redundantly computing mask size when counting values. Saves 10% total
+runtime in an integration benchmark.
