@@ -1078,7 +1078,6 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             # prepare for next step
             self.build_up()
 
-        self.calculate_esds()
-
     def run(self):
         self._run_core()
+        self.calculate_esds()
