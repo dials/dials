@@ -11,7 +11,6 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_MASK_FOREGROUND_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_MASK_FOREGROUND_H
 
-#include <vector>
 #include <memory>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
@@ -365,14 +364,12 @@ namespace dials { namespace algorithms { namespace profile_model {
 
         af::versa<double, af::c_grid<2> > dxy_array(
           af::c_grid<2>(ysize + 1, xsize + 1));
-        std::vector<vec3<double> > lab(
-          (std::size_t)(ysize + 1) * (std::size_t)(xsize + 1));
-        panel.get_pixel_lab_coords(
-          x0, y0, xsize + 1, ysize + 1, attenuation_length, &lab[0]);
+        af::versa<vec3<double>, af::c_grid<2> > lab(
+          af::c_grid<2>(ysize + 1, xsize + 1));
+        panel.get_pixel_lab_coord_grid(x0, y0, attenuation_length, lab.ref());
         for (int j = 0; j <= ysize; ++j) {
           for (int i = 0; i <= xsize; ++i) {
-            vec2<double> gxy =
-              cs.from_beam_vector(lab[j * (xsize + 1) + i].normalize() * s0_length);
+            vec2<double> gxy = cs.from_beam_vector(lab(j, i).normalize() * s0_length);
             dxy_array(j, i) = (gxy[0] * gxy[0] + gxy[1] * gxy[1]) * delta_b_r2;
           }
         }

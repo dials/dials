@@ -12,7 +12,6 @@
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_TRANSFORM_H
 
 #include <memory>
-#include <vector>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
 #include <scitbx/array_family/tiny_types.h>
@@ -453,18 +452,19 @@ namespace dials { namespace algorithms { namespace profile_model {
        * @returns The grid (c1, c2) index
        */
       vec2<double> gc(const Panel& panel, std::size_t j, std::size_t i) const {
-        vec3<double> sp = panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j));
-        vec3<double> ds = sp.normalize() * s1_.length() - s1_;
-        return vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
-                            grid_cent_[1] + (e2_ * ds) / step_size_[1]);
+        return gc_from_lab(panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j)));
       }
 
       vec2<double> gc(const Panel& panel,
                       std::size_t j,
                       std::size_t i,
                       double attenuation_length) const {
-        vec3<double> sp =
-          panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j), attenuation_length);
+        return gc_from_lab(
+          panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j), attenuation_length));
+      }
+
+      /** The grid coordinate of the point with lab coordinate sp */
+      vec2<double> gc_from_lab(vec3<double> sp) const {
         vec3<double> ds = sp.normalize() * s1_.length() - s1_;
         return vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
                             grid_cent_[1] + (e2_ * ds) / step_size_[1]);
@@ -478,16 +478,10 @@ namespace dials { namespace algorithms { namespace profile_model {
       void gc_grid(const Panel& panel,
                    double attenuation_length,
                    af::versa<vec2<double>, af::c_grid<2> >& gc_array) const {
-        std::size_t ny = gc_array.accessor()[0];
-        std::size_t nx = gc_array.accessor()[1];
-        std::vector<vec3<double> > sp(nx * ny);
-        panel.get_pixel_lab_coords(x0_, y0_, nx, ny, attenuation_length, &sp[0]);
-        for (std::size_t j = 0; j < ny; ++j) {
-          for (std::size_t i = 0; i < nx; ++i) {
-            vec3<double> ds = sp[j * nx + i].normalize() * s1_.length() - s1_;
-            gc_array(j, i) = vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
-                                          grid_cent_[1] + (e2_ * ds) / step_size_[1]);
-          }
+        af::versa<vec3<double>, af::c_grid<2> > sp(gc_array.accessor());
+        panel.get_pixel_lab_coord_grid(x0_, y0_, attenuation_length, sp.ref());
+        for (std::size_t k = 0; k < sp.size(); ++k) {
+          gc_array[k] = gc_from_lab(sp[k]);
         }
       }
 
