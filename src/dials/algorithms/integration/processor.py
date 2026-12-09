@@ -456,11 +456,19 @@ class Task:
             self.params.debug.output,
         )
 
+        # With no gain or pedestal to apply, the corrected image is the raw image:
+        # keep int data as int rather than converting each frame to double
+        raw = (
+            not imageset.get_gain(0)
+            and not imageset.get_pedestal(0)
+            and isinstance(imageset.get_raw_data(0)[0], flex.int)
+        )
+
         # Loop through the imageset, extract pixels and process reflections
         read_time = 0.0
         for i in range(len(imageset)):
             st = time()
-            image = imageset.get_corrected_data(i)
+            image = imageset.get_raw_data(i) if raw else imageset.get_corrected_data(i)
             if imageset.is_marked_for_rejection(i):
                 mask = tuple(flex.bool(im.accessor(), False) for im in image)
             else:
