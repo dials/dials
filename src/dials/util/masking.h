@@ -71,9 +71,7 @@ namespace dials { namespace util {
       for (std::size_t j = 0; j < resolution_.accessor()[0]; ++j) {
         for (std::size_t i = 0; i < resolution_.accessor()[1]; ++i) {
           double d = resolution_(j, i);
-          if (d_min <= d && d <= d_max) {
-            mask(j, i) = false;
-          }
+          mask(j, i) = mask(j, i) & !((d_min <= d) & (d <= d_max));
         }
       }
     }
