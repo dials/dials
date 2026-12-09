@@ -307,9 +307,9 @@ def generate_plots(summary_data: dict) -> dict:
         )
         bin_centers = bin_edges[:-1] + np.diff(bin_edges) / 2
         return hist, bin_centers
-        
-    #check whether rmsd data is available, may not have been generated if refinement_protocol.mode=None
-     #since in this case xyzcal is not calculated
+
+    # check whether rmsd data is available, may not have been generated if refinement_protocol.mode=None
+    # since in this case xyzcal is not calculated
     rmsd_usable = np.isfinite(rmsd_x_arrays[0]) & (rmsd_x_arrays[0] > 0)
     if np.any(rmsd_usable):
         hist_x, bin_centers_x = _generate_hist_data(rmsd_x_arrays)
@@ -363,12 +363,12 @@ def generate_plots(summary_data: dict) -> dict:
                 "bargap": 0,
             },
         },
-    } #if no rmsd data is available, plots end here
-    #if rmsd data is available, add the rmsd plots to the plots dictionary
+    }  # if no rmsd data is available, plots end here
+    # if rmsd data is available, add the rmsd plots to the plots dictionary
     if hist_x is not None and hist_y is not None:
         plots.update(
-            {"rmsds": 
-                {
+            {
+                "rmsds": {
                     "data": rmsd_data,
                     "layout": {
                         "title": "RMSDs (x, y) per image",
@@ -376,62 +376,62 @@ def generate_plots(summary_data: dict) -> dict:
                         "yaxis": {"title": "RMSD (px)"},
                     },
                 },
-            "rmsdz": (
-                {
-                    "data": rmsdz_data,
-                    "layout": {
-                        "title": "RMSD (dPsi) per image",
-                        "xaxis": {"title": "image number"},
-                        "yaxis": {"title": "RMSD dPsi (deg)"},
-                    },
-                }
-                if rmsdz_data
-                else {}
-            ),
-            "rmsdxy_hist": {
-                "data": [
+                "rmsdz": (
                     {
-                        "x": round_for_json(bin_centers_x.tolist()),
-                        "y": hist_x.tolist(),
-                        "type": "bar",
-                        "name": "RMSD X",
-                        "opacity": 0.6,
-                    },
-                    {
-                        "x": round_for_json(bin_centers_y.tolist()),
-                        "y": hist_y.tolist(),
-                        "type": "bar",
-                        "name": "RMSD Y",
-                        "opacity": 0.6,
-                    },
-                ],
-                "layout": {
-                    "title": "Distribution of RMSDs (x, y)",
-                    "xaxis": {"title": "RMSD (px)"},
-                    "yaxis": {"title": "Number of images"},
-                    "bargap": 0,
-                    "barmode": "overlay",
-                },
-            },
-            "rmsdz_hist": (
-                {
+                        "data": rmsdz_data,
+                        "layout": {
+                            "title": "RMSD (dPsi) per image",
+                            "xaxis": {"title": "image number"},
+                            "yaxis": {"title": "RMSD dPsi (deg)"},
+                        },
+                    }
+                    if rmsdz_data
+                    else {}
+                ),
+                "rmsdxy_hist": {
                     "data": [
                         {
-                            "x": round_for_json(bin_centers_z.tolist(), ndigits=4),
-                            "y": hist_z.tolist(),
+                            "x": round_for_json(bin_centers_x.tolist()),
+                            "y": hist_x.tolist(),
                             "type": "bar",
-                            "name": "RMSD dPsi",
+                            "name": "RMSD X",
+                            "opacity": 0.6,
+                        },
+                        {
+                            "x": round_for_json(bin_centers_y.tolist()),
+                            "y": hist_y.tolist(),
+                            "type": "bar",
+                            "name": "RMSD Y",
+                            "opacity": 0.6,
                         },
                     ],
                     "layout": {
-                        "title": "Distribution of RMSDs (dPsi)",
-                        "xaxis": {"title": "RMSD dPsi (deg)"},
+                        "title": "Distribution of RMSDs (x, y)",
+                        "xaxis": {"title": "RMSD (px)"},
                         "yaxis": {"title": "Number of images"},
                         "bargap": 0,
+                        "barmode": "overlay",
                     },
-                }
-                if rmsdz_data
-                else {}
+                },
+                "rmsdz_hist": (
+                    {
+                        "data": [
+                            {
+                                "x": round_for_json(bin_centers_z.tolist(), ndigits=4),
+                                "y": hist_z.tolist(),
+                                "type": "bar",
+                                "name": "RMSD dPsi",
+                            },
+                        ],
+                        "layout": {
+                            "title": "Distribution of RMSDs (dPsi)",
+                            "xaxis": {"title": "RMSD dPsi (deg)"},
+                            "yaxis": {"title": "Number of images"},
+                            "bargap": 0,
+                        },
+                    }
+                    if rmsdz_data
+                    else {}
                 ),
             }
         )

@@ -194,8 +194,8 @@ def wrap_index_one(input_to_index: InputToIndex) -> IndexingResult:
             )
             for id_, identifier in table.experiment_identifiers():
                 selr = table.select(table["id"] == id_)
-                #check whether "xyzcal.px" exists in selr reflection table
-                 #may not have been created if refinement_protocol.mode=None"
+                # check whether "xyzcal.px" exists in selr reflection table
+                # may not have been created if refinement_protocol.mode=None"
                 if "xyzcal.px" in selr:
                     calx, caly, _ = selr["xyzcal.px"].parts()
                     obsx, obsy, _ = selr["xyzobs.px.value"].parts()
@@ -212,12 +212,12 @@ def wrap_index_one(input_to_index: InputToIndex) -> IndexingResult:
                     result.rmsd_y.append(rmsd_y)
                     result.rmsd_dpsi.append(rmsd_z)
                 else:
-                    #if it does not exist, then skip rmsd calculations and add None to the rmsd lists
+                    # if it does not exist, then skip rmsd calculations and add None to the rmsd lists
                     result.n_indexed.append(selr.size())
                     result.rmsd_x.append(None)
                     result.rmsd_y.append(None)
                     result.rmsd_dpsi.append(None)
-            #append identifier to result in either case
+            # append identifier to result in either case
             result.identifiers.append(identifier)
         else:
             result = IndexingResult(
