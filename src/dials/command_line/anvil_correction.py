@@ -25,10 +25,9 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Sequence
-from typing import SupportsFloat
+from typing import TYPE_CHECKING, SupportsFloat
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 import libtbx.phil
 from cctbx.eltbx import attenuation_coefficient
@@ -41,6 +40,9 @@ from dials.util.multi_dataset_handling import (
     sort_tables_to_experiments_order,
 )
 from dials.util.options import ArgumentParser, flatten_experiments, flatten_reflections
+
+if TYPE_CHECKING:
+    from scipy.spatial.transform import Rotation
 
 Vector = Sequence[SupportsFloat]
 
@@ -118,6 +120,9 @@ def goniometer_rotation(
     Returns:
         An array of rotation operators, one per reflection in the reflection table.
     """
+
+    from scipy.spatial.transform import Rotation
+
     # Get the axis of the scan rotation.
     rotation_axis = experiment.goniometer.get_rotation_axis_datum()
     # For each reflection, get the angle of the scan rotation.

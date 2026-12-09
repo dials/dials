@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import namedtuple
+from functools import cached_property
 
 from dxtbx.model import tof_helpers
 from scitbx import matrix, sparse
@@ -1224,7 +1225,9 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
     _grad_names = ("dX_dp", "dY_dp", "dtof_dp")
 
     # K, using a bit of a hack with tof_from_wavelength to ensure it's all converted the same
-    _tof_constant = tof_helpers.tof_from_wavelength(1.0e-3, 1.0) * 1.0e6
+    @cached_property
+    def _tof_constant(self):
+        return tof_helpers.tof_from_wavelength(1.0e-3, 1.0) * 1.0e6
 
     def _local_setup(self, reflections):
         super()._local_setup(reflections)
