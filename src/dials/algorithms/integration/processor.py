@@ -456,8 +456,7 @@ class Task:
             self.params.debug.output,
         )
 
-        # With no gain or pedestal to apply, the corrected image is the raw image:
-        # keep int data as int rather than converting each frame to double
+        # Skip converting int data to double if not necessary
         raw = (
             not imageset.get_gain(0)
             and not imageset.get_pedestal(0)
