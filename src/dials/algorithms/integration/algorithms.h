@@ -420,6 +420,7 @@ namespace dials { namespace algorithms {
       vec3<double> xyz = reflection.get<vec3<double> >("xyzcal.px");
       Shoebox<> sbox = reflection.get<Shoebox<> >("shoebox");
       DIALS_ASSERT(sbox.is_consistent());
+      DIALS_ASSERT(sbox.is_background_allocated());
 
       // Check the shoebox
       if (check(sbox, data_spec.spec().detector()) == false) {
@@ -566,6 +567,7 @@ namespace dials { namespace algorithms {
       vec3<double> xyz = reflection.get<vec3<double> >("xyzcal.px");
       Shoebox<> sbox = reflection.get<Shoebox<> >("shoebox");
       DIALS_ASSERT(sbox.is_consistent());
+      DIALS_ASSERT(sbox.is_background_allocated());
 
       // Get the reference profiles
       std::size_t index = data_spec.sampler()->nearest(sbox.panel, xyz);
@@ -692,6 +694,7 @@ namespace dials { namespace algorithms {
       vec3<double> xyz = reflection.get<vec3<double> >("xyzcal.px");
       Shoebox<> sbox = reflection.get<Shoebox<> >("shoebox");
       DIALS_ASSERT(sbox.is_consistent());
+      DIALS_ASSERT(sbox.is_background_allocated());
 
       // If we have no overlaps then do normal detector space integration
       if (adjacent_reflections.size() == 0 || !is_overlapping(sbox.mask.const_ref())) {
@@ -986,6 +989,7 @@ namespace dials { namespace algorithms {
       vec3<double> xyzmm = reflection.get<vec3<double> >("xyzcal.mm");
       std::size_t flags = reflection.get<std::size_t>("flags");
       DIALS_ASSERT(sbox.is_consistent());
+      DIALS_ASSERT(sbox.is_background_allocated());
       DIALS_ASSERT(spec_.size() == modeller_.size());
       DIALS_ASSERT(experiment_id < spec_.size());
 

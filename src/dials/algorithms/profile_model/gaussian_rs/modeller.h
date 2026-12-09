@@ -285,6 +285,7 @@ namespace dials { namespace algorithms {
       // Loop through all the reflections and add them to the model
       for (std::size_t i = 0; i < reflections.size(); ++i) {
         DIALS_ASSERT(sbox[i].is_consistent());
+        DIALS_ASSERT(sbox[i].is_background_allocated());
 
         // Check if we want to use this reflection
         if (check1(flags[i], partiality[i], sbox[i])) {
@@ -395,6 +396,7 @@ namespace dials { namespace algorithms {
       af::shared<bool> success(reflections.size(), false);
       for (std::size_t i = 0; i < reflections.size(); ++i) {
         DIALS_ASSERT(sbox[i].is_consistent());
+        DIALS_ASSERT(sbox[i].is_background_allocated());
 
         // Set values to bad
         intensity_val[i] = 0.0;
@@ -503,6 +505,7 @@ namespace dials { namespace algorithms {
       af::shared<bool> success(reflections.size(), false);
       for (std::size_t i = 0; i < reflections.size(); ++i) {
         DIALS_ASSERT(sbox[i].is_consistent());
+        DIALS_ASSERT(sbox[i].is_background_allocated());
 
         // Set values to bad
         intensity_val[i] = 0.0;
