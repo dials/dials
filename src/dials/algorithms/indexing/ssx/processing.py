@@ -15,6 +15,7 @@ import numpy as np
 from dxtbx.format.FormatMultiImage import FormatMultiImage
 from dxtbx.model import Crystal, Experiment, ExperimentList
 from libtbx import Auto, phil
+from libtbx.utils import Sorry
 
 from dials.algorithms.indexing import DialsIndexError
 from dials.algorithms.indexing.indexer import Indexer
@@ -142,7 +143,7 @@ def index_one(
         )
         try:
             idxr.index()
-        except (DialsIndexError, AssertionError) as e:
+        except (DialsIndexError, AssertionError, Sorry) as e:
             logger.info(
                 f"Image {image_no + 1}: Failed to index with {method} method, error: {e}"
             )
