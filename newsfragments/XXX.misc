@@ -1,4 +1,3 @@
-dials.integrate: compute reflection centroids in one pass without full-size
-scratch arrays, and without throwing an exception for shoeboxes that have no
-foreground pixels above background. Centroiding a 90-image Eiger 16M sweep
-takes 0.5 instead of 5 CPU-seconds on macOS.
+dials.integrate: compute reflection centroids more efficiently by removing
+exceptions and restructuring the computation. The centroid step is 90% faster
+on an Eiger 16M dataset.
