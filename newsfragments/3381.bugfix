@@ -1,0 +1,1 @@
+``dials.ssx_index``: fix crash when using `refinement_protocol.mode=repredict_only` caused by divergence during NaveParameters minimization
