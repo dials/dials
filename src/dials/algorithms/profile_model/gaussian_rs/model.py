@@ -83,13 +83,6 @@ phil_scope = parse(
         .type = choice
         .help = "The fitting method"
 
-      detector_space {
-
-        deconvolution = False
-          .type = bool
-          .help = "Do deconvolution in detector space"
-      }
-
     }
   }
 """

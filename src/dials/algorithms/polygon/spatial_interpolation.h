@@ -65,8 +65,8 @@ namespace dials { namespace algorithms { namespace polygon {
       // Cap the coordinates within the the output grid
       if (ox0 < 0) ox0 = 0;
       if (oy0 < 0) oy0 = 0;
-      if (ox1 > output_size[1]) ox1 = output_size[1];
-      if (oy1 > output_size[0]) oy1 = output_size[0];
+      if (ox1 > (int)output_size[1]) ox1 = output_size[1];
+      if (oy1 > (int)output_size[0]) oy1 = output_size[0];
       return int4(ox0, ox1, oy0, oy1);
     }
 

@@ -352,17 +352,21 @@ class ReflectionListDecoder(object):
                                 f"Unrecognised elements {k} in {dataset[key]}"
                             )
                     if all(n in shoebox_arrays.keys() for n in names):
+                        # Shoeboxes that were never allocated are written with
+                        # empty pixel arrays: restore them unallocated.
+                        allocate = len(shoebox_arrays["shoebox_data"]) > 0
                         table[key] = flex.shoebox(
                             shoebox_arrays["panel"],
                             shoebox_arrays["bbox"],
-                            allocate=True,
+                            allocate=allocate,
                         )
-                        dials_array_family_flex_ext.ShoeboxExtractFromData(
-                            table[key],
-                            shoebox_arrays["shoebox_data"],
-                            shoebox_arrays["shoebox_background"],
-                            shoebox_arrays["shoebox_mask"],
-                        )
+                        if allocate:
+                            dials_array_family_flex_ext.ShoeboxExtractFromData(
+                                table[key],
+                                shoebox_arrays["shoebox_data"],
+                                shoebox_arrays["shoebox_background"],
+                                shoebox_arrays["shoebox_mask"],
+                            )
                 else:
                     table[key] = ReflectionListDecoder.convert_array(dataset[key])
 

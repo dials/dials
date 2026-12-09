@@ -8,7 +8,6 @@ import logging
 from math import acos
 
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 import dxtbx.flumpy as flumpy
 from cctbx import miller
@@ -73,6 +72,8 @@ class Reasons:
 
 def calc_crystal_frame_vectors(reflection_table, experiment):
     """Calculate the diffraction vectors in the crystal frame."""
+
+    from scipy.spatial.transform import Rotation
 
     gonio = experiment.goniometer
     fixed_rotation = np.array(gonio.get_fixed_rotation()).reshape(3, 3)

@@ -11,16 +11,12 @@ import typing
 import warnings
 
 import numpy as np
-import scipy.optimize
-from scipy.optimize import curve_fit
-from scipy.special import expit
 
 import iotbx.merging_statistics
 import iotbx.mtz
 import iotbx.phil
 from cctbx import miller, uctbx
 from cctbx.array_family import flex
-from iotbx.reflection_file_utils import label_table
 from scitbx.math import curve_fitting
 
 from dials.algorithms.scaling.scaling_library import determine_best_unit_cell
@@ -78,6 +74,9 @@ def tanh_fit(x, y, degree=None, n_obs=None):
     x, y should be iterables containing floats of the same size. This is used for
     fitting a curve to CC½.
     """
+
+    import scipy.optimize
+
     assert n_obs
     if (n_obs > 3).count(True) < 3:
         raise RuntimeError("Not enough reflections for fitting")
@@ -258,6 +257,10 @@ def _get_cc_half_critical_values(merging_stats, cc_half_method):
 
 def resolution_cc_half_significance(merging_stats, cc_half_method="half_dataset"):
     """Fit the crossover from statistically significant to not significant cc half"""
+
+    import scipy.optimize
+    from scipy.special import expit
+
     metric = "cc_one_half_sigma_tau" if cc_half_method == "sigma_tau" else "cc_one_half"
     critical_values = _get_cc_half_critical_values(merging_stats, cc_half_method)
     y_obs = flex.double(getattr(b, metric) for b in merging_stats.bins).reversed()
@@ -285,7 +288,7 @@ def resolution_cc_half_significance(merging_stats, cc_half_method="half_dataset"
         assert start_res
         params = [100.0, start_res]  # try to use a sensible starting point
         try:
-            fit_params, _ = curve_fit(f, d_star_sq, data, params)
+            fit_params, _ = scipy.optimize.curve_fit(f, d_star_sq, data, params)
         except Exception as e:
             logger.debug(f"Error fitting curve: {e}")
             d_min = None
@@ -350,6 +353,9 @@ def interpolate_value(x, y, t):
 
 
 def miller_array_from_mtz(unmerged_mtz, anomalous=False, labels=None):
+
+    from iotbx.reflection_file_utils import label_table
+
     mtz_object = iotbx.mtz.object(file_name=unmerged_mtz)
     miller_arrays = mtz_object.as_miller_arrays(
         merge_equivalents=False, anomalous=anomalous
