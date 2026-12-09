@@ -34,12 +34,21 @@ namespace dials { namespace af {
                               af::shared<float> shoebox_data,
                               af::shared<float> background_data,
                               af::shared<uint8_t> mask_data) {
-    std::vector<int> sizes(shoebox_.size());
-    for (int i = 0; i < shoebox_.size(); ++i) {
+    std::vector<std::size_t> sizes(shoebox_.size());
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < shoebox_.size(); ++i) {
+      DIALS_ASSERT(shoebox_[i].background.size() == shoebox_[i].data.size());
+      DIALS_ASSERT(shoebox_[i].mask.size() == shoebox_[i].data.size());
       sizes[i] = shoebox_[i].data.size();
+      total += sizes[i];
     }
-    int n = 0;
-    for (int i = 0; i < shoebox_.size(); ++i) {
+    // The flat arrays must hold exactly the pixels of all shoeboxes,
+    // otherwise the copies below would read out of bounds.
+    DIALS_ASSERT(shoebox_data.size() == total);
+    DIALS_ASSERT(background_data.size() == total);
+    DIALS_ASSERT(mask_data.size() == total);
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < shoebox_.size(); ++i) {
       size_t size_ = sizes[i];
       std::copy(shoebox_data.begin() + n,
                 shoebox_data.begin() + n + size_,
