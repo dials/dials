@@ -189,8 +189,8 @@ def test_ssx_index_input_unit_cell(dials_data, run_in_tmp_path):
     experiments = load.experiment_list("indexed.expt", check_format=False)
     assert len(experiments) == 5
 
-
-def test_ssx_index_refinement_protocol_mode_repredict_only(dials_data, run_in_tmp_path):
+@pytest.mark.parametrize("mode", ["repredict_only", "None"])
+def test_ssx_index_refinement_protocol_alternative_modes(dials_data, run_in_tmp_path, mode):
     ssx = dials_data("cunir_serial_processed")
     expts = str(ssx / "imported_with_ref_5.expt")
     refls = str(ssx / "strong_5.refl")
@@ -203,7 +203,7 @@ def test_ssx_index_refinement_protocol_mode_repredict_only(dials_data, run_in_tm
             "max_lattices=2",
             "unit_cell=96.4,96.4,96.4,90,90,90",
             "method=fft1d+real_space_grid_search",
-            "refinement_protocol.mode=repredict_only",
+            f"refinement_protocol.mode={mode}",
         ]
     )
 
