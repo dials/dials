@@ -480,9 +480,8 @@ namespace dials { namespace af { namespace boost_python {
    * count_mask_values(codes[n]).
    */
   template <typename FloatType>
-  boost::python::tuple count_mask_values_multi(
-    const const_ref<Shoebox<FloatType> >& a,
-    boost::python::object codes_object) {
+  boost::python::tuple count_mask_values_multi(const const_ref<Shoebox<FloatType> >& a,
+                                               boost::python::object codes_object) {
     std::size_t n_codes = boost::python::len(codes_object);
     DIALS_ASSERT(n_codes > 0 && n_codes <= 8);
     uint8_t codes[8];
