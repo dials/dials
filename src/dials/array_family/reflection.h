@@ -242,20 +242,6 @@ namespace dials { namespace af {
     return result;
   }
 
-  /**
-   * Convert a reflection table from an array
-   * @param array The array of reflections
-   * @returns The reflection table
-   */
-  inline af::reflection_table reflection_table_from_array(
-    af::const_ref<Reflection> array) {
-    af::reflection_table result(array.size());
-    for (std::size_t i = 0; i < array.size(); ++i) {
-      detail::reflection_table_set_reflection(result, i, array[i]);
-    }
-    return result;
-  }
-
 }}  // namespace dials::af
 
 #endif  // DIALS_ARRAY_FAMILY_REFLECTION_H

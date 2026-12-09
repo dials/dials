@@ -1,0 +1,1 @@
+``dials.integrate``: Remove the experimental ``integrator=3d_threaded`` option, which was slower than the default integrator and discarded overlapped reflections. The parameters ``integration.use_dynamic_mask`` and ``profile.gaussian_rs.fitting.detector_space.deconvolution``, which only affected that option, are also removed.
