@@ -307,12 +307,20 @@ def generate_plots(summary_data: dict) -> dict:
         )
         bin_centers = bin_edges[:-1] + np.diff(bin_edges) / 2
         return hist, bin_centers
-
-    hist_x, bin_centers_x = _generate_hist_data(rmsd_x_arrays)
-    hist_y, bin_centers_y = _generate_hist_data(rmsd_y_arrays)
-    if rmsdz_data:
-        hist_z, bin_centers_z = _generate_hist_data(rmsd_z_arrays, 0.001)
+        
+    #check whether rmsd data is available, may not have been generated if refinement_protocol.mode=None
+     #since in this case xyzcal is not calculated
+    rmsd_usable = np.isfinite(rmsd_x_arrays[0]) & (rmsd_x_arrays[0] > 0)
+    if np.any(rmsd_usable):
+        hist_x, bin_centers_x = _generate_hist_data(rmsd_x_arrays)
+        hist_y, bin_centers_y = _generate_hist_data(rmsd_y_arrays)
+        if rmsdz_data:
+            hist_z, bin_centers_z = _generate_hist_data(rmsd_z_arrays, 0.001)
+        else:
+            hist_z, bin_centers_z = None, None
     else:
+        hist_x, bin_centers_x = None, None
+        hist_y, bin_centers_y = None, None
         hist_z, bin_centers_z = None, None
 
     plots = {
