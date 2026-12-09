@@ -1,3 +1,2 @@
-dials.integrate: reuse one array of pixel-to-grid overlaps across the pixels of a
-shoebox in the profile transform, instead of allocating one per pixel. Saves
-about 0.1 CPU-seconds per image of Eiger 16M data.
+Stop allocating a new array for every pixel-to-grid overlap. Saves ~0.1s per
+image in integration (Eiger 16M).
