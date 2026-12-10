@@ -46,48 +46,6 @@ pink_indexer
 """
 
 
-def rotvec_to_quaternion(rotvec, deg=False, eps=1e-32):
-    """
-    Convert rotation vector(s) to quaternion(s).
-    """
-    alpha = norm2(rotvec)
-    ax = rotvec / np.where(alpha == 0.0, np.inf, alpha)[..., None]
-    if deg:
-        alpha = np.deg2rad(alpha)
-    a2 = 0.5 * alpha
-    sa2 = np.sin(a2)
-    w = np.cos(a2)
-    x = sa2 * ax[..., 0]
-    y = sa2 * ax[..., 1]
-    z = sa2 * ax[..., 2]
-    return np.stack((x, y, z, w), axis=-1)
-
-
-def quaternion_multiply(a, b):
-    """
-    Multiply two quaternions, return a*b
-    """
-    # Expand a
-    ax = a[..., 0]
-    ay = a[..., 1]
-    az = a[..., 2]
-    aw = a[..., 3]
-
-    # Expand b
-    bx = b[..., 0]
-    by = b[..., 1]
-    bz = b[..., 2]
-    bw = b[..., 3]
-
-    # Calculate result
-    x = aw * bx + ax * bw + ay * bz - az * by
-    y = aw * by - ax * bz + ay * bw + az * bx
-    z = aw * bz + ax * by - ay * bx + az * bw
-    w = aw * bw - ax * bx - ay * by - az * bz
-
-    return np.dstack((x, y, z, w))
-
-
 def norm2(array, axis=-1, keepdims=False):
     """Faster version of np.linalg.norm for the L2 norm in lower dimensions."""
     a2 = np.square(array)
@@ -170,6 +128,77 @@ def generate_reciprocal_cell(cell, dmin, dtype=np.int32):
     hkl = hkl[dHKL >= dmin]
 
     return hkl
+
+
+def rotogram_voxels(hhat, qhat, phi, bins, max_rotations_per_batch=4000000):
+    """
+    Count the rotogram points of each pair of hhat and qhat falling in each voxel.
+
+    Each rotogram point is a rotation by pi about mhat, the bisector of hhat and
+    qhat, which maps hhat onto qhat, followed by a rotation by phi about qhat. As
+    quaternions, Rm = (mhat, 0) and Rq = (sin(phi/2) qhat, cos(phi/2)), so
+        Rq * Rm = (cos(phi/2) mhat + sin(phi/2) qhat x mhat, -sin(phi/2) qhat.mhat)
+    The rotograms are evaluated for a batch of pairs at a time, which bounds the
+    memory used.
+
+    Parameters
+    ----------
+    hhat : array
+        An n x 3 array of unit vectors in the crystal frame
+    qhat : array
+        An n x 3 array of unit vectors in the lab frame
+    phi : array
+        The rotogram angles about qhat in radians
+    bins : array
+        The uniformly spaced bin edges along each axis of the voxel grid
+    max_rotations_per_batch : int (optional)
+        The maximum number of rotogram points evaluated at once.
+
+    Returns
+    -------
+    voxels : array
+        A (len(bins) + 1)^3 array of counts, with the scaled rotation vectors
+        binned as np.digitize(scaled_rotvec, bins) would.
+    """
+    n = len(bins) + 1
+    bin_min = float(bins[0])
+    inv_bin_width = (len(bins) - 1) / float(bins[-1] - bins[0])
+    cos_half_phi = np.cos(phi / 2)[None, :]
+    sin_half_phi = np.sin(phi / 2)[None, :]
+    voxels = np.zeros(n**3, dtype=np.int32)
+    batch = max(1, max_rotations_per_batch // len(phi))
+    for start in range(0, len(hhat), batch):
+        h = hhat[start : start + batch]
+        q = qhat[start : start + batch]
+
+        # mhat bisects hhat and qhat
+        mhat = normalize(h + q)
+
+        # combine mhat and qhat rotations into general rotation (xyz, w)
+        xyz = (
+            cos_half_phi[..., None] * mhat[:, None, :]
+            + sin_half_phi[..., None] * np.cross(q, mhat)[:, None, :]
+        )
+        w = -sin_half_phi * np.sum(q * mhat, axis=-1)[:, None]
+
+        # Rotation angle in [0, pi], taking the quaternion sign with w >= 0
+        sin_half_theta = norm2(xyz)
+        theta = 2.0 * np.arctan2(sin_half_theta, np.abs(w))
+
+        # Scaling the general rotvec norm by this factor makes the discretization more uniform
+        # without this, the rotations would be biased toward higher angles
+        scales = np.arctan(theta / 4.0) / sin_half_theta
+        scales = np.where(w < 0, -scales, scales)
+        scaled_rotvec = xyz * scales[..., None]
+
+        # Discretize scaled rotvecs, equivalent to np.digitize(scaled_rotvec, bins)
+        # for uniformly spaced bins. fmin and fmax put NaNs in the last bin, as
+        # np.digitize does.
+        idx = np.floor((scaled_rotvec - bin_min) * inv_bin_width)
+        idx = np.fmax(np.fmin(idx, n - 2), -1).astype(np.intp) + 1
+        flat_idx = np.ravel_multi_index(tuple(idx.transpose((2, 0, 1))), (n, n, n))
+        voxels += np.bincount(flat_idx.ravel(), minlength=n**3)
+    return voxels.reshape((n, n, n))
 
 
 class Indexer:
@@ -257,40 +286,16 @@ class Indexer:
         hhat = hhat[j]
         qhat = qhat[i]
 
-        # mhat bisects hhat and qhat
-        m = hhat + qhat
-        mhat = normalize(m)
-
-        # construct a rotation that maps hhat onto qhat
-        Rm = rotvec_to_quaternion(np.pi * mhat)
-
         # construct rotations about qhat
         phimin = -np.pi
         phimax = np.pi
         phi = np.linspace(
             phimin, phimax, rotogram_grid_points + 1, dtype=self.float_dtype
         )[:-1]
-        rotvec = qhat[:, None, :] * phi[None, :, None]
-        Rq = rotvec_to_quaternion(rotvec)
-
-        # combine mhat and qhat rotations into general rotation
-        quat = quaternion_multiply(Rq, Rm[:, None, :])
-        flat_quat = quat.reshape((-1, 4))
-        rotvec = (
-            Rotation.from_quat(flat_quat).as_rotvec().reshape(quat.shape[:-1] + (-1,))
-        )
-        theta = norm2(rotvec)
-        axis = rotvec / theta[..., None]
-
-        # Scaling the general rotvec norm by this factor makes the discretization more uniform
-        # without this, the rotations would be biased toward higher angles
-        scales = np.arctan(theta / 4.0)
-        scaled_rotvec = axis * scales[..., None]
 
         # Discretize scaled rotvecs
         scale_max = np.arctan(np.pi / 4.0)
         bins = np.linspace(-scale_max, scale_max, voxel_grid_points)
-        idx = np.digitize(scaled_rotvec, bins)
 
         # This is how to calculate the bin centers to extract the rotation matrix from the voxel grid
         bin_centers = np.concatenate(
@@ -298,9 +303,7 @@ class Indexer:
         )
 
         # Map discretized rotvecs into voxel grid
-        n = voxel_grid_points + 1
-        voxels = np.zeros((n, n, n), dtype=int_dtype)
-        np.add.at(voxels, tuple(idx.transpose((2, 0, 1))), 1)
+        voxels = rotogram_voxels(hhat, qhat, phi, bins).astype(int_dtype)
 
         # Optionally dilate the voxel grid
         if dilate_r is not None:
