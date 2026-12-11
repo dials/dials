@@ -10,11 +10,18 @@ import pytest
 import dxtbx
 from dxtbx.format.FormatCBFCspad import FormatCBFCspadInMemory
 from dxtbx.imageset import ImageSet, ImageSetData, MemReader
+from dxtbx.model import (
+    OffsetPxMmStrategy,
+    Optics,
+    OpticsPxMmStrategy,
+    ParallaxCorrectedPxMmStrategy,
+)
+from dxtbx.model.detector import DetectorFactory
 from dxtbx.model.experiment_list import ExperimentListFactory
 from libtbx.phil import parse
 
 from dials.array_family import flex
-from dials.command_line.stills_process import Processor, phil_scope
+from dials.command_line.stills_process import Processor, phil_scope, sync_geometry
 
 cspad_cbf_in_memory_phil = """
 dispatch.squash_errors = False
@@ -252,3 +259,28 @@ def test_pseudo_scan(dials_data, tmp_path):
         tmp_path / "idx-0000_refined.expt", check_format=False
     )
     assert len(experiments) == 2
+
+
+def test_sync_geometry_copies_lens_distortion():
+    def detector(origin):
+        return DetectorFactory.simple(
+            "PAD", 300, origin, "+x", "-y", (0.05, 0.05), (512, 512), (0, 1e6)
+        )
+
+    # A lens distortion model travels with the reference geometry
+    reference = detector((12, 13))
+    reference[0].set_px_mm_strategy(
+        OpticsPxMmStrategy(Optics((12, 13), 0, elliptical=(0.005, 10), radial=3e-5))
+    )
+    header = detector((10, 10))
+    header[0].set_px_mm_strategy(ParallaxCorrectedPxMmStrategy(0.1, 0.45))
+    sync_geometry(reference.hierarchy(), header.hierarchy())
+    assert header[0].get_origin() == reference[0].get_origin()
+    assert header[0].get_px_mm_strategy() == reference[0].get_px_mm_strategy()
+
+    # but not onto images with dx, dy maps
+    header = detector((10, 10))
+    g = flex.double(flex.grid(512, 512))
+    header[0].set_px_mm_strategy(OffsetPxMmStrategy(g, g))
+    with pytest.raises(ValueError, match="dx, dy maps"):
+        sync_geometry(reference.hierarchy(), header.hierarchy())
