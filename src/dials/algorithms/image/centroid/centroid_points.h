@@ -49,14 +49,20 @@ namespace dials { namespace algorithms {
      * Calculate the centroid.
      * @param coord The list of coordinates.
      * @param value The list of values
+     * @param empty_is_error If false, empty lists give an empty object
      */
     CentroidPoints(const af::const_ref<FloatType>& pixels,
-                   const af::const_ref<coord_type>& coords)
+                   const af::const_ref<coord_type>& coords,
+                   bool empty_is_error = true)
         : sum_pixels_((value_type)sum(pixels)),
           sum_pixels_sq_((value_type)sum_sq(pixels)),
           sum_pixels_coords_(0.0),
           sum_pixels_delta_sq_(0.0),
           sum_pixels_delta_cross_(0.0) {
+      if (!empty_is_error && pixels.size() == 0 && coords.size() == 0) {
+        return;
+      }
+
       // Check the size of the input
       DIALS_ASSERT(DIM > 1);
       DIALS_ASSERT(coords.size() > 0);
@@ -113,13 +119,20 @@ namespace dials { namespace algorithms {
       return sum_pixels_delta_cross_;
     }
 
+    /** @returns True if constructed from empty lists */
+    bool empty() const {
+      return sum_pixels_ == 0;
+    }
+
     /** @returns The centroid position. */
     coord_type mean() const {
+      DIALS_ASSERT(sum_pixels_ > 0);
       return sum_pixels_coords_ / sum_pixels_;
     }
 
     /** @returns The biased variance. */
     coord_type variance() const {
+      DIALS_ASSERT(sum_pixels_ > 0);
       return sum_pixels_delta_sq_ / sum_pixels_;
     }
 
