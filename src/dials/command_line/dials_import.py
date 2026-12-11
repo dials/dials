@@ -155,6 +155,17 @@ phil_scope = libtbx.phil.parse(
 
   }
 
+  tof {
+
+    detcal_geometry = None
+      .type = path
+      .help = "Time-of-flight ISAW/Mantid .DetCal file containing detector geometry"
+              "that will override geometry from the image files."
+              "Applied after input.reference_geometry and before any"
+              "geometry.* overrides."
+
+  }
+
   include scope dials.util.options.format_phil_scope
 
   include scope dials.util.options.geometry_phil_scope
@@ -326,6 +337,31 @@ class ReferenceGeometryUpdater:
         )
 
 
+class ToFDetCalGeometryUpdater:
+    """
+    A class to replace the detector geometry (and sample to source distance)
+    of time-of-flight imagesets with that from an ISAW/Mantid .DetCal file
+    """
+
+    def __init__(self, params):
+        self.detcal_path = params.tof.detcal_geometry
+
+    def __call__(self, imageset):
+        from dxtbx.model.tof_helpers import apply_detcal_geometry
+
+        scan = imageset.get_scan()
+        if scan is None or not scan.has_property("time_of_flight"):
+            raise Sorry(
+                f"tof.detcal_geometry={self.detcal_path} can only be applied"
+                " to time-of-flight data"
+            )
+        try:
+            apply_detcal_geometry(imageset, self.detcal_path)
+        except (ValueError, NotImplementedError) as e:
+            raise Sorry(str(e))
+        return imageset
+
+
 class ManualGeometryUpdater:
     """
     A class to update the geometry manually
@@ -470,6 +506,13 @@ class MetaDataUpdater:
         if self.params.input.reference_geometry is not None:
             self.update_geometry.append(ReferenceGeometryUpdater(self.params))
             update_order.append("Reference geometry")
+
+        # Then a DetCal geometry (time-of-flight data only)
+        if self.params.tof.detcal_geometry is not None:
+            self.update_geometry.append(ToFDetCalGeometryUpdater(self.params))
+            update_order.append(
+                f"ToF DetCal geometry ({self.params.tof.detcal_geometry})"
+            )
 
         # Then add manual geometry
         working_phil = geometry_phil_scope.format(self.params)
