@@ -355,13 +355,12 @@ namespace dials { namespace algorithms { namespace profile_model {
 
         af::versa<double, af::c_grid<2> > dxy_array(
           af::c_grid<2>(ysize + 1, xsize + 1));
+        af::versa<vec3<double>, af::c_grid<2> > lab(
+          af::c_grid<2>(ysize + 1, xsize + 1));
+        panel.get_pixel_lab_coord_grid(x0, y0, attenuation_length, lab.ref());
         for (int j = 0; j <= ysize; ++j) {
           for (int i = 0; i <= xsize; ++i) {
-            vec2<double> gxy = cs.from_beam_vector(
-              panel
-                .get_pixel_lab_coord(vec2<double>(x0 + i, y0 + j), attenuation_length)
-                .normalize()
-              * s0_length);
+            vec2<double> gxy = cs.from_beam_vector(lab(j, i).normalize() * s0_length);
             dxy_array(j, i) = (gxy[0] * gxy[0] + gxy[1] * gxy[1]) * delta_b_r2;
           }
         }

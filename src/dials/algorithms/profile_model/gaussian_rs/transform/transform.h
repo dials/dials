@@ -312,11 +312,7 @@ namespace dials { namespace algorithms { namespace profile_model {
 
         af::versa<vec2<double>, af::c_grid<2> > gc_array(
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
-        for (int j = 0; j <= shoebox_size_[1]; ++j) {
-          for (int i = 0; i <= shoebox_size_[2]; ++i) {
-            gc_array(j, i) = gc(panel, j, i, attenuation_length);
-          }
-        }
+        gc_grid(panel, attenuation_length, gc_array);
 
         // Loop through all the points in the shoebox. Calculate the polygon
         // formed by the pixel in the local coordinate system. Find the points
@@ -403,11 +399,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // Mapping from shoebox image coordinate to transformed grid coordinate
         af::versa<vec2<double>, af::c_grid<2> > gc_array(
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
-        for (int j = 0; j <= shoebox_size_[1]; ++j) {
-          for (int i = 0; i <= shoebox_size_[2]; ++i) {
-            gc_array(j, i) = gc(panel, j, i, attenuation_length);
-          }
-        }
+        gc_grid(panel, attenuation_length, gc_array);
 
         // Loop through all the points in the shoebox. Calculate the polygon
         // formed by the pixel in the local coordinate system. Find the points
@@ -453,28 +445,27 @@ namespace dials { namespace algorithms { namespace profile_model {
         }
       }
 
-      /**
-       * Get a grid coordinate from an image coordinate
-       * @param j The y index
-       * @param i The x index
-       * @returns The grid (c1, c2) index
-       */
-      vec2<double> gc(const Panel& panel, std::size_t j, std::size_t i) const {
-        vec3<double> sp = panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j));
+      /** The grid coordinate of the point with lab coordinate sp */
+      vec2<double> gc_from_lab(vec3<double> sp) const {
         vec3<double> ds = sp.normalize() * s1_.length() - s1_;
         return vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
                             grid_cent_[1] + (e2_ * ds) / step_size_[1]);
       }
 
-      vec2<double> gc(const Panel& panel,
-                      std::size_t j,
-                      std::size_t i,
-                      double attenuation_length) const {
-        vec3<double> sp =
-          panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j), attenuation_length);
-        vec3<double> ds = sp.normalize() * s1_.length() - s1_;
-        return vec2<double>(grid_cent_[2] + (e1_ * ds) / step_size_[2],
-                            grid_cent_[1] + (e2_ * ds) / step_size_[1]);
+      /**
+       * Fill gc_array with the grid coordinates of the shoebox pixel corners:
+       * gc_array(j, i) for the corner (x0 + i, y0 + j), with one attenuation
+       * length for the whole shoebox. The lab coordinates come from the panel
+       * in one call.
+       */
+      void gc_grid(const Panel& panel,
+                   double attenuation_length,
+                   af::versa<vec2<double>, af::c_grid<2> >& gc_array) const {
+        af::versa<vec3<double>, af::c_grid<2> > sp(gc_array.accessor());
+        panel.get_pixel_lab_coord_grid(x0_, y0_, attenuation_length, sp.ref());
+        for (std::size_t k = 0; k < sp.size(); ++k) {
+          gc_array[k] = gc_from_lab(sp[k]);
+        }
       }
 
       int x0_, y0_;
