@@ -32,6 +32,7 @@ import pickle
 import libtbx.phil as phil
 from dxtbx.format.image import ImageBool
 from dxtbx.model.experiment_list import ExperimentList
+from libtbx.utils import Sorry
 from scitbx.array_family import flex
 
 import dials.util
@@ -102,6 +103,13 @@ def generate_mask(
         A copy of :param:`experiments` with the masks applied (optional,
         only returned if :attr:`params.output.experiments` is set).
     """
+
+    if not experiments and existing_masks:
+        scope = dials.util.masking.phil_scope
+        if scope.fetch_diff(source=scope.format(python_object=params)).objects:
+            raise Sorry(
+                "Masking parameters require an experiment list; pass models.expt."
+            )
 
     if existing_masks:
         existing_mask = list(existing_masks[0])
