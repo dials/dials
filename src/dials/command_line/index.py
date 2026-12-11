@@ -284,6 +284,12 @@ def run(args=None, phil=working_phil):
     reflections, experiments = reflections_and_experiments_from_files(
         params.input.reflections, params.input.experiments
     )
+    # Drop the input data from params, as dials.integrate does. With
+    # joint_indexing=False, index() deep-copies params into every per-sweep
+    # job, so otherwise every job holds a copy of every loaded sweep and
+    # memory grows with the square of the number of sweeps.
+    params.input.reflections = []
+    params.input.experiments = []
 
     if len(experiments) == 0:
         parser.print_help()
