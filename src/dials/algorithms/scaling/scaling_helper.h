@@ -349,20 +349,27 @@ scitbx::af::shared<double> calc_sigmasq(
   scitbx::sparse::matrix<double> jacobian_transpose,
   scitbx::sparse::matrix<double> var_cov_matrix) {
   int n_cols = jacobian_transpose.n_cols();
+  int n_param = var_cov_matrix.n_cols();
+  var_cov_matrix.compact();
+  std::vector<double> var_cov(n_param * n_param);  // dense, column k at k * n_param
+  for (int k = 0; k < n_param; k++) {
+    const col_type& column = var_cov_matrix.col(k);
+    for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
+      var_cov[k * n_param + p.index()] = *p;
+    }
+  }
   scitbx::af::shared<double> sigmasq(n_cols);
   for (int i = 0; i < n_cols; i++) {
-    // scitbx::af::shared<double> result(n_refl);
-    // for (int j=0; j < n_refl; j++){
-    //  result[j] += jacobian_transpose.col(i) * var_cov_matrix.col(j);
-    //  }
-
-    for (scitbx::sparse::matrix<double>::row_iterator p =
-           jacobian_transpose.col(i).begin();
-         p != jacobian_transpose.col(i).end();
-         ++p) {
-      int k = p.index();
-      sigmasq[i] +=
-        *p * (jacobian_transpose.col(i) * var_cov_matrix.col(k));  // *p * result[k];
+    const col_type& row = jacobian_transpose.col(i);
+    for (col_type::const_iterator p = row.begin(); p != row.end(); ++p) {
+      const double* var_cov_col = &var_cov[p.index() * n_param];
+      double result = 0;
+      for (col_type::const_iterator q = row.begin(); q != row.end(); ++q) {
+        // separate statements: no fused multiply-add, as in the sparse dot product
+        double term = *q * var_cov_col[q.index()];
+        result += term;
+      }
+      sigmasq[i] += *p * result;
     }
   }
   return sigmasq;
