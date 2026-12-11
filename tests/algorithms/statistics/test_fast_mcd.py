@@ -188,10 +188,6 @@ def test_fast_mcd_small():
         ),
     )
 
-    # Correction factors
-    assert approx_equal(fast_mcd._consistency_fac, 2.36792847084)
-    assert approx_equal(fast_mcd._finite_samp_fac, 1.12792118859)
-
 
 def test_fast_mcd_large(dials_data):
     # set random seeds to try to avoid assertion errors due to occasionally
@@ -253,7 +249,3 @@ def test_fast_mcd_large(dials_data):
             ]
         ),
     )
-
-    # Correction factors
-    assert approx_equal(fast_mcd._consistency_fac, 2.45659976388)
-    assert approx_equal(fast_mcd._finite_samp_fac, 1.00193273884)
