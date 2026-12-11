@@ -136,10 +136,7 @@ def _filter_reflections_based_on_centroid_distance(
 
     # Initialise the fast_mcd outlier algorithm
     # fast_mcd = FastMCD((Xres, Yres, Eres))
-    try:
-        fast_mcd = FastMCD((Xres, Yres))
-    except AssertionError as e:
-        raise RuntimeError(e)
+    fast_mcd = FastMCD((Xres, Yres))
 
     # get location and MCD scatter estimate
     T, S = fast_mcd.get_corrected_T_and_S()
