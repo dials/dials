@@ -1,0 +1,1 @@
+``dials.index``: Use much less memory and time when indexing stills separately, by no longer copying the loaded input data for each imageset, or keeping a second copy of each imageset's mask after indexing.
