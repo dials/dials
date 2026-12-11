@@ -414,6 +414,8 @@ class Target:
         # ensure at least 100 reflections per block
         nblocks = min(nblocks, int(len(self._matches) / 100))
         nblocks = max(nblocks, 1)
+        if nblocks == 1:
+            return [self._matches]
         blocksize = int(math.floor(len(self._matches) / nblocks))
         blocks = []
         for block_num in range(nblocks - 1):
@@ -481,15 +483,16 @@ class Target:
         of gradients of the associated residual for each parameter. This method
         may be overridden for the case where these vectors use sparse storage"""
 
-        jacobian = flex.double(flex.grid(nelem, nparam))
-        # loop over parameters
-        for i in range(nparam):
-            col = grads_each_dim[0][i]
-            for g in grads_each_dim[1:]:
-                col.extend(g[i])
-            jacobian.matrix_paste_column_in_place(col, i)
+        # paste each gradient vector as a contiguous row of the transpose
+        jacobian_t = flex.double(flex.grid(nparam, nelem))
+        nref = nelem // len(grads_each_dim)
+        row = flex.grid(1, nref)
+        for d, grads in enumerate(grads_each_dim):
+            for i, g in enumerate(grads):
+                g.reshape(row)
+                jacobian_t.matrix_paste_block_in_place(g, i, d * nref)
 
-        return jacobian
+        return jacobian_t.matrix_transpose()
 
     @staticmethod
     def _concatenate_gradients(grads):

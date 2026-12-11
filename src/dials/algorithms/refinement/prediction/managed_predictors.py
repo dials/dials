@@ -80,8 +80,15 @@ class ExperimentsPredictor:
         """Predict for all reflections at the current model geometry"""
 
         for iexp, e in enumerate(self._experiments):
-            # select the reflections for this experiment only
             sel = reflections["id"] == iexp
+
+            # predict in place if the reflections are all for this experiment
+            if sel.all_eq(True):
+                self._predict_one_experiment(e, reflections)
+                reflections = self._post_predict_one_experiment(e, reflections)
+                continue
+
+            # select the reflections for this experiment only
             refs = reflections.select(sel)
 
             self._predict_one_experiment(e, refs)
@@ -142,17 +149,17 @@ class ScansExperimentsPredictor(ExperimentsPredictor):
         reflections["xyzcal.mm"] = flex.vec3_double(x_calc, y_calc, phi_calc)
 
         # Update xyzcal.px with the correct z_px values in keeping with above
+        x_px, y_px, z_px = reflections["xyzcal.px"].parts()
         for iexp, e in enumerate(self._experiments):
-            sel = reflections["id"] == iexp
-            x_px, y_px, z_px = reflections["xyzcal.px"].select(sel).parts()
+            isel = (reflections["id"] == iexp).iselection()
             scan = e.scan
             if scan is not None:
-                z_px = scan.get_array_index_from_angle(phi_calc.select(sel), deg=False)
+                z = scan.get_array_index_from_angle(phi_calc.select(isel), deg=False)
             else:
                 # must be a still image, z centroid not meaningful
-                z_px = phi_calc.select(sel)
-            xyzcal_px = flex.vec3_double(x_px, y_px, z_px)
-            reflections["xyzcal.px"].set_selected(sel, xyzcal_px)
+                z = phi_calc.select(isel)
+            z_px.set_selected(isel, z)
+        reflections["xyzcal.px"] = flex.vec3_double(x_px, y_px, z_px)
 
         return reflections
 
