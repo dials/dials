@@ -239,20 +239,24 @@ namespace dials { namespace refinement {
 
     /**
      * Practical application of Theorem 1 of R&vD: the h rows of data closest to
-     * e. A stable sort puts rows of equal distance in row order.
+     * e. Sorting (distance, row) pairs puts rows of equal distance in row order, as
+     * a stable sort would.
      */
     static matrix concentration_step(std::size_t h,
                                      const matrix& data,
                                      const estimate& e) {
       af::shared<double> d2s =
         maha_dist_sq(data.const_ref(), e.T.const_ref(), e.S.const_ref());
-      std::vector<std::size_t> order(d2s.size());
-      std::iota(order.begin(), order.end(), 0);
-      std::stable_sort(
-        order.begin(), order.end(), [&d2s](std::size_t a, std::size_t b) {
-          return d2s[a] < d2s[b];
-        });
-      return select_rows(data, af::const_ref<std::size_t>(&order[0], h));
+      std::vector<std::pair<double, std::size_t> > order(d2s.size());
+      for (std::size_t i = 0; i < d2s.size(); i++) {
+        order[i] = std::make_pair(d2s[i], i);
+      }
+      std::nth_element(order.begin(), order.begin() + h, order.end());
+      std::sort(order.begin(), order.begin() + h);
+      std::vector<std::size_t> rows(h);
+      for (std::size_t i = 0; i < h; i++)
+        rows[i] = order[i].second;
+      return select_rows(data, af::const_ref<std::size_t>(&rows[0], h));
     }
 
     // An initial subset followed by k1 concentration steps
