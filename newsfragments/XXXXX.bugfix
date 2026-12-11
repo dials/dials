@@ -1,0 +1,1 @@
+``dials.refine``: no longer fails with an ``IndexError`` recombining independently refined groups when a detector has panels of different pixel sizes.
