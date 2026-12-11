@@ -106,14 +106,14 @@ namespace dials { namespace algorithms { namespace polygon {
      * @param input The quad
      * @param output_size The size of the output grid
      * @param index The index of the quad
-     * @returns The matches between the quad and the grid
+     * @param matches Appended with the matches between the quad and the grid
      */
-    inline af::shared<Match> quad_to_grid(vert4 input,
-                                          af::c_grid<2> output_size,
-                                          int index) {
-      af::shared<Match> matches;
+    inline void quad_to_grid(vert4 input,
+                             af::c_grid<2> output_size,
+                             int index,
+                             af::shared<Match>& matches) {
       int4 range = quad_grid_range(input, output_size);
-      if (range[0] >= range[1] || range[2] >= range[3]) return matches;
+      if (range[0] >= range[1] || range[2] >= range[3]) return;
       double target_area = reverse_quad_inplace_if_backward(input);
       for (std::size_t jj = range[2]; jj < range[3]; ++jj) {
         for (std::size_t ii = range[0]; ii < range[1]; ++ii) {
@@ -124,7 +124,6 @@ namespace dials { namespace algorithms { namespace polygon {
           }
         }
       }
-      return matches;
     }
 
     /**
@@ -169,8 +168,7 @@ namespace dials { namespace algorithms { namespace polygon {
         for (std::size_t i = 0; i < inputxy.accessor()[1] - 1; ++i, ++k) {
           vert4 input(
             inputxy(j, i), inputxy(j, i + 1), inputxy(j + 1, i + 1), inputxy(j + 1, i));
-          af::shared<Match> temp = quad_to_grid(input, output_size, k);
-          std::copy(temp.begin(), temp.end(), std::back_inserter(matches));
+          quad_to_grid(input, output_size, k, matches);
         }
       }
       return matches;

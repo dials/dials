@@ -1,0 +1,2 @@
+Stop allocating a new array for every pixel-to-grid overlap. Saves ~0.1s per
+image in integration (Eiger 16M).
