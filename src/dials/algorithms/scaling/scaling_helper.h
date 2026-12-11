@@ -345,10 +345,21 @@ boost::python::tuple determine_outlier_indices(
   return boost::python::make_tuple(outlier_indices, other_potential_outlier_indices);
 }
 
-scitbx::af::shared<double> calc_sigmasq(
-  scitbx::sparse::matrix<double> jacobian_transpose,
-  scitbx::sparse::matrix<double> var_cov_matrix) {
-  int n_cols = jacobian_transpose.n_cols();
+/**
+ * Variance of each reflection's inverse scale by error propagation,
+ * sigmasq[i] = J_i * var_cov * J_i^T, where J_i holds the derivatives of the
+ * scale of reflection i with respect to all model parameters.
+ *
+ * The scale is the product of the component scales, so its derivative with
+ * respect to a parameter of one component is that component's derivative
+ * times the scales of the other components. Parameters are ordered by
+ * component, as in var_cov.
+ */
+scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
+                                        boost::python::list scales,
+                                        boost::python::list n_params,
+                                        scitbx::sparse::matrix<double> var_cov_matrix) {
+  typedef scitbx::sparse::matrix<double> matrix_type;
   int n_param = var_cov_matrix.n_cols();
   var_cov_matrix.compact();
   std::vector<double> var_cov(n_param * n_param);  // dense, column k at k * n_param
@@ -358,18 +369,61 @@ scitbx::af::shared<double> calc_sigmasq(
       var_cov[k * n_param + p.index()] = *p;
     }
   }
-  scitbx::af::shared<double> sigmasq(n_cols);
-  for (int i = 0; i < n_cols; i++) {
-    const col_type& row = jacobian_transpose.col(i);
-    for (col_type::const_iterator p = row.begin(); p != row.end(); ++p) {
-      const double* var_cov_col = &var_cov[p.index() * n_param];
+
+  int n_components = boost::python::len(derivatives);
+  std::vector<const matrix_type*> d;
+  std::vector<scitbx::af::const_ref<double> > s;
+  for (int c = 0; c < n_components; c++) {
+    d.push_back(&boost::python::extract<const matrix_type&>(derivatives[c])());
+    d[c]->compact();
+    s.push_back(boost::python::extract<scitbx::af::const_ref<double> >(scales[c]));
+  }
+
+  // Build the jacobian in compressed row storage: row i is at start[i] to start[i+1].
+  std::size_t n_refl = d[0]->n_rows();
+  std::vector<std::size_t> start(n_refl + 1);
+  for (int c = 0; c < n_components; c++) {
+    for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
+      const col_type& column = d[c]->col(j);
+      for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
+        start[p.index() + 1]++;
+      }
+    }
+  }
+  for (std::size_t i = 0; i < n_refl; i++) {
+    start[i + 1] += start[i];
+  }
+  std::vector<int> index(start[n_refl]);
+  std::vector<double> value(start[n_refl]);
+  std::vector<std::size_t> next(start.begin(), start.end() - 1);
+  int block_start = 0;
+  for (int c = 0; c < n_components; c++) {
+    for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
+      const col_type& column = d[c]->col(j);
+      for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
+        std::size_t i = p.index();
+        double v = *p;
+        for (int c2 = 0; c2 < n_components; c2++) {
+          if (c2 != c) v *= s[c2][i];
+        }
+        index[next[i]] = block_start + j;
+        value[next[i]++] = v;
+      }
+    }
+    block_start += boost::python::extract<int>(n_params[c]);
+  }
+
+  scitbx::af::shared<double> sigmasq(n_refl);
+  for (std::size_t i = 0; i < n_refl; i++) {
+    for (std::size_t p = start[i]; p < start[i + 1]; p++) {
+      const double* var_cov_col = &var_cov[index[p] * n_param];
       double result = 0;
-      for (col_type::const_iterator q = row.begin(); q != row.end(); ++q) {
+      for (std::size_t q = start[i]; q < start[i + 1]; q++) {
         // separate statements: no fused multiply-add, as in the sparse dot product
-        double term = *q * var_cov_col[q.index()];
+        double term = value[q] * var_cov_col[index[q]];
         result += term;
       }
-      sigmasq[i] += *p * result;
+      sigmasq[i] += value[p] * result;
     }
   }
   return sigmasq;
