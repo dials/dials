@@ -445,24 +445,6 @@ namespace dials { namespace algorithms { namespace profile_model {
         }
       }
 
-      /**
-       * Get a grid coordinate from an image coordinate
-       * @param j The y index
-       * @param i The x index
-       * @returns The grid (c1, c2) index
-       */
-      vec2<double> gc(const Panel& panel, std::size_t j, std::size_t i) const {
-        return gc_from_lab(panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j)));
-      }
-
-      vec2<double> gc(const Panel& panel,
-                      std::size_t j,
-                      std::size_t i,
-                      double attenuation_length) const {
-        return gc_from_lab(
-          panel.get_pixel_lab_coord(vec2<double>(x0_ + i, y0_ + j), attenuation_length));
-      }
-
       /** The grid coordinate of the point with lab coordinate sp */
       vec2<double> gc_from_lab(vec3<double> sp) const {
         vec3<double> ds = sp.normalize() * s1_.length() - s1_;
@@ -471,9 +453,10 @@ namespace dials { namespace algorithms { namespace profile_model {
       }
 
       /**
-       * Fill gc_array with the grid coordinates of the shoebox pixel corners,
-       * gc_array(j, i) = gc(panel, j, i, attenuation_length), getting their
-       * lab coordinates from the panel in one call.
+       * Fill gc_array with the grid coordinates of the shoebox pixel corners:
+       * gc_array(j, i) for the corner (x0 + i, y0 + j), with one attenuation
+       * length for the whole shoebox. The lab coordinates come from the panel
+       * in one call.
        */
       void gc_grid(const Panel& panel,
                    double attenuation_length,
