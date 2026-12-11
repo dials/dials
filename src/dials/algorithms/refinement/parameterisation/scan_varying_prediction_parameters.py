@@ -450,12 +450,16 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             # reset current frame cache for scan-varying parameterisations
             self._current_frame = {}
 
+            # order the reflections by block, keeping table order within a block
+            order = flex.sort_permutation(blocks, stable=True)
+            isel = isel.select(order)
+            blocks = blocks.select(order)
+            starts = list((blocks[1:] != blocks[:-1]).iselection() + 1)
+
             # get state and derivatives for each block
-            for block in range(flex.min(blocks), flex.max(blocks) + 1):
-                # determine the subset of reflections this affects
-                subsel = isel.select(blocks == block)
-                if len(subsel) == 0:
-                    continue
+            for start, end in zip([0] + starts, starts + [len(isel)]):
+                # the subset of reflections this block affects
+                subsel = isel[start:end]
 
                 # get the panels hit by these reflections
                 panels = reflections["panel"].select(subsel)

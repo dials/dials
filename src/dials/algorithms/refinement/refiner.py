@@ -241,7 +241,6 @@ class RefinerFactory:
             "xyzcal.px",
             "xyzobs.mm.variance",
             "flags",
-            "shoebox",
             "delpsical.weights",
             "wavelength",
             "wavelength_cal",
@@ -265,9 +264,6 @@ class RefinerFactory:
         # copy the experiments
         experiments = _copy_experiments_for_refining(experiments)
 
-        # copy and filter the reflections
-        reflections = cls._filter_reflections(reflections)
-
         (
             experiments,
             refman,
@@ -284,14 +280,15 @@ class RefinerFactory:
         # copy the experiments
         experiments = _copy_experiments_for_refining(experiments)
 
-        # copy and filter the reflections
-        reflections = cls._filter_reflections(reflections)
-
         experiments, refman, _, _ = cls._build_reflection_manager_and_predictor(
             params, reflections, experiments
         )
 
-        return refman.get_obs()
+        # the managed reflections carry no shoeboxes: return the input ones
+        obs = refman.get_obs()
+        if "shoebox" in reflections:
+            obs["shoebox"] = reflections["shoebox"].select(obs["iobs"])
+        return obs
 
     @classmethod
     def _build_reflection_manager_and_predictor(cls, params, reflections, experiments):
@@ -330,12 +327,18 @@ class RefinerFactory:
         if params.refinement.parameterisation.scan_varying is libtbx.Auto:
             params.refinement.parameterisation.scan_varying = False
 
-        # Calculate reflection block_width for scan-varying refinement. Trim scans
-        # to the extent of the observations, if requested.
-        if params.refinement.parameterisation.scan_varying:
-            if params.refinement.parameterisation.trim_scan_to_observations:
-                experiments = _trim_scans_to_observations(experiments, reflections)
+        # Trim scans to the extent of the observations, if requested
+        if (
+            params.refinement.parameterisation.scan_varying
+            and params.refinement.parameterisation.trim_scan_to_observations
+        ):
+            experiments = _trim_scans_to_observations(experiments, reflections)
 
+        # copy and filter the reflections
+        reflections = cls._filter_reflections(reflections)
+
+        # Calculate reflection block_width for scan-varying refinement
+        if params.refinement.parameterisation.scan_varying:
             from dials.algorithms.refinement.reflection_manager import BlockCalculator
 
             block_calculator = BlockCalculator(experiments, reflections)
