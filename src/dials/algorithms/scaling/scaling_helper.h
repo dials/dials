@@ -377,6 +377,7 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
   std::vector<scitbx::af::const_ref<double> > s;
   for (int c = 0; c < n_components; c++) {
     d.push_back(&boost::python::extract<const matrix_type&>(derivatives[c])());
+    DIALS_ASSERT(d[c]->n_cols() <= boost::python::extract<std::size_t>(n_params[c])());
     d[c]->compact();
     s.push_back(boost::python::extract<scitbx::af::const_ref<double> >(scales[c]));
   }
