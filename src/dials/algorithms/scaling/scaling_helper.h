@@ -14,6 +14,7 @@
 #include <scitbx/array_family/shared.h>
 #include <map>
 #include <set>
+#include <vector>
 
 typedef scitbx::sparse::matrix<double>::column_type col_type;
 
@@ -353,17 +354,18 @@ boost::python::tuple determine_outlier_indices(
  * The scale is the product of the component scales, so its derivative with
  * respect to a parameter of one component is that component's derivative
  * times the scales of the other components. Parameters are ordered by
- * component, as in var_cov.
+ * component, as in var_cov. A component with a fixed parameter has fewer
+ * derivative columns than n_params.
  */
 scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
                                         boost::python::list scales,
                                         boost::python::list n_params,
                                         scitbx::sparse::matrix<double> var_cov_matrix) {
   typedef scitbx::sparse::matrix<double> matrix_type;
-  int n_param = var_cov_matrix.n_cols();
+  std::size_t n_param = var_cov_matrix.n_cols();
   var_cov_matrix.compact();
   std::vector<double> var_cov(n_param * n_param);  // dense, column k at k * n_param
-  for (int k = 0; k < n_param; k++) {
+  for (std::size_t k = 0; k < n_param; k++) {
     const col_type& column = var_cov_matrix.col(k);
     for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
       var_cov[k * n_param + p.index()] = *p;
@@ -396,7 +398,7 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
   std::vector<int> index(start[n_refl]);
   std::vector<double> value(start[n_refl]);
   std::vector<std::size_t> next(start.begin(), start.end() - 1);
-  int block_start = 0;
+  std::size_t block_start = 0;
   for (int c = 0; c < n_components; c++) {
     for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
       const col_type& column = d[c]->col(j);
@@ -412,6 +414,7 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
     }
     block_start += boost::python::extract<int>(n_params[c]);
   }
+  DIALS_ASSERT(block_start == n_param);
 
   scitbx::af::shared<double> sigmasq(n_refl);
   for (std::size_t i = 0; i < n_refl; i++) {
@@ -419,7 +422,8 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
       const double* var_cov_col = &var_cov[index[p] * n_param];
       double result = 0;
       for (std::size_t q = start[i]; q < start[i + 1]; q++) {
-        // separate statements: no fused multiply-add, as in the sparse dot product
+        // separate statements so that clang does not fuse the multiply and add,
+        // which keeps the result identical to the sparse dot product used before
         double term = value[q] * var_cov_col[index[q]];
         result += term;
       }
