@@ -222,7 +222,7 @@ class IhTable:
         Inspect the input to determine how to split into blocks.
 
         Extract the asu miller indices from the reflection table and
-        add data to the asu_index_dict and properties dict.
+        record the unique asu index keys and the block structure in the properties dict.
         """
         joint_asu_indices = flex.miller_index()
         for table in reflection_tables:
@@ -347,9 +347,9 @@ class IhTable:
         # if data are sorted by asu_index, then up until boundary, should be in same
         # block (still need to read group_id though)
         # sort data, get group ids and block_ids
-        group_ids = np.searchsorted(
-            self._asu_index_keys, flumpy.to_numpy(sorted_asu_indices) @ _PACK_HKL
-        )
+        keys = flumpy.to_numpy(sorted_asu_indices) @ _PACK_HKL
+        group_ids = np.searchsorted(self._asu_index_keys, keys)
+        assert (self._asu_index_keys[group_ids] == keys).all()
         boundaries_for_this_datset = np.searchsorted(
             group_ids, self._group_boundaries
         ).tolist()
@@ -525,8 +525,9 @@ class IhTableBlock:
         """
         Add data to all blocks for a given dataset.
 
-        Add data to the Ih_table, write data to the h_index_matrix and
-        add the loc indices to the block_selections list.
+        Add data to the Ih_table, record the group ids (used to build the
+        h_index_matrix in _complete_setup) and add the loc indices to the
+        block_selections list.
         """
 
         import pandas as pd
@@ -572,7 +573,7 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
         from scipy.sparse import csc_matrix
 
         assert self._setup_info["next_row"] == self.h_index_matrix.n_rows, """
-Not all rows of h_index_matrix appear to be filled in IhTableBlock setup."""
+Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         # column i of h_expand_matrix is column group_id[i] of the identity
         # (padded with empty columns, as select_columns can't select more
         # columns than the matrix has)
