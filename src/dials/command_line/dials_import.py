@@ -357,7 +357,7 @@ class ToFDetCalGeometryUpdater:
             )
         try:
             apply_detcal_geometry(imageset, self.detcal_path)
-        except (ValueError, NotImplementedError) as e:
+        except (ValueError, NotImplementedError, FileNotFoundError) as e:
             raise Sorry(str(e))
         return imageset
 
