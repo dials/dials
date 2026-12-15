@@ -689,7 +689,8 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
 
     def build_up(self, objective_only=False):
         """Build the normal equations from the current predictions. These are
-        made by prepare_for_step, which run, step_forward and restart call."""
+        made by prepare_for_step, which run, step_forward, step_backward and
+        restart call."""
 
         # code here to calculate the residuals. Rely on the target class
         # for this
@@ -781,6 +782,7 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
             return False
         else:
             self.x, self.old_x = self.old_x, None
+            self.prepare_for_step()
             return True
 
     def set_cholesky_factor(self):
@@ -923,7 +925,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
                     self.history.reason_for_termination += (
                         ". Parameters set back one step"
                     )
-                self.prepare_for_step()
                 break
 
             if self.n_iterations == self._max_iterations:
@@ -1076,7 +1077,6 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
                     break
                 self.mu *= nu
                 nu *= 2
-                self.prepare_for_step()
 
             # prepare for next step
             self.build_up()
