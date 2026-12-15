@@ -574,9 +574,10 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
 
         assert self._setup_info["next_row"] == self.h_index_matrix.n_rows, """
 Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
-        # column i of h_expand_matrix is column group_id[i] of the identity
-        # (padded with empty columns, as select_columns can't select more
-        # columns than the matrix has)
+        # Column i of h_expand_matrix is column group_id[i] of the identity.
+        # Note we work around a limitation of sparse.matrix.select_columns by
+        # right-padding identity with extra zero columns until it has at least
+        # as many columns as we're selecting.
         identity = sparse.matrix(self.h_index_matrix.n_cols, self.h_index_matrix.n_rows)
         for i in range(identity.n_rows):
             identity[i, i] = 1.0
