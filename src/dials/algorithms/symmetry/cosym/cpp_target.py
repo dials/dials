@@ -85,6 +85,7 @@ class TargetInvSort(Target):
             hkl_k.append(hkl)
 
         # discard reflections with epsilon > 1, consistent with matcher in base algorithm
+        # epsilon is invariant under symmetry operators
         keep = self._patterson_group.epsilon(hkl_k[0]) == 1
         intensities = self._data.data().select(keep)
         sigmas = self._data.sigmas().select(keep)
@@ -164,10 +165,9 @@ class TargetInvSort(Target):
         for k in range(s):
             for kk in range(k, s):
                 rows, cols = slice(k * N, (k + 1) * N), slice(kk * N, (kk + 1) * N)
-                key = str(cb_ops[k].inverse() * cb_ops[kk])
-                inv_key = str(
-                    cb_ops[kk].inverse() * cb_ops[k]
-                )  # Target does not need inv_key because loops over j>=i and makes symmetric later (TODO we also should do it)
+                key = str((cb_ops[k].inverse() * cb_ops[kk]).as_xyz())
+                inv_key = str((cb_ops[kk].inverse() * cb_ops[k]).as_xyz())
+                # ^ Target does not need inv_key because loops over j>=i and makes symmetric later (TODO we also should do it)
                 if key in cache:
                     r0, c0 = cache[key]
                     rij[rows, cols] = rij[r0, c0]
