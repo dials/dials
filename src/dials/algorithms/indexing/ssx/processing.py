@@ -218,8 +218,8 @@ def wrap_index_one(input_to_index: InputToIndex) -> IndexingResult:
                     result.rmsd_x.append(None)
                     result.rmsd_y.append(None)
                     result.rmsd_dpsi.append(None)
-            # append identifier to result in either case
-            result.identifiers.append(identifier)
+                # append identifier to result in either case
+                result.identifiers.append(identifier)
         else:
             result = IndexingResult(
                 input_to_index.image_identifier,
