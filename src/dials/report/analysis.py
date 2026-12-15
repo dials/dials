@@ -178,7 +178,6 @@ def _batch_bins_and_data(batches, values, function_to_apply):
     batch_bins = []
     data = []
 
-    # batches are sorted: find the start of each run of equal values
     starts = (np.flatnonzero(np.diff(batches.as_numpy_array())) + 1).tolist()
     for i_start, i_end in zip([0] + starts, starts + [batches.size()]):
         data.append(function_to_apply(values[i_start:i_end]))
