@@ -177,6 +177,10 @@ were considered for use when refining the scaling model.
                             additional_stats=True,
                         )
                     else:
+                        if cut_array.is_unique_set_under_symmetry():
+                            raise DialsMergingStatisticsError(
+                                "no equivalent reflections"
+                            )
                         cut_stats = _overall_and_outer_bin_stats(
                             cut_array, False, script
                         )
@@ -198,7 +202,9 @@ def _overall_and_outer_bin_stats(i_obs, anomalous, script):
     binner = i_obs.binner()
     kwargs = {
         "anomalous": anomalous,
+        "sigma_filtering": None,
         "use_internal_variance": script.params.output.use_internal_variance,
+        "cc_one_half_significance_level": 0.01,
     }
     return SimpleNamespace(
         overall=merging_stats(i_obs, anomalous_probability_plot=True, **kwargs),
