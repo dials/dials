@@ -285,11 +285,15 @@ class IntensityStatisticsPlots:
         self.merged_intensities = merged.array()
         self.multiplicities = merged.redundancies().complete_array(new_data_value=0)
         intensities.setup_binner_d_star_sq_step(auto_binning=True)
+
         # self.wilson_plot_result = intensities.wilson_plot(use_binning=True)
         # For performance, we temporarily vendor the functionality of
-        # intensities.wilson_plot(use_binning=True). Revert when cctbx/cctbx_project#1449
-        # is merged.
+        # intensities.wilson_plot(use_binning=True). Revert when dials gets
+        # cctbx/cctbx_project#1449.
+
+        # wilson_plot would convert amplitudes, we don't need to here
         assert not intensities.is_xray_amplitude_array()
+
         binner = intensities.binner()
         data = intensities.data().select(flex.sort_permutation(binner.bin_indices()))
         means = []
