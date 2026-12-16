@@ -182,10 +182,12 @@ were considered for use when refining the scaling model.
                                 "no equivalent reflections"
                             )
                         cut_stats = _overall_and_outer_bin_stats(
-                            cut_array, False, script
+                            cut_array, False, script.params
                         )
                         cut_anom_stats = _overall_and_outer_bin_stats(
-                            cut_array.as_anomalous_array().map_to_asu(), True, script
+                            cut_array.as_anomalous_array().map_to_asu(),
+                            True,
+                            script.params,
                         )
                 except DialsMergingStatisticsError:
                     pass
@@ -195,15 +197,15 @@ were considered for use when refining the scaling model.
         logger.info(table_1_summary(stats, anom_stats, cut_stats, cut_anom_stats))
 
 
-def _overall_and_outer_bin_stats(i_obs, anomalous, script):
+def _overall_and_outer_bin_stats(i_obs, anomalous, params):
     """The parts of iotbx dataset_statistics used by table_1_summary:
     overall, bins[0] and bins[-1], without the bins in between."""
-    i_obs.setup_binner(n_bins=script.params.output.merging.nbins)
+    i_obs.setup_binner(n_bins=params.output.merging.nbins)
     binner = i_obs.binner()
     kwargs = {
         "anomalous": anomalous,
         "sigma_filtering": None,
-        "use_internal_variance": script.params.output.use_internal_variance,
+        "use_internal_variance": params.output.use_internal_variance,
         "cc_one_half_significance_level": 0.01,
     }
     return SimpleNamespace(
