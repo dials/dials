@@ -219,6 +219,12 @@ def prepare_input(params, experiments, reflections):
             d_min=d_min_for_structure_model,
             k_sol=params.scaling_options.reference_model.k_sol,
             b_sol=params.scaling_options.reference_model.b_sol,
+            mtz_labels=params.scaling_options.reference_model.mtz_labels,
+            exclude_free_set=params.scaling_options.reference_model.exclude_free_set,
+            free_set_file=params.scaling_options.reference_model.free_set_file,
+            free_set_value=params.scaling_options.reference_model.free_set_value,
+            sigma_a_weighting=params.scaling_options.reference_model.sigma_a_weighting,
+            min_fractional_error=params.scaling_options.reference_model.min_fractional_error,
         )
         if params.cut_data.small_scale_cutoff is Auto:
             mean_ref_intensity = flex.mean(reflection_table["intensity"])
@@ -331,7 +337,8 @@ class ScalingAlgorithm:
         """The main scaling algorithm."""
 
         if self.scaler.id_ == "target":
-            ### FIXME add in quick prescaling round if large scale difference?
+            if not all(s.is_still for s in self.scaler.active_scalers):
+                self.scaler.precondition_target_scale()
             self.scaler.perform_scaling()
 
             if (
@@ -341,6 +348,7 @@ class ScalingAlgorithm:
                 self.scaler = targeted_scaling_algorithm(self.scaler)
                 return
             # Now pass to a multiscaler ready for next round of scaling.
+            self.scaler.restore_target_scale(rebuild_Ih=False)
             self.scaler.expand_scales_to_all_reflections()
             self.scaler = MultiScalerFactory.create_from_targetscaler(self.scaler)
 
@@ -734,24 +742,53 @@ def scaling_algorithm(scaler):
 
 def targeted_scaling_algorithm(scaler):
     """Main algorithm for targeted scaling."""
+    use_sigma_a = bool(
+        getattr(scaler, "is_model_reference", False)
+        and scaler.params.scaling_options.reference_model.sigma_a_weighting
+    )
 
-    if scaler.params.scaling_options.outlier_rejection:
+    need_rescaling = False
+    if (
+        scaler.params.reflection_selection.intensity_choice == "combine"
+        or scaler.params.scaling_options.outlier_rejection
+    ):
         expand_and_do_outlier_rejection(scaler)
+        do_intensity_combination(scaler, reselect=False)
+        if use_sigma_a:
+            scaler.update_model_reference_variances()
+            scaler.use_target_variances_in_weights = True
         scaler.make_ready_for_scaling()
-        scaler.perform_scaling()
+        need_rescaling = True
 
-        expand_and_do_outlier_rejection(scaler, calc_cov=True)
-        do_error_analysis(scaler, reselect=True)
+    if (
+        scaler.params.weighting.error_model.error_model
+        or scaler.params.scaling_options.outlier_rejection
+    ):
+        if need_rescaling:
+            scaler.perform_scaling()
+        expand_and_do_outlier_rejection(scaler, calc_cov=False)
+        do_error_analysis(scaler, reselect=False)
+        if use_sigma_a:
+            scaler.update_model_reference_variances()
+            scaler.use_target_variances_in_weights = True
+        scaler.make_ready_for_scaling()
+    elif use_sigma_a and not need_rescaling:
+        scaler.expand_scales_to_all_reflections(calc_cov=False)
+        scaler.update_model_reference_variances()
+        scaler.use_target_variances_in_weights = True
+        scaler.make_ready_for_scaling()
 
     if scaler.params.scaling_options.full_matrix and (
         scaler.params.scaling_refinery.engine == "SimpleLBFGS"
     ):
+        scaler.restore_target_scale(rebuild_Ih=True)
         scaler.perform_scaling(
             engine=scaler.params.scaling_refinery.full_matrix_engine,
             max_iterations=scaler.params.scaling_refinery.full_matrix_max_iterations,
         )
     else:
         scaler.perform_scaling()
+        scaler.restore_target_scale(rebuild_Ih=False)
 
     expand_and_do_outlier_rejection(scaler, calc_cov=True)
     do_error_analysis(scaler, reselect=False)

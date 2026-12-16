@@ -36,7 +36,10 @@ from dials.algorithms.scaling.scaling_utilities import (
 from dials.array_family import flex
 from dials.util import Sorry
 from dials.util.options import ArgumentParser
-from dials.util.reference import intensities_from_reference_file
+from dials.util.reference import (
+    extract_free_set_indices,
+    intensities_from_reference_file,
+)
 from dials_scaling_ext import (
     average_intensity_variance,
     average_intensity_variance_unweighted,
@@ -1090,16 +1093,65 @@ def merging_stats_from_scaled_array(
 
 
 def create_datastructures_for_reference_file(
-    experiments, reference_file, anomalous=True, d_min=1.0, k_sol=0.35, b_sol=46
+    experiments,
+    reference_file,
+    anomalous=True,
+    d_min=1.0,
+    k_sol=0.35,
+    b_sol=46,
+    mtz_labels=None,
+    exclude_free_set="auto",
+    free_set_file=None,
+    free_set_value=0,
+    sigma_a_weighting=True,
+    min_fractional_error=0.05,
 ):
     # If the file is a model file, then d_min is used to determine the highest
     # resolution calculated intensities.
     wavelength = np.mean([expt.beam.get_wavelength() for expt in experiments])
     intensities = intensities_from_reference_file(
-        reference_file, d_min, wavelength, k_sol, b_sol
+        reference_file,
+        d_min,
+        wavelength,
+        k_sol,
+        b_sol,
+        mtz_labels=mtz_labels,
     )
+    is_model_reference = intensities.sigmas() is None
     if not anomalous:
         intensities = intensities.as_non_anomalous_array().merge_equivalents().array()
+
+    should_exclude_free = (exclude_free_set is True or exclude_free_set == "True") or (
+        exclude_free_set in (Auto, "auto")
+        and (free_set_file is not None or is_model_reference)
+    )
+    if should_exclude_free:
+        free_source = free_set_file if free_set_file is not None else reference_file
+        free_indices = extract_free_set_indices(
+            free_source, free_set_value=free_set_value
+        )
+        if free_indices is not None and free_indices.size() > 0:
+            sg = experiments[0].crystal.get_space_group()
+            cs = crystal.symmetry(
+                unit_cell=intensities.unit_cell(),
+                space_group=sg,
+                assert_is_compatible_unit_cell=False,
+            )
+            ref_asu = intensities.customized_copy(crystal_symmetry=cs).map_to_asu()
+            free_ms = miller.set(
+                crystal_symmetry=cs,
+                indices=free_indices,
+                anomalous_flag=anomalous,
+            ).map_to_asu()
+            n_before = ref_asu.size()
+            filtered_asu = ref_asu.delete_indices(other=free_ms)
+            n_removed = n_before - filtered_asu.size()
+            if n_removed > 0 and filtered_asu.size() > 0:
+                intensities = filtered_asu
+                logger.info(
+                    f"Excluded {n_removed} FreeR test-set reflections from target reference "
+                    f"({intensities.size()} working reflections retained)"
+                )
 
     table = flex.reflection_table()
     table["intensity"] = intensities.data()
@@ -1115,6 +1167,14 @@ def create_datastructures_for_reference_file(
             raise ValueError(
                 "No reflections with positive sigma remain after filtering"
             )
+    elif sigma_a_weighting:
+        # Calculated model intensities lack experimental sigmas; initialize realistic
+        # fractional variances rather than unit variance (1.0) prior to empirical
+        # resolution-shell sigma_A calibration during scaling.
+        min_frac = max(float(min_fractional_error), 1e-3)
+        pos_i = table["intensity"].deep_copy()
+        pos_i.set_selected(pos_i < 1e-3, 1e-3)
+        table["variance"] = flex.pow2(min_frac * pos_i)
 
     table.set_flags(flex.bool(table.size(), False), table.flags.bad_for_scaling)
     table.set_flags(flex.bool(table.size(), True), table.flags.integrated)
@@ -1126,6 +1186,8 @@ def create_datastructures_for_reference_file(
     params.KB.analytical_correction = False
     expt.scaling_model = KBScalingModel.from_data(params, [], [])
     expt.scaling_model.set_scaling_model_as_scaled()  # Set as scaled to fix scale.
+    if is_model_reference:
+        expt.scaling_model.configdict["is_model_reference"] = True
     expt.identifier = ersatz_uuid4()
 
     table.experiment_identifiers()[len(experiments)] = expt.identifier
