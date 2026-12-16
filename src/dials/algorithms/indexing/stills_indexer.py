@@ -342,6 +342,9 @@ class StillsIndexer(Indexer):
                     refls = refined_reflections.select(
                         refined_reflections["id"] == expt_id
                     )
+                    #refls is passed to NaveParameters which only takes one experiment
+                    # so the internal 'id' integer has to be 0 for them to match
+                    refls["id"] = flex.int(len(refls), 0)
                     nv = NaveParameters(
                         params=self.all_params,
                         experiments=refined_experiments[expt_id : expt_id + 1],
