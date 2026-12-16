@@ -314,13 +314,12 @@ class ComputeEsdReflectingRange:
                     "Something went wrong. Zero pixels selected for estimation of profile parameters."
                 )
 
-            # Compute intensity
-            self.K = flex.double()
-            self.nj = []
-            for i0, i1 in zip(self.indices[:-1], self.indices[1:]):
-                nj = n[i0:i1]
-                self.K.append(flex.sum(nj))
-                self.nj.append(nj)
+            # Per-pixel counts, segment starts and per-reflection totals. These do
+            # not depend on sigma_m, so convert them once rather than in target().
+            # The segments are contiguous and cover n: indices runs 0 .. len(n).
+            self.n = n.as_numpy_array()
+            self.seg = indices.as_numpy_array().astype(np.intp)[:-1]
+            self.K = np.add.reduceat(self.n, self.seg)
 
             # Set the starting values to try 1, 3 degrees seems sensible for
             # crystal mosaic spread
@@ -382,17 +381,10 @@ class ComputeEsdReflectingRange:
             #   per-segment term = sum(nj * log(zj)) + (1 - kj) * log(sum(zj))
             # which matches the original: flex.sum(nj*flex.log(zj)) - kj*logZ + logZ
             zi_np = zi.as_numpy_array()
-            log_zi = np.log(zi_np)
-            # nj values are stored as a list of flex.double segments; concatenate
-            # into a flat numpy array aligned element-wise with zi_np.
-            nj_np = np.concatenate([nj.as_numpy_array() for nj in self.nj])
-            K_np = self.K.as_numpy_array()
-            # self.indices is flex.size_t; reduceat requires intp (native int index).
-            idx = self.indices.as_numpy_array().astype(np.intp)
-            # Per-segment sums via reduceat over the flat arrays.
-            seg_zi = np.add.reduceat(zi_np, idx[:-1])  # sum(zj) per segment
-            weighted = np.add.reduceat(nj_np * log_zi, idx[:-1])  # sum(nj*log(zj))
-            L = float(np.sum(weighted + (1.0 - K_np) * np.log(seg_zi)))
+            # Per-segment sums: sum(zj) and sum(nj * log(zj))
+            seg_zi = np.add.reduceat(zi_np, self.seg)
+            weighted = np.add.reduceat(self.n * np.log(zi_np), self.seg)
+            L = float(np.sum(weighted + (1.0 - self.K) * np.log(seg_zi)))
             logger.debug("Sigma M: %f, log(L): %f", sigma_m * 180 / math.pi, L)
 
             # Return the logarithm of r
