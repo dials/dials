@@ -10,6 +10,8 @@ from libtbx.phil import parse
 from scitbx import sparse
 from scitbx.array_family import flex
 
+from dials_refinement_helpers_ext import build_sparse_jacobian
+
 phil_str = """
     rmsd_cutoff = *fraction_of_bin_size absolute
       .help = "Method to choose rmsd cutoffs. This is currently either as a"
@@ -673,6 +675,29 @@ class SparseGradientsMixin:
     """Mixin class to build a sparse Jacobian from gradients of the prediction
     formula stored as sparse vectors, and allow concatenation of gradient vectors
     that employed sparse storage."""
+
+    def compute_residuals_and_gradients(self, block=None):
+        """return the vector of residuals plus their gradients and weights for
+        non-linear least squares methods. Where the prediction parameterisation
+        can provide them, the Jacobian is built directly from the gradients of
+        each parameter, without first storing them in sparse vectors."""
+
+        get_located = getattr(
+            self._prediction_parameterisation, "get_located_gradients", None
+        )
+        if get_located is None:
+            return super().compute_residuals_and_gradients(block)
+
+        self.update_matches()
+        matches = block if block is not None else self._matches
+        located = get_located(matches)
+        assert len(located) == len(self._prediction_parameterisation)
+
+        residuals, weights = self._extract_residuals_and_weights(matches)
+        jacobian = build_sparse_jacobian(
+            nref=len(matches), ndim=len(self._grad_names), located=located
+        )
+        return (residuals, jacobian, weights)
 
     @staticmethod
     def _build_jacobian(grads_each_dim, nelem=None, nparam=None):
