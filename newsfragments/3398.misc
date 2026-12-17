@@ -1,0 +1,2 @@
+Scaling performance: Vectorize some calculations for efficiency. Saved 10% of
+total scaling time on a benchmark.

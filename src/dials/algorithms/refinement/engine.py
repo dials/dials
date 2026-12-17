@@ -245,8 +245,6 @@ class Refinery:
         # number of processes to use, for engines that support multiprocessing
         self._nproc = 1
 
-        self.prepare_for_step()
-
     def get_num_steps(self):
         return self.history.get_nrows() - 1
 
@@ -684,20 +682,22 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def restart(self):
         self.x = self.x_0.deep_copy()
         self.old_x = None
+        self.prepare_for_step()
 
     def parameter_vector_norm(self):
         return self.x.norm()
 
     def build_up(self, objective_only=False):
+        """Build the normal equations from the current predictions. These are
+        made by prepare_for_step, which run, step_forward, step_backward and
+        restart call."""
+
         # code here to calculate the residuals. Rely on the target class
         # for this
 
         # I need to use the weights. They are the variances of the
         # observations... See http://en.wikipedia.org/wiki/Non-linear_least_squares
         # at 'diagonal weight matrix'
-
-        # set current parameter values
-        self.prepare_for_step()
 
         # Reset the state to construction time, i.e. no equations accumulated
         self.reset()
@@ -773,12 +773,14 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def step_forward(self):
         self.old_x = self.x.deep_copy()
         self.x += self.step()
+        self.prepare_for_step()
 
     def step_backward(self):
         if self.old_x is None:
             return False
         else:
             self.x, self.old_x = self.old_x, None
+            self.prepare_for_step()
             return True
 
     def set_cholesky_factor(self):
@@ -864,6 +866,7 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
         self.n_iterations = 0
 
         # prepare for first step
+        self.prepare_for_step()
         self.build_up()
 
         # return early if refinement is not possible
@@ -920,7 +923,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
                     self.history.reason_for_termination += (
                         ". Parameters set back one step"
                     )
-                self.prepare_for_step()
                 break
 
             if self.n_iterations == self._max_iterations:
@@ -977,6 +979,7 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
 
         self.n_iterations = 0
         nu = 2
+        self.prepare_for_step()
         self.build_up()
 
         # early test for linear independence, require all right hand side elements to be non-zero

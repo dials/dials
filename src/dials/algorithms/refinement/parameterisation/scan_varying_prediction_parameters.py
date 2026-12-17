@@ -187,6 +187,16 @@ class StateDerivativeCache:
         else:
             raise TypeError("Unrecognised model state derivative type")
 
+        # Select the elements relevant to the current gradient calculation block,
+        # then those reflections from that block that are affected by this
+        # parameterisation
+        if imatch is not None and isel is not None:
+            sel = imatch.select(isel)
+        elif imatch is not None:
+            sel = imatch
+        else:
+            sel = isel
+
         # Loop over the data for each parameter
         for p_data in entry:
             # Reconstitute full array from the cache and pack into a SparseFlex
@@ -196,15 +206,8 @@ class StateDerivativeCache:
                 recon.add_data(pair.derivative, pair.iselection)
             ds_dp = SparseFlex(self._nref, recon.get_data(), recon.get_indices())
 
-            # First select only elements relevant to the current gradient calculation
-            # block (i.e. if nproc > 1 or gradient_calculation_blocksize was set)
-            if imatch is not None:
-                ds_dp = ds_dp.select(imatch)
-
-            # Now select only those reflections from the full list that are affected
-            # by this parameterisation
-            if isel is not None:
-                ds_dp = ds_dp.select(isel)
+            if sel is not None:
+                ds_dp = ds_dp.select(sel)
 
             yield ds_dp
 
@@ -634,17 +637,18 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         return S_list
 
     # overloaded for the scan-varying case
-    def _get_model_data_for_experiment(self, experiment, reflections):
+    def _get_model_data_for_experiment(self, experiment, reflections, isel):
         """helper function to return model data s0, U, B, D and S for a particular
-        experiment. In this scan-varying overload this is trivial because these
-        values are already set as arrays in the reflection table"""
+        experiment, whose reflections are the rows isel of the table. In this
+        scan-varying overload this is trivial because these values are already
+        set as arrays in the reflection table"""
 
         return {
-            "s0": reflections["s0_vector"],
-            "U": reflections["u_matrix"],
-            "B": reflections["b_matrix"],
-            "D": reflections["D_matrix"],
-            "S": reflections["S_matrix"],
+            "s0": reflections["s0_vector"].select(isel),
+            "U": reflections["u_matrix"].select(isel),
+            "B": reflections["b_matrix"].select(isel),
+            "D": reflections["D_matrix"].select(isel),
+            "S": reflections["S_matrix"].select(isel),
         }
 
     def _beam_derivatives(self, isel, parameterisation, reflections):
