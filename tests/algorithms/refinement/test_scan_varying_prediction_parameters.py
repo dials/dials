@@ -229,6 +229,42 @@ def test(cmdline_overrides=[]):
     pred_param.compose(reflections)
 
 
+def test_gradients_of_a_block_equal_those_of_the_whole_table():
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
+
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+
+    refman = ReflectionManager(reflections, tc.experiments, outlier_detector=None)
+    refman.finalise()
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+
+    reflections = refman.get_matches()
+    pred_param.compose(reflections)
+    whole = pred_param.get_gradients(reflections)
+
+    # A block of the composed reflections, out of order, with the rows it
+    # came from in the imatch column
+    reflections["imatch"] = flex.size_t_range(len(reflections))
+    rows = flex.size_t(range(len(reflections) - 1, -1, -2))
+    assert len(rows) > 1
+    block = pred_param.get_gradients(reflections.select(rows))
+
+    assert len(block) == len(whole)
+    for block_grads, whole_grads in zip(block, whole):
+        for name in ("dX_dp", "dY_dp", "dphi_dp"):
+            assert list(block_grads[name]) == list(whole_grads[name].select(rows))
+
+
 def test_SparseFlex_scalars():
     size = 100
 

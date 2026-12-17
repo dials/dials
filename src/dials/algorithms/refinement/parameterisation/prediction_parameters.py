@@ -9,6 +9,7 @@ from scitbx import matrix, sparse
 
 from dials.algorithms.refinement import DialsRefineConfigError
 from dials.array_family import flex
+from dials_refinement_helpers_ext import XYPhiGradients
 
 """The PredictionParameterisation class ties together parameterisations for
 individual experimental models: beam, crystal orientation, crystal unit cell
@@ -815,45 +816,42 @@ class XYPhiPredictionParameterisation(PredictionParameterisation):
             print(matrix.col(reflections["s1"][imin]).accute_angle(vecn))
             raise e
 
-    def _beam_derivatives(
-        self, isel, parameterisation=None, ds0_dbeam_p=None, reflections=None
-    ):
-        """helper function to extend the derivatives lists by derivatives of the
-        beam parameterisations."""
+        # Calculator for the gradients of the model parameters
+        self._gradient_calculator = XYPhiGradients(
+            D=self._D,
+            s1=self._s1,
+            r=self._r,
+            e_X_r=self._e_X_r,
+            e_r_s0=self._e_r_s0,
+        )
 
-        # Get required data
-        r = self._r.select(isel)
-        e_X_r = self._e_X_r.select(isel)
-        e_r_s0 = self._e_r_s0.select(isel)
-        D = self._D.select(isel)
+    def __getstate__(self):
+        # The gradient calculator is rebuilt by each gradient calculation
+        state = self.__dict__.copy()
+        state.pop("_gradient_calculator", None)
+        return state
 
-        if ds0_dbeam_p is None:
-            # get the derivatives of the beam vector wrt the parameters
-            ds0_dbeam_p = parameterisation.get_ds_dp(use_none_as_null=True)
+    @staticmethod
+    def _calculated_gradients(calculate, derivatives, isel):
+        """Gradients of the reflections isel for each of a list of state
+        derivatives (or None), in the form given by _located_gradients, from a
+        gradient calculator method"""
 
-            ds0_dbeam_p = [
-                None if e is None else flex.vec3_double(len(r), e.elems)
-                for e in ds0_dbeam_p
-            ]
+        grads = iter(calculate([der for der in derivatives if der is not None], isel))
+        return [
+            None if der is None else [(isel, g) for g in next(grads)]
+            for der in derivatives
+        ]
 
-        dphi_dp = []
-        dpv_dp = []
+    def _beam_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a beam parameterisation, in the form
+        given by _located_gradients"""
 
-        # loop through the parameters
-        for der in ds0_dbeam_p:
-            if der is None:
-                dphi_dp.append(None)
-                dpv_dp.append(None)
-                continue
-
-            # calculate the derivative of phi for this parameter
-            dphi = (der.dot(r) / e_r_s0) * -1.0
-            dphi_dp.append(dphi)
-
-            # calculate the derivative of pv for this parameter
-            dpv_dp.append(D * (e_X_r * dphi + der))
-
-        return dpv_dp, dphi_dp
+        return self._calculated_gradients(
+            self._gradient_calculator.beam,
+            parameterisation.get_ds_dp(use_none_as_null=True),
+            isel,
+        )
 
     def _xl_derivatives(self, isel, derivatives, b_matrix, parameterisation=None):
         """helper function to extend the derivatives lists by derivatives of

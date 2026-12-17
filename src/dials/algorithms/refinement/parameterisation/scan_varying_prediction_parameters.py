@@ -211,6 +211,16 @@ class StateDerivativeCache:
 
             yield ds_dp
 
+    def get_pairs(self, parameterisation):
+        """Return a list with, for each parameter of the parameterisation, the
+        list of cached pairs of a state derivative and the iselection of
+        reflections it affects"""
+
+        entry = self._cache[parameterisation]
+        if not any(entry):
+            raise TypeError("No model state derivatives found")
+        return entry
+
     def clear(self):
         """Clear all cached values"""
 
@@ -651,22 +661,42 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             "S": reflections["S_matrix"].select(isel),
         }
 
-    def _beam_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether ds0_dp was precalculated then call the base class
-        method"""
+    def _cached_gradients(self, isel, parameterisation, reflections, calculate):
+        """Gradients for each parameter of a scan-varying parameterisation, in
+        the form given by _located_gradients, from the cached state derivatives.
+        calculate is the gradient calculator method for the scan-varying model"""
+
+        # The rows of the composed reflections that isel refers to
+        if "imatch" in reflections:
+            sel = reflections["imatch"].select(isel)
+        else:
+            sel = isel
+
+        # Map rows of the composed reflections to rows of these reflections. Any
+        # row not in sel maps past the end of these reflections.
+        n = self._derivative_cache.nref
+        if len(sel):
+            n = max(n, flex.max(sel) + 1)
+        row_map = flex.size_t(n, self._nref)
+        row_map.set_selected(sel, isel)
+
+        return [
+            [(indices, g) for g in grads]
+            for indices, *grads in calculate(
+                self._derivative_cache.get_pairs(parameterisation), row_map
+            )
+        ]
+
+    def _beam_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated ds0_dp if the beam is scan-varying, otherwise call
+        the base class method"""
 
         if self._varying_beams:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            ds0_dxluc_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel, parameterisation, reflections, self._gradient_calculator.beam_sv
             )
-        else:
-            ds0_dxluc_p = None
 
-        return super()._beam_derivatives(isel, parameterisation, ds0_dxluc_p)
+        return super()._beam_gradients(isel, parameterisation, reflections)
 
     def _xl_orientation_derivatives(self, isel, parameterisation, reflections):
         """Determine whether dU_dp was precalculated then call the base class
