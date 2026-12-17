@@ -24,7 +24,7 @@ namespace dials { namespace refinement {
 
   /**
    * Gradients of the predicted X, Y and phi of rotation-scan reflections with
-   * respect to beam, crystal and detector parameters. For a
+   * respect to beam, crystal, detector and goniometer parameters. For a
    * parameter p, each reflection gets dr/dp from the derivative of the model
    * state (r = S R(phi) F U B h, the reciprocal lattice vector in the lab
    * frame), dphi/dp from (e x r).s0 dphi/dp = -dr/dp.s1, dpv/dp for
@@ -59,6 +59,7 @@ namespace dials { namespace refinement {
                    af::const_ref<double> const& phi_calc,
                    af::shared<vec3<double> > s1,
                    af::shared<vec3<double> > r,
+                   af::shared<vec3<double> > r_gonio,
                    af::shared<vec3<double> > e_X_r,
                    af::shared<double> e_r_s0)
         : n_(D.size()),
@@ -77,12 +78,13 @@ namespace dials { namespace refinement {
           sin_phi_(n_),
           s1_(s1),
           r_(r),
+          r_gonio_(r_gonio),
           e_X_r_(e_X_r),
           e_r_s0_(e_r_s0) {
       DIALS_ASSERT(U.size() == n_ && B.size() == n_ && h.size() == n_);
       DIALS_ASSERT(fixed_rotation.size() == n_ && setting_rotation.size() == n_);
       DIALS_ASSERT(axis.size() == n_ && phi_calc.size() == n_);
-      DIALS_ASSERT(s1.size() == n_ && r.size() == n_);
+      DIALS_ASSERT(s1.size() == n_ && r.size() == n_ && r_gonio.size() == n_);
       DIALS_ASSERT(e_X_r.size() == n_ && e_r_s0.size() == n_);
       // Quantities that are the same for every parameter, as calculated in
       // PredictionParameterisation.get_gradients and _local_setup
@@ -142,6 +144,20 @@ namespace dials { namespace refinement {
       std::vector<std::vector<Pair<mat3<double> > > > const& pairs,
       af::const_ref<std::size_t> const& row_map) const {
       return sv_gradients(DetectorElement(*this), pairs, row_map);
+    }
+
+    /// (dX/dp, dY/dp, dphi/dp) of the rows for each derivative of the
+    /// goniometer setting rotation
+    boost::python::list goniometer(std::vector<mat3<double> > const& ders,
+                                   af::const_ref<std::size_t> const& rows) const {
+      return gradients(GoniometerElement(*this), ders, rows);
+    }
+
+    /// Scan-varying goniometer gradients, as a list of (rows, dX, dY, dphi)
+    boost::python::list goniometer_sv(
+      std::vector<std::vector<Pair<mat3<double> > > > const& pairs,
+      af::const_ref<std::size_t> const& row_map) const {
+      return sv_gradients(GoniometerElement(*this), pairs, row_map);
     }
 
   private:
@@ -339,6 +355,43 @@ namespace dials { namespace refinement {
       bool valid;
     };
 
+    struct GoniometerElement {
+      typedef mat3<double> derivative_type;
+      static const std::size_t ngrad = 3;
+
+      GoniometerElement(XYPhiGradients const& g)
+          : D(g.D_.begin()),
+            w_inv(g.w_inv_.begin()),
+            u_w_inv(g.u_w_inv_.begin()),
+            v_w_inv(g.v_w_inv_.begin()),
+            r_gonio(g.r_gonio_.begin()),
+            s1(g.s1_.begin()),
+            e_X_r(g.e_X_r_.begin()),
+            e_r_s0(g.e_r_s0_.begin()),
+            der(0.0) {}
+
+      void set_derivative(mat3<double> const& d) {
+        der = d;
+      }
+
+      void operator()(std::size_t i, double* grad) const {
+        // dr/dp = dS/dp R(phi) F U B h
+        vec3<double> dr = der * r_gonio[i];
+        gradients_from_dr(
+          dr, s1[i], e_X_r[i], e_r_s0[i], D[i], w_inv[i], u_w_inv[i], v_w_inv[i], grad);
+      }
+
+      const mat3<double>* D;
+      const double* w_inv;
+      const double* u_w_inv;
+      const double* v_w_inv;
+      const vec3<double>* r_gonio;
+      const vec3<double>* s1;
+      const vec3<double>* e_X_r;
+      const double* e_r_s0;
+      mat3<double> der;
+    };
+
     static boost::python::tuple as_tuple(af::shared<double> const (&g)[2]) {
       return boost::python::make_tuple(g[0], g[1]);
     }
@@ -526,6 +579,8 @@ namespace dials { namespace refinement {
     af::shared<double> sin_phi_;
     af::shared<vec3<double> > s1_;
     af::shared<vec3<double> > r_;
+    // R(phi) F U B h
+    af::shared<vec3<double> > r_gonio_;
     af::shared<vec3<double> > e_X_r_;
     af::shared<double> e_r_s0_;
   };

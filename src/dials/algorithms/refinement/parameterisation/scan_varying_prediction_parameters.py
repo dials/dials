@@ -746,22 +746,19 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             isel, panel_id, parameterisation, reflections
         )
 
-    def _goniometer_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dS_dp was precalculated then call the base class
-        method"""
+    def _goniometer_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dS_dp if the goniometer is scan-varying, otherwise
+        call the base class method"""
 
         if self._varying_goniometers:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dS_dgon_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                self._gradient_calculator.goniometer_sv,
             )
-        else:
-            dS_dgon_p = None
 
-        return super()._goniometer_derivatives(isel, parameterisation, dS_dgon_p)
+        return super()._goniometer_gradients(isel, parameterisation, reflections)
 
     def calculate_model_state_uncertainties(
         self, var_cov=None, obs_image_number=None, experiment_id=None
