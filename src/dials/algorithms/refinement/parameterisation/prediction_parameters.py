@@ -322,6 +322,12 @@ class PredictionParameterisation:
         refinement and then loops over the parameterisations of each type extending
         a results list each time."""
 
+        return self._get_gradients(reflections, [], callback=callback)
+
+    def _get_gradients(self, reflections, results, callback=None):
+        """Implementation of get_gradients, which extends the given results list
+        using _extend_gradient_vectors"""
+
         # Set up arrays of quantities of interest for each reflection
         self._nref = len(reflections)
         self._D = flex.mat3_double(self._nref)
@@ -371,9 +377,6 @@ class PredictionParameterisation:
 
         # Do additional setup specified by derived classes
         self._local_setup(reflections)
-
-        # Set up empty list in which to store gradients
-        results = []
 
         # loop over detector parameterisations and extend results
         results = self._grads_detector_loop(reflections, results, callback=callback)
@@ -736,6 +739,16 @@ class PredictionParameterisation:
         )
 
 
+class _LocatedResults(list):
+    """A results list for get_located_gradients, extended with a
+    _LocatedGradients for each parameter"""
+
+
+class _LocatedGradients(list):
+    """The gradients of one parameter, kept as the list of chunks passed to
+    _set_gradients, each in the form given by _located_gradients"""
+
+
 class SparseGradientVectorMixin:
     """Mixin class to use sparse vectors for storage of gradients of the
     prediction formula"""
@@ -745,12 +758,35 @@ class SparseGradientVectorMixin:
         """Extend results list by n empty results. These will each be a dictionary
         indexed by the given keys. The value for each key will be an empty vector of
         size m, to store the derivatives of n parameters, for m reflections.
-        This is the sparse vector version."""
+        This is the sparse vector version. For get_located_gradients, the
+        results are instead lists in which to keep the gradients as given."""
+
+        if isinstance(results, _LocatedResults):
+            results.extend(_LocatedGradients() for _ in range(n))
+            return results
 
         new_results = [{key: sparse.matrix_column(m) for key in keys} for _ in range(n)]
         results.extend(new_results)
 
         return results
+
+    def get_located_gradients(self, reflections):
+        """As get_gradients, but return for each parameter the list of chunks of
+        gradients that would be set in its sparse vectors, each in the form
+        given by _located_gradients, without storing them in sparse vectors.
+        build_sparse_jacobian assembles the Jacobian from these directly."""
+
+        return self._get_gradients(reflections, _LocatedResults())
+
+    def _set_gradients(self, result, grads):
+        """Set the gradients of one parameter in its results dictionary, or keep
+        them as given for get_located_gradients"""
+
+        if isinstance(result, _LocatedGradients):
+            if grads is not None:
+                result.append(grads)
+            return
+        super()._set_gradients(result, grads)
 
 
 class XYPhiPredictionParameterisation(PredictionParameterisation):
