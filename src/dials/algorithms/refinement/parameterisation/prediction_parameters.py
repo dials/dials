@@ -850,6 +850,16 @@ class XYPhiPredictionParameterisation(PredictionParameterisation):
             for der in derivatives
         ]
 
+    def _detector_gradients(self, isel, panel_id, parameterisation, reflections):
+        """Gradients for each parameter of a detector parameterisation, for the
+        reflections isel on one panel, in the form given by _located_gradients"""
+
+        return self._calculated_gradients(
+            self._gradient_calculator.detector,
+            parameterisation.get_ds_dp(multi_state_elt=panel_id, use_none_as_null=True),
+            isel,
+        )
+
     def _beam_gradients(self, isel, parameterisation, reflections):
         """Gradients for each parameter of a beam parameterisation, in the form
         given by _located_gradients"""

@@ -730,23 +730,20 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         return super()._xl_unit_cell_gradients(isel, parameterisation, reflections)
 
-    def _detector_derivatives(self, isel, panel_id, parameterisation, reflections):
-        """Determine whether dd_dp was precalculated then call the base class
-        method"""
+    def _detector_gradients(self, isel, panel_id, parameterisation, reflections):
+        """Use precalculated dd_dp if the detector is scan-varying, otherwise
+        call the base class method"""
 
         if self._varying_detectors:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dd_ddet_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                self._gradient_calculator.detector_sv,
             )
-        else:
-            dd_ddet_p = None
 
-        return super()._detector_derivatives(
-            isel, panel_id, parameterisation, dd_ddet_p
+        return super()._detector_gradients(
+            isel, panel_id, parameterisation, reflections
         )
 
     def _goniometer_derivatives(self, isel, parameterisation, reflections):

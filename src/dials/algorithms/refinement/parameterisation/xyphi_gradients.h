@@ -24,7 +24,7 @@ namespace dials { namespace refinement {
 
   /**
    * Gradients of the predicted X, Y and phi of rotation-scan reflections with
-   * respect to beam and crystal parameters. For a
+   * respect to beam, crystal and detector parameters. For a
    * parameter p, each reflection gets dr/dp from the derivative of the model
    * state (r = S R(phi) F U B h, the reciprocal lattice vector in the lab
    * frame), dphi/dp from (e x r).s0 dphi/dp = -dr/dp.s1, dpv/dp for
@@ -63,6 +63,7 @@ namespace dials { namespace refinement {
                    af::shared<double> e_r_s0)
         : n_(D.size()),
           D_(D),
+          pv_(n_),
           w_inv_(n_),
           u_w_inv_(n_),
           v_w_inv_(n_),
@@ -86,10 +87,10 @@ namespace dials { namespace refinement {
       // Quantities that are the same for every parameter, as calculated in
       // PredictionParameterisation.get_gradients and _local_setup
       for (std::size_t i = 0; i < n_; ++i) {
-        vec3<double> pv = D_[i] * s1_[i];
-        w_inv_[i] = 1.0 / pv[2];
-        u_w_inv_[i] = pv[0] * w_inv_[i];
-        v_w_inv_[i] = pv[1] * w_inv_[i];
+        pv_[i] = D_[i] * s1_[i];
+        w_inv_[i] = 1.0 / pv_[i][2];
+        u_w_inv_[i] = pv_[i][0] * w_inv_[i];
+        v_w_inv_[i] = pv_[i][1] * w_inv_[i];
         unit_axis_[i] = axis[i].normalize();
         // cos and sin of one local value, so that they are computed together
         // (sincos) as in vec3::unit_rotate_around_origin
@@ -128,6 +129,19 @@ namespace dials { namespace refinement {
       std::vector<std::vector<Pair<vec3<double> > > > const& pairs,
       af::const_ref<std::size_t> const& row_map) const {
       return sv_gradients(BeamElement(*this), pairs, row_map);
+    }
+
+    /// (dX/dp, dY/dp) of the rows for each derivative of the detector d matrix
+    boost::python::list detector(std::vector<mat3<double> > const& ders,
+                                 af::const_ref<std::size_t> const& rows) const {
+      return gradients(DetectorElement(*this), ders, rows);
+    }
+
+    /// Scan-varying detector gradients, as a list of (rows, dX, dY)
+    boost::python::list detector_sv(
+      std::vector<std::vector<Pair<mat3<double> > > > const& pairs,
+      af::const_ref<std::size_t> const& row_map) const {
+      return sv_gradients(DetectorElement(*this), pairs, row_map);
     }
 
   private:
@@ -282,6 +296,52 @@ namespace dials { namespace refinement {
       const double* e_r_s0;
       vec3<double> der;
     };
+
+    struct DetectorElement {
+      typedef mat3<double> derivative_type;
+      static const std::size_t ngrad = 2;
+
+      DetectorElement(XYPhiGradients const& g)
+          : D(g.D_.begin()),
+            pv(g.pv_.begin()),
+            w_inv(g.w_inv_.begin()),
+            u_w_inv(g.u_w_inv_.begin()),
+            v_w_inv(g.v_w_inv_.begin()),
+            minus_der(0.0),
+            state(0.0),
+            product(0.0),
+            valid(false) {}
+
+      void set_derivative(mat3<double> const& d) {
+        minus_der = d * -1.0;
+        valid = false;
+      }
+
+      void operator()(std::size_t i, double* grad) {
+        if (!valid || !same_bits(D[i], state)) {
+          state = D[i];
+          product = state * minus_der;
+          valid = true;
+        }
+        // dpv/dp = -D dd/dp pv, with product = D (-dd/dp)
+        vec3<double> dpv = product * pv[i];
+        position_gradients(w_inv[i], u_w_inv[i], v_w_inv[i], dpv, grad);
+      }
+
+      const mat3<double>* D;
+      const vec3<double>* pv;
+      const double* w_inv;
+      const double* u_w_inv;
+      const double* v_w_inv;
+      mat3<double> minus_der;
+      mat3<double> state;
+      mat3<double> product;
+      bool valid;
+    };
+
+    static boost::python::tuple as_tuple(af::shared<double> const (&g)[2]) {
+      return boost::python::make_tuple(g[0], g[1]);
+    }
 
     static boost::python::tuple as_tuple(af::shared<double> const (&g)[3]) {
       return boost::python::make_tuple(g[0], g[1], g[2]);
@@ -452,6 +512,7 @@ namespace dials { namespace refinement {
 
     std::size_t n_;
     af::shared<mat3<double> > D_;
+    af::shared<vec3<double> > pv_;
     af::shared<double> w_inv_;
     af::shared<double> u_w_inv_;
     af::shared<double> v_w_inv_;

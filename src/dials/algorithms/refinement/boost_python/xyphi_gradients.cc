@@ -51,6 +51,12 @@ namespace dials { namespace refinement { namespace boost_python {
     return self.beam(unpack_derivatives<vec3<double> >(ders), rows);
   }
 
+  boost::python::list detector(XYPhiGradients const& self,
+                               object const& ders,
+                               af::const_ref<std::size_t> const& rows) {
+    return self.detector(unpack_derivatives<mat3<double> >(ders), rows);
+  }
+
   boost::python::list crystal_sv(XYPhiGradients const& self,
                                  object const& entry,
                                  af::const_ref<std::size_t> const& row_map,
@@ -62,6 +68,12 @@ namespace dials { namespace refinement { namespace boost_python {
                               object const& entry,
                               af::const_ref<std::size_t> const& row_map) {
     return self.beam_sv(unpack_pairs<vec3<double> >(entry), row_map);
+  }
+
+  boost::python::list detector_sv(XYPhiGradients const& self,
+                                  object const& entry,
+                                  af::const_ref<std::size_t> const& row_map) {
+    return self.detector_sv(unpack_pairs<mat3<double> >(entry), row_map);
   }
 
   void export_xyphi_gradients() {
@@ -92,7 +104,9 @@ namespace dials { namespace refinement { namespace boost_python {
       .def("crystal", &crystal, (arg("ders"), arg("b_matrix"), arg("rows")))
       .def("crystal_sv", &crystal_sv, (arg("pairs"), arg("row_map"), arg("b_matrix")))
       .def("beam", &beam, (arg("ders"), arg("rows")))
-      .def("beam_sv", &beam_sv, (arg("pairs"), arg("row_map")));
+      .def("beam_sv", &beam_sv, (arg("pairs"), arg("row_map")))
+      .def("detector", &detector, (arg("ders"), arg("rows")))
+      .def("detector_sv", &detector_sv, (arg("pairs"), arg("row_map")));
   }
 
 }}}  // namespace dials::refinement::boost_python
