@@ -3,12 +3,11 @@ from __future__ import annotations
 import logging
 import math
 
+from libtbx.utils import Sorry
 from scitbx.matrix import col, sqr
 
 from dials.algorithms.indexing import DialsIndexError
 from dials.array_family import flex
-
-from libtbx.utils import Sorry
 
 logger = logging.getLogger(__name__)
 """
