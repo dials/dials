@@ -2,6 +2,9 @@
 #define DIALS_REFINEMENT_XYPHI_GRADIENTS_H
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <map>
 #include <utility>
 #include <vector>
@@ -21,7 +24,7 @@ namespace dials { namespace refinement {
 
   /**
    * Gradients of the predicted X, Y and phi of rotation-scan reflections with
-   * respect to the parameters of the beam. For a
+   * respect to beam and crystal parameters. For a
    * parameter p, each reflection gets dr/dp from the derivative of the model
    * state (r = S R(phi) F U B h, the reciprocal lattice vector in the lab
    * frame), dphi/dp from (e x r).s0 dphi/dp = -dr/dp.s1, dpv/dp for
@@ -47,6 +50,13 @@ namespace dials { namespace refinement {
     };
 
     XYPhiGradients(af::shared<mat3<double> > D,
+                   af::shared<mat3<double> > U,
+                   af::shared<mat3<double> > B,
+                   af::shared<vec3<double> > h,
+                   af::shared<mat3<double> > fixed_rotation,
+                   af::shared<mat3<double> > setting_rotation,
+                   af::const_ref<vec3<double> > const& axis,
+                   af::const_ref<double> const& phi_calc,
                    af::shared<vec3<double> > s1,
                    af::shared<vec3<double> > r,
                    af::shared<vec3<double> > e_X_r,
@@ -56,20 +66,55 @@ namespace dials { namespace refinement {
           w_inv_(n_),
           u_w_inv_(n_),
           v_w_inv_(n_),
+          U_(U),
+          B_(B),
+          h_(h),
+          fixed_rotation_(fixed_rotation),
+          setting_rotation_(setting_rotation),
+          unit_axis_(n_),
+          cos_phi_(n_),
+          sin_phi_(n_),
           s1_(s1),
           r_(r),
           e_X_r_(e_X_r),
           e_r_s0_(e_r_s0) {
+      DIALS_ASSERT(U.size() == n_ && B.size() == n_ && h.size() == n_);
+      DIALS_ASSERT(fixed_rotation.size() == n_ && setting_rotation.size() == n_);
+      DIALS_ASSERT(axis.size() == n_ && phi_calc.size() == n_);
       DIALS_ASSERT(s1.size() == n_ && r.size() == n_);
       DIALS_ASSERT(e_X_r.size() == n_ && e_r_s0.size() == n_);
       // Quantities that are the same for every parameter, as calculated in
-      // PredictionParameterisation.get_gradients
+      // PredictionParameterisation.get_gradients and _local_setup
       for (std::size_t i = 0; i < n_; ++i) {
         vec3<double> pv = D_[i] * s1_[i];
         w_inv_[i] = 1.0 / pv[2];
         u_w_inv_[i] = pv[0] * w_inv_[i];
         v_w_inv_[i] = pv[1] * w_inv_[i];
+        unit_axis_[i] = axis[i].normalize();
+        // cos and sin of one local value, so that they are computed together
+        // (sincos) as in vec3::unit_rotate_around_origin
+        double phi = phi_calc[i];
+        cos_phi_[i] = std::cos(phi);
+        sin_phi_[i] = std::sin(phi);
       }
+    }
+
+    /// (dX/dp, dY/dp, dphi/dp) of the rows for each derivative of U (b_matrix
+    /// true) or B
+    boost::python::list crystal(std::vector<mat3<double> > const& ders,
+                                bool b_matrix,
+                                af::const_ref<std::size_t> const& rows) const {
+      return b_matrix ? gradients(CrystalElement<true>(*this), ders, rows)
+                      : gradients(CrystalElement<false>(*this), ders, rows);
+    }
+
+    /// Scan-varying crystal gradients, as a list of (rows, dX, dY, dphi)
+    boost::python::list crystal_sv(
+      std::vector<std::vector<Pair<mat3<double> > > > const& pairs,
+      af::const_ref<std::size_t> const& row_map,
+      bool b_matrix) const {
+      return b_matrix ? sv_gradients(CrystalElement<true>(*this), pairs, row_map)
+                      : sv_gradients(CrystalElement<false>(*this), pairs, row_map);
     }
 
     /// (dX/dp, dY/dp, dphi/dp) of the rows for each derivative of s0
@@ -86,6 +131,16 @@ namespace dials { namespace refinement {
     }
 
   private:
+    static bool same_bits(mat3<double> const& a, mat3<double> const& b) {
+      for (std::size_t k = 0; k < 9; ++k) {
+        std::uint64_t x, y;
+        std::memcpy(&x, &a[k], sizeof(x));
+        std::memcpy(&y, &b[k], sizeof(y));
+        if (x != y) return false;
+      }
+      return true;
+    }
+
     // dX and dY of row i from dpv by the quotient rule
     static inline void position_gradients(double w_inv,
                                           double u_w_inv,
@@ -96,9 +151,101 @@ namespace dials { namespace refinement {
       grad[1] = w_inv * (dpv[1] - dpv[2] * v_w_inv);
     }
 
+    // q rotated by phi about the unit axis, as vec3::unit_rotate_around_origin
+    static inline vec3<double> rotate(vec3<double> const& q,
+                                      vec3<double> const& unit,
+                                      double cos_phi,
+                                      double sin_phi) {
+      return q * cos_phi + unit * (unit * q) * (1.0 - cos_phi)
+             + (unit.cross(q)) * sin_phi;
+    }
+
+    // dX, dY and dphi of row i from dr/dp
+    static inline void gradients_from_dr(vec3<double> const& dr,
+                                         vec3<double> const& s1,
+                                         vec3<double> const& e_X_r,
+                                         double e_r_s0,
+                                         mat3<double> const& D,
+                                         double w_inv,
+                                         double u_w_inv,
+                                         double v_w_inv,
+                                         double* grad) {
+      // dphi/dp
+      double dphi = -1.0 * (dr * s1) / e_r_s0;
+      // dpv/dp, with ds1/dp = dr/dp + (e x r) dphi/dp
+      vec3<double> dpv = D * (dr + e_X_r * dphi);
+      position_gradients(w_inv, u_w_inv, v_w_inv, dpv, grad);
+      grad[2] = dphi;
+    }
+
     // The gradients of one row for the state derivative last set. Each holds
     // plain pointers to the arrays so that the compiler can keep them in
-    // registers.
+    // registers. A product of the derivative with a matrix that is the same for
+    // many rows is reused while that matrix is bitwise unchanged.
+    template <bool BMatrix>
+    struct CrystalElement {
+      typedef mat3<double> derivative_type;
+      static const std::size_t ngrad = 3;
+
+      CrystalElement(XYPhiGradients const& g)
+          : D(g.D_.begin()),
+            w_inv(g.w_inv_.begin()),
+            u_w_inv(g.u_w_inv_.begin()),
+            v_w_inv(g.v_w_inv_.begin()),
+            B_or_U(BMatrix ? g.B_.begin() : g.U_.begin()),
+            h(g.h_.begin()),
+            F(g.fixed_rotation_.begin()),
+            S(g.setting_rotation_.begin()),
+            unit_axis(g.unit_axis_.begin()),
+            cos_phi(g.cos_phi_.begin()),
+            sin_phi(g.sin_phi_.begin()),
+            s1(g.s1_.begin()),
+            e_X_r(g.e_X_r_.begin()),
+            e_r_s0(g.e_r_s0_.begin()),
+            der(0.0),
+            state(0.0),
+            product(0.0),
+            valid(false) {}
+
+      void set_derivative(mat3<double> const& d) {
+        der = d;
+        valid = false;
+      }
+
+      void operator()(std::size_t i, double* grad) {
+        if (!valid || !same_bits(B_or_U[i], state)) {
+          state = B_or_U[i];
+          product = BMatrix ? der * state : state * der;
+          valid = true;
+        }
+        // F dU/dp B h or F U dB/dp h
+        vec3<double> q = F[i] * (product * h[i]);
+        // dr/dp
+        vec3<double> dr = S[i] * rotate(q, unit_axis[i], cos_phi[i], sin_phi[i]);
+        gradients_from_dr(
+          dr, s1[i], e_X_r[i], e_r_s0[i], D[i], w_inv[i], u_w_inv[i], v_w_inv[i], grad);
+      }
+
+      const mat3<double>* D;
+      const double* w_inv;
+      const double* u_w_inv;
+      const double* v_w_inv;
+      const mat3<double>* B_or_U;
+      const vec3<double>* h;
+      const mat3<double>* F;
+      const mat3<double>* S;
+      const vec3<double>* unit_axis;
+      const double* cos_phi;
+      const double* sin_phi;
+      const vec3<double>* s1;
+      const vec3<double>* e_X_r;
+      const double* e_r_s0;
+      mat3<double> der;
+      mat3<double> state;
+      mat3<double> product;
+      bool valid;
+    };
+
     struct BeamElement {
       typedef vec3<double> derivative_type;
       static const std::size_t ngrad = 3;
@@ -308,6 +455,14 @@ namespace dials { namespace refinement {
     af::shared<double> w_inv_;
     af::shared<double> u_w_inv_;
     af::shared<double> v_w_inv_;
+    af::shared<mat3<double> > U_;
+    af::shared<mat3<double> > B_;
+    af::shared<vec3<double> > h_;
+    af::shared<mat3<double> > fixed_rotation_;
+    af::shared<mat3<double> > setting_rotation_;
+    af::shared<vec3<double> > unit_axis_;
+    af::shared<double> cos_phi_;
+    af::shared<double> sin_phi_;
     af::shared<vec3<double> > s1_;
     af::shared<vec3<double> > r_;
     af::shared<vec3<double> > e_X_r_;

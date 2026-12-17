@@ -698,39 +698,37 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         return super()._beam_gradients(isel, parameterisation, reflections)
 
-    def _xl_orientation_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dU_dp was precalculated then call the base class
-        method"""
+    def _xl_orientation_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dU_dp if the crystal orientation is scan-varying,
+        otherwise call the base class method"""
 
         if self._varying_xl_orientations:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dU_dxlo_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=True
+                ),
             )
-        else:
-            dU_dxlo_p = None
 
-        return super()._xl_orientation_derivatives(isel, parameterisation, dU_dxlo_p)
+        return super()._xl_orientation_gradients(isel, parameterisation, reflections)
 
-    def _xl_unit_cell_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dB_dp was precalculated then call the base class
-        method"""
+    def _xl_unit_cell_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dB_dp if the crystal unit cell is scan-varying,
+        otherwise call the base class method"""
 
         if self._varying_xl_unit_cells:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dB_dxluc_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=False
+                ),
             )
-        else:
-            dB_dxluc_p = None
 
-        return super()._xl_unit_cell_derivatives(isel, parameterisation, dB_dxluc_p)
+        return super()._xl_unit_cell_gradients(isel, parameterisation, reflections)
 
     def _detector_derivatives(self, isel, panel_id, parameterisation, reflections):
         """Determine whether dd_dp was precalculated then call the base class
