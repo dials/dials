@@ -1,1 +1,1 @@
-Further speed up dials.integrate by optimizing profile fitting.
+Speed up dials.integrate by optimizing profile fitting.
