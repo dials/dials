@@ -506,7 +506,7 @@ def test_laue_target_function(dials_data, tof):
     L, dL_dp, curvs = mytarget.compute_functional_gradients_and_curvatures()
 
     # test normalised differences between FD and analytical calculations
-    fdgrads = get_fd_gradients(mytarget, pred_param, [1.0e-7] * len(pred_param))
+    fdgrads = get_fd_gradients(mytarget, pred_param, [1.0e-5] * len(pred_param))
     diffs = [a - b for a, b in zip(dL_dp, fdgrads[0])]
     norm_diffs = tuple([a / b for a, b in zip(diffs, fdgrads[0])])
     for e in norm_diffs:
