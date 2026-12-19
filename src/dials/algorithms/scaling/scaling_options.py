@@ -222,14 +222,23 @@ phil_scope = iotbx.phil.parse(
                 "(default 0, standard CCP4 convention)."
         .expert_level = 3
     }
-    targeted_outlier_rejection = *auto internal target none
+    targeted_outlier_rejection = *auto both internal target none
       .type = choice
       .help = "Outlier rejection strategy when scaling against a target/reference."
               "Comparing individual reflection observations against model-calculated"
-              "intensities ('target') can introduce selection bias against"
-              "unmodelled features (such as bound ligands). 'auto' uses purely"
-              "internal symmetry-based outlier rejection for rotation sweeps and"
-              "targeted outlier rejection only when all datasets are stills."
+              "intensities at a low z-score cutoff ('target') can introduce selection"
+              "bias against unmodelled features (such as bound ligands), whereas"
+              "purely internal symmetry rejection ('internal') misses positive"
+              "overlap spikes in low-multiplicity groups. 'both' takes the union of"
+              "internal symmetry rejection (at outlier_zmax) and target-based"
+              "rejection (at targeted_outlier_zmax). 'auto' resolves to 'both' for"
+              "rotation sweeps and 'target' when all datasets are stills."
+      .expert_level = 2
+    targeted_outlier_zmax = 10.0
+      .type = float(value_min=3.0)
+      .help = "Cutoff z-score value for the target-comparison pass when"
+              "targeted_outlier_rejection is 'both' (or 'auto' on rotation"
+              "sweeps). Explicit 'target' mode continues to use outlier_zmax."
       .expert_level = 2
     nproc = 1
       .type = int(value_min=1)

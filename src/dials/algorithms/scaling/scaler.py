@@ -1834,9 +1834,10 @@ class TargetScaler(MultiScalerBase):
         if mode == "auto":
             if all(s.is_still for s in self.active_scalers):
                 return "target"
-            return "internal"
+            return "both"
         return mode
 
+    @Subject.notify_event(event="performed_outlier_rejection")
     def round_of_outlier_rejection(self):
         """Perform outlier rejection according to targeted_outlier_rejection policy."""
         mode = self.resolve_targeted_outlier_mode()
@@ -1848,6 +1849,53 @@ class TargetScaler(MultiScalerBase):
             self._round_of_outlier_rejection(target=None)
         elif mode == "target":
             self._round_of_outlier_rejection(target=self._target_Ih_table)
+        elif mode == "both":
+            self._round_of_outlier_rejection(target=None)
+            if self.params.scaling_options.outlier_rejection:
+                if not self.global_Ih_table:
+                    self._global_Ih_table, self._free_Ih_table = (
+                        self._create_global_Ih_table(anomalous=self.params.anomalous)
+                    )
+                internal_counts = [s.outliers.count(True) for s in self.active_scalers]
+                target_zmax = self.params.scaling_options.targeted_outlier_zmax
+                target_outlier_arrays = determine_outlier_index_arrays(
+                    self.global_Ih_table,
+                    "target",
+                    target_zmax,
+                    target=self._target_Ih_table,
+                )
+                for outlier_indices, scaler in zip(
+                    target_outlier_arrays, self.active_scalers
+                ):
+                    scaler.outliers.set_selected(
+                        flumpy.from_numpy(outlier_indices), True
+                    )
+                if self._free_Ih_table:
+                    free_target_outlier_arrays = determine_outlier_index_arrays(
+                        self._free_Ih_table,
+                        "target",
+                        target_zmax,
+                        target=self._target_Ih_table,
+                    )
+                    for outlier_indices, scaler in zip(
+                        free_target_outlier_arrays, self.active_scalers
+                    ):
+                        scaler.outliers.set_selected(
+                            flumpy.from_numpy(outlier_indices), True
+                        )
+                total_counts = [s.outliers.count(True) for s in self.active_scalers]
+                n_internal = sum(internal_counts)
+                n_total = sum(total_counts)
+                logger.info(
+                    "Combined internal + targeted outlier rejection "
+                    "(zmax=%.1f / targeted_zmax=%.1f): %d total outliers "
+                    "(%d internal, %d additional from target).\n",
+                    self.params.scaling_options.outlier_zmax,
+                    target_zmax,
+                    n_total,
+                    n_internal,
+                    n_total - n_internal,
+                )
         else:
             raise ValueError(f"Unknown targeted_outlier_rejection mode: {mode}")
 
@@ -1981,7 +2029,12 @@ class TargetScaler(MultiScalerBase):
                 pos = (io_b > 0) & (im_b > 0)
                 if np.any(pos):
                     r_b = float(
-                        np.clip(np.sum(io_b[pos]) / np.sum(im_b[pos]), 0.1, 10.0)
+                        np.clip(
+                            np.median(io_b[pos])
+                            / np.maximum(np.median(im_b[pos]), 1e-12),
+                            0.1,
+                            10.0,
+                        )
                     )
                 else:
                     r_b = 1.0
@@ -1999,10 +2052,6 @@ class TargetScaler(MultiScalerBase):
                     low_s = np.ones(len(im_b), dtype=bool)
                     high_s = low_s
 
-                mad_low = 1.4826 * float(np.median(np.abs(diff[low_s])))
-                med_vy_low = float(np.median(vy_b[low_s]))
-                floor_sd = float(np.sqrt(max(0.0, mad_low**2 - med_vy_low)))
-
                 rel_res = np.abs(diff[high_s]) / np.maximum(im_b[high_s], 1e-6)
                 mad_rel = 1.4826 * float(np.median(rel_res))
                 med_vy_rel = float(
@@ -2016,12 +2065,23 @@ class TargetScaler(MultiScalerBase):
                     )
                 )
 
+                mad_low = 1.4826 * float(np.median(np.abs(diff[low_s])))
+                med_vy_low = float(np.median(vy_b[low_s]))
+                med_im_low = float(np.median(im_b[low_s]))
+                floor_sd = float(
+                    np.sqrt(
+                        max(0.0, mad_low**2 - med_vy_low - (rel_sd * med_im_low) ** 2)
+                    )
+                )
+
                 bin_x.append(float(np.mean(m_inv_d2_arr[sel])))
                 bin_floor.append(floor_sd)
                 bin_rel.append(rel_sd)
 
             if not bin_x:
                 continue
+            bin_floor = np.maximum.accumulate(bin_floor).tolist()
+            bin_rel = np.maximum.accumulate(bin_rel).tolist()
             fl_interp = np.interp(t_inv_d2, bin_x, bin_floor)
             rl_interp = np.interp(t_inv_d2, bin_x, bin_rel)
             new_var = np.square(fl_interp) + np.square(

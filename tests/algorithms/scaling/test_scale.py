@@ -1267,6 +1267,7 @@ def test_targeted_scaling_against_model_mtz_with_free_set(dials_data, tmp_path):
     assert not res.returncode and not res.stderr
     assert "Excluded " in res.stdout and "FreeR test-set reflections" in res.stdout
     assert "Calibrated empirical sigma_A model-error variances" in res.stdout
+    assert "Combined internal + targeted outlier rejection" in res.stdout
 
     stats = get_merging_stats(tmp_path / "unmerged_model_scaled.mtz")
     assert stats.overall.cc_one_half > 0.995

@@ -752,6 +752,14 @@ def targeted_scaling_algorithm(scaler):
         scaler.params.reflection_selection.intensity_choice == "combine"
         or scaler.params.scaling_options.outlier_rejection
     ):
+        if use_sigma_a:
+            scaler.expand_scales_to_all_reflections(calc_cov=False)
+            if scaler.params.scaling_options.outlier_rejection and not all(
+                s.is_still for s in scaler.active_scalers
+            ):
+                scaler._round_of_outlier_rejection(target=None)
+            scaler.update_model_reference_variances()
+            scaler.use_target_variances_in_weights = True
         expand_and_do_outlier_rejection(scaler)
         do_intensity_combination(scaler, reselect=False)
         if use_sigma_a:

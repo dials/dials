@@ -230,12 +230,18 @@ def test_reference_free_set_exclusion_and_sigma_a_init(tmp_path):
     assert ref_table_all.size() == 4
 
 
-def test_targeted_outlier_rejection_decoupled_for_sweeps(KB_test_param):
+def test_targeted_outlier_rejection_modes_for_sweeps_and_stills(KB_test_param):
     """
-    Verify rotation sweeps default to internal symmetry-based outlier rejection
-    (preserving internally consistent unmodelled structural differences while
-    rejecting genuine single-observation glitches), whereas stills default to
-    targeted outlier rejection.
+    Verify rotation sweeps default ('auto' -> 'both') to combining internal
+    symmetry-based outlier rejection (outlier_zmax=6) with high-threshold
+    target-based rejection (targeted_outlier_zmax=10):
+      - catches single-observation hot glitches (group 1, index 3),
+      - catches dead/shadowed observations I=0 where |z_target| < 6 (group 2, index 7),
+      - preserves internally consistent unmodelled ligand differences with
+        6 < |z_target| < 10 (group 3, indices 8..11),
+      - catches low-multiplicity (m=2) positive multi-lattice overlap spikes
+        with |z_target| > 10 (group 4, index 13),
+    whereas stills default ('auto' -> 'target') to target-based rejection at outlier_zmax.
     """
     sweep_expts = _make_orthorhombic_experiment(idval=0, is_sweep=True)
     target_expts = _make_orthorhombic_experiment(idval=1, is_sweep=False)
@@ -245,40 +251,64 @@ def test_targeted_outlier_rejection_decoupled_for_sweeps(KB_test_param):
     expts[1].scaling_model.set_scaling_model_as_scaled()
     expts[1].scaling_model.configdict["is_model_reference"] = True
 
-    # Target model predicts I(1,0,0)=100 and I(0,0,2)=100
+    # Target model predicts I=100, variance=400 (sigma_model=20, i.e. 20% sigma_A error)
     target_refl = flex.reflection_table()
-    target_refl["intensity"] = flex.double([100.0, 100.0])
-    target_refl["variance"] = flex.double([25.0, 25.0])
-    target_refl["miller_index"] = flex.miller_index([(1, 0, 0), (0, 0, 2)])
-    target_refl["d"] = flex.double([20.0, 12.0])
-    target_refl.set_flags(flex.bool(2, True), target_refl.flags.integrated)
-    target_refl["id"] = flex.int(2, 1)
+    target_refl["intensity"] = flex.double([100.0, 100.0, 100.0, 100.0])
+    target_refl["variance"] = flex.double([400.0, 400.0, 400.0, 400.0])
+    target_refl["miller_index"] = flex.miller_index(
+        [(1, 0, 0), (0, 2, 0), (0, 0, 2), (1, 1, 1)]
+    )
+    target_refl["d"] = flex.double([20.0, 11.0, 12.0, 12.5])
+    target_refl.set_flags(flex.bool(4, True), target_refl.flags.integrated)
+    target_refl["id"] = flex.int(4, 1)
     target_refl.experiment_identifiers()[1] = "1"
 
-    # Sweep has:
-    # - Group (1,0,0): 3 consistent obs (~100) + 1 huge glitch (5000) -> index 3 is outlier
-    # - Group (0,0,2): 4 internally consistent obs (~400, e.g. unmodelled ligand delta-F)
     obs = flex.reflection_table()
-    intensities = [100.0, 101.0, 99.0, 5000.0, 400.0, 402.0, 398.0, 401.0]
-    variances = [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0]
+    intensities = [
+        # (1,0,0): 3 consistent (~100) + 1 huge glitch (5000) -> idx 3
+        100.0,
+        101.0,
+        99.0,
+        5000.0,
+        # (0,2,0): 3 consistent (~100) + 1 dead/shadowed obs (0.0, |z_target|=4.98 < 6) -> idx 7
+        100.0,
+        101.0,
+        99.0,
+        0.0,
+        # (0,0,2): 4 consistent unmodelled-ligand obs (~260, |z_target|=7.96 in (6, 10)) -> none in 'both'
+        260.0,
+        261.0,
+        259.0,
+        260.0,
+        # (1,1,1): m=2 group with 1 normal (100) + 1 overlap spike (450, |z_target|=17.4 > 10) -> idx 13
+        100.0,
+        450.0,
+    ]
+    n_obs = len(intensities)
     obs["intensity.sum.value"] = flex.double(intensities)
-    obs["intensity.sum.variance"] = flex.double(variances)
+    obs["intensity.sum.variance"] = flex.double([4.0] * n_obs)
     obs["miller_index"] = flex.miller_index(
         [
             (1, 0, 0),
             (-1, 0, 0),
             (1, 0, 0),
             (-1, 0, 0),
+            (0, 2, 0),
+            (0, -2, 0),
+            (0, 2, 0),
+            (0, -2, 0),
             (0, 0, 2),
             (0, 0, -2),
             (0, 0, 2),
             (0, 0, -2),
+            (1, 1, 1),
+            (-1, -1, 1),
         ]
     )
-    obs["d"] = flex.double([20.0] * 4 + [12.0] * 4)
-    obs["partiality"] = flex.double(8, 1.0)
-    obs.set_flags(flex.bool(8, True), obs.flags.integrated_sum)
-    obs["id"] = flex.int(8, 0)
+    obs["d"] = flex.double([20.0] * 4 + [11.0] * 4 + [12.0] * 4 + [12.5] * 2)
+    obs["partiality"] = flex.double(n_obs, 1.0)
+    obs.set_flags(flex.bool(n_obs, True), obs.flags.integrated_sum)
+    obs["id"] = flex.int(n_obs, 0)
     obs.experiment_identifiers()[0] = "0"
 
     KB_test_param.reflection_selection.intensity_choice = "sum"
@@ -288,41 +318,45 @@ def test_targeted_outlier_rejection_decoupled_for_sweeps(KB_test_param):
     scaler = TargetScalerFactory.create_for_target_against_reference(
         KB_test_param, expts, [obs, target_refl]
     )
-    assert scaler.resolve_targeted_outlier_mode() == "internal"
+    assert scaler.resolve_targeted_outlier_mode() == "both"
     scaler.active_scalers[0].reflection_table["inverse_scale_factor"] = flex.double(
-        8, 1.0
+        n_obs, 1.0
     )
     scaler.global_Ih_table.update_data_in_blocks(
-        flex.double(8, 1.0), dataset_id=0, column="inverse_scale_factor"
+        flex.double(n_obs, 1.0), dataset_id=0, column="inverse_scale_factor"
     )
-    scaler.round_of_outlier_rejection()
-    # Only the true glitch (index 3) is rejected; all 4 unmodelled-feature obs survive!
-    assert list(scaler.active_scalers[0].outliers) == [
-        False,
-        False,
-        False,
-        True,
-        False,
-        False,
-        False,
-        False,
-    ]
 
-    # Legacy mode="target" falsely rejects all 4 consistent observations of (0,0,2)
+    def rejected_indices():
+        return {i for i, flag in enumerate(scaler.active_scalers[0].outliers) if flag}
+
+    # Default 'auto' (-> 'both') catches glitch (3), dead obs (7), and m=2 spike (13),
+    # while preserving all 4 unmodelled-ligand observations (8..11)
+    scaler.round_of_outlier_rejection()
+    assert rejected_indices() == {3, 7, 13}
+
+    # Explicit 'both' gives identical result
+    KB_test_param.scaling_options.targeted_outlier_rejection = "both"
+    scaler.round_of_outlier_rejection()
+    assert rejected_indices() == {3, 7, 13}
+
+    # Pure 'internal' catches glitch (3) & dead obs (7) and preserves ligand (8..11),
+    # but misses the m=2 positive overlap spike (13)
+    KB_test_param.scaling_options.targeted_outlier_rejection = "internal"
+    scaler.round_of_outlier_rejection()
+    assert rejected_indices() == {3, 7}
+
+    # Pure 'target' (at outlier_zmax=6.0) catches glitch (3) & spike (13), but misses
+    # the dead obs (7) and falsely rejects all 4 unmodelled-ligand observations (8..11)
     KB_test_param.scaling_options.targeted_outlier_rejection = "target"
     scaler.round_of_outlier_rejection()
-    assert list(scaler.active_scalers[0].outliers) == [
-        False,
-        False,
-        False,
-        True,
-        True,
-        True,
-        True,
-        True,
-    ]
+    assert rejected_indices() == {3, 8, 9, 10, 11, 13}
 
-    # Still-shot datasets resolve "auto" -> "target"
+    # 'none' rejects nothing
+    KB_test_param.scaling_options.targeted_outlier_rejection = "none"
+    scaler.round_of_outlier_rejection()
+    assert rejected_indices() == set()
+
+    # Still-shot datasets continue to resolve "auto" -> "target"
     still_expts = ExperimentList(
         [
             _make_orthorhombic_experiment(0, False)[0],
@@ -351,10 +385,14 @@ def test_update_model_reference_variances_calibration(KB_test_param):
     expts[1].scaling_model.set_scaling_model_as_scaled()
     expts[1].scaling_model.configdict["is_model_reference"] = True
 
-    hkls = [(h, k, 1) for h in range(1, 10) for k in range(1, 11)]  # 90 unique HKLs
+    hkls = [
+        (h, k, l) for h in range(1, 11) for k in range(1, 11) for l in (1, 2)
+    ]  # 200 unique HKLs -> 5 resolution bins
     ds = [uc.d(hkl) for hkl in hkls]
-    d_max = max(ds)
-    d_min = min(ds)
+    inv_d2s = [1.0 / (d_val**2) for d_val in ds]
+    min_inv_d2 = min(inv_d2s)
+    max_inv_d2 = max(inv_d2s)
+    outer_shell_inv_d2 = sorted(inv_d2s)[int(0.82 * len(inv_d2s))]
 
     t_int = flex.double()
     t_var = flex.double()
@@ -366,12 +404,11 @@ def test_update_model_reference_variances_calibration(KB_test_param):
     o_hkl = flex.miller_index()
     o_d = flex.double()
 
-    for idx, (hkl, d_val) in enumerate(zip(hkls, ds)):
-        i_mod = 1000.0
+    for idx, (hkl, d_val, inv_d2) in enumerate(zip(hkls, ds, inv_d2s)):
+        # Realistic range of weak-to-strong model intensities (50..2000)
+        i_mod = 50.0 + 1950.0 * ((idx % 13) / 12.0)
         # Fractional discrepancy increases from ~4% at low res to ~32% at high res
-        frac = 0.04 + 0.28 * (
-            (1.0 / d_val**2 - 1.0 / d_max**2) / (1.0 / d_min**2 - 1.0 / d_max**2)
-        )
+        frac = 0.04 + 0.28 * ((inv_d2 - min_inv_d2) / (max_inv_d2 - min_inv_d2))
         sign = 1.0 if (idx % 2 == 0) else -1.0
         i_true = i_mod * (1.0 + sign * frac)
 
@@ -380,11 +417,14 @@ def test_update_model_reference_variances_calibration(KB_test_param):
         t_var.append((0.05 * i_mod) ** 2)
         t_d.append(d_val)
 
-        # Two redundant symmetry observations per reflection
+        # Two redundant symmetry observations per reflection; inflate experimental
+        # variance in the outermost resolution bin so var_exp > diff^2, verifying
+        # monotonic accumulation prevents outer-shell model variance collapse to 5%.
+        obs_var = 1.0e6 if inv_d2 >= outer_shell_inv_d2 else 4.0
         for sym_sign in (1, -1):
             o_hkl.append((sym_sign * hkl[0], hkl[1], hkl[2]))
             o_int.append(i_true)
-            o_var.append(4.0)
+            o_var.append(obs_var)
             o_d.append(d_val)
 
     target_refl = flex.reflection_table()
@@ -416,11 +456,19 @@ def test_update_model_reference_variances_calibration(KB_test_param):
     scaler.update_model_reference_variances()
 
     updated_var = scaler.single_scalers[0].reflection_table["variance"]
-    low_res_sel = t_d > 7.0
-    high_res_sel = t_d < 3.5
-    mean_low_var = flex.mean(updated_var.select(low_res_sel))
-    mean_high_var = flex.mean(updated_var.select(high_res_sel))
-    assert mean_high_var > 4.0 * mean_low_var
+    rel_err = flex.sqrt(updated_var) / t_int
+    inv_d2_flex = 1.0 / (t_d * t_d)
+    low_res_sel = inv_d2_flex < sorted(inv_d2s)[int(0.2 * len(inv_d2s))]
+    mid_res_sel = (inv_d2_flex >= sorted(inv_d2s)[int(0.6 * len(inv_d2s))]) & (
+        inv_d2_flex < outer_shell_inv_d2
+    )
+    high_res_sel = inv_d2_flex >= outer_shell_inv_d2
+    mean_low_rel = flex.mean(rel_err.select(low_res_sel))
+    mean_mid_rel = flex.mean(rel_err.select(mid_res_sel))
+    mean_high_rel = flex.mean(rel_err.select(high_res_sel))
+    assert mean_mid_rel > 2.0 * mean_low_rel
+    # Outer noise-dominated shell must stay >= mid-res error rather than collapsing to 0.05
+    assert mean_high_rel >= 0.99 * mean_mid_rel
 
 
 def test_precondition_and_restore_target_scale(KB_test_param):
