@@ -181,6 +181,56 @@ phil_scope = iotbx.phil.parse(
               "intensities (.cif or .pdb)".
       .expert_level = 2
     include scope dials.util.reference.reference_phil_str
+    reference_model {
+      mtz_labels = None
+        .type = strings
+        .help = "Optional MTZ column label(s) to extract reference intensities"
+                "or model structure factors from when reference is an MTZ file"
+                "(e.g. 'FC_ALL_LS,PHIC_ALL_LS' or 'FMODEL,PHIFMODEL')."
+        .expert_level = 2
+      sigma_a_weighting = True
+        .type = bool
+        .help = "When scaling against calculated model intensities (which lack"
+                "experimental sigmas), empirically estimate resolution-dependent"
+                "model-error variances (analogous to Read sigma_A uncertainty)"
+                "and include them in target scaling weights and targeted outlier"
+                "rejection."
+        .expert_level = 2
+      min_fractional_error = 0.05
+        .type = float(value_min=0.0)
+        .help = "Minimum fractional intensity uncertainty assumed for calculated"
+                "model intensities during sigma_A variance estimation."
+        .expert_level = 3
+      exclude_free_set = *auto True False
+        .type = choice
+        .help = "Exclude crystallographic FreeR test-set reflections from the"
+                "target reference table during targeted scaling so R_free remains"
+                "independent of the reference model. Smooth scaling models are"
+                "still expanded to all reflections after minimisation. 'auto'"
+                "excludes FreeR reflections whenever free_set_file is provided"
+                "or when scaling against calculated model intensities."
+        .expert_level = 2
+      free_set_file = None
+        .type = path
+        .help = "Optional MTZ or mmCIF reflection file containing FreeR flags to"
+                "exclude from the target reference table when scaling against a"
+                "reference model or datafile."
+        .expert_level = 2
+      free_set_value = 0
+        .type = int
+        .help = "Integer flag value identifying the free test set in FreeR_flag"
+                "(default 0, standard CCP4 convention)."
+        .expert_level = 3
+    }
+    targeted_outlier_rejection = *auto internal target none
+      .type = choice
+      .help = "Outlier rejection strategy when scaling against a target/reference."
+              "Comparing individual reflection observations against model-calculated"
+              "intensities ('target') can introduce selection bias against"
+              "unmodelled features (such as bound ligands). 'auto' uses purely"
+              "internal symmetry-based outlier rejection for rotation sweeps and"
+              "targeted outlier rejection only when all datasets are stills."
+      .expert_level = 2
     nproc = 1
       .type = int(value_min=1)
       .help = "Number of blocks to divide the data into for minimisation.

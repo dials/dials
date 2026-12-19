@@ -7,6 +7,7 @@ symmetry equivalent reflections, as required for scaling.
 
 from __future__ import annotations
 
+import weakref
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -455,18 +456,29 @@ class IhTable:
 
 
 class TargetAsuDictCache:
-    instances = {}
+    instances: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
     def __new__(cls, target_Ih_table):
-        id_ = id(target_Ih_table)
-        if id_ not in cls.instances:
-            cls.instances[id_] = dict(
+        if target_Ih_table not in cls.instances:
+            cls.instances[target_Ih_table] = dict(
                 zip(
                     target_Ih_table.blocked_data_list[0].asu_miller_index,
                     target_Ih_table.blocked_data_list[0].Ih_values,
                 )
             )
-        return cls.instances[id_]
+        return cls.instances[target_Ih_table]
+
+
+class TargetAsuVarianceDictCache:
+    instances: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+    def __new__(cls, target_Ih_table):
+        if target_Ih_table not in cls.instances:
+            block = target_Ih_table.blocked_data_list[0]
+            cls.instances[target_Ih_table] = dict(
+                zip(block.asu_miller_index, block.variances)
+            )
+        return cls.instances[target_Ih_table]
 
 
 class IhTableBlock:
@@ -676,7 +688,9 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         This is a vector of length n_refl."""
         return self.sum_in_groups(np.full(self.size, 1.0), output="per_refl")
 
-    def match_Ih_values_to_target(self, target_Ih_table: IhTable) -> None:
+    def match_Ih_values_to_target(
+        self, target_Ih_table: IhTable, include_target_variance: bool = False
+    ) -> None:
         """
         Use an Ih_table as a target to set Ih values in this table.
 
@@ -686,7 +700,15 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         """
         assert target_Ih_table.n_work_blocks == 1
         target_asu_Ih_dict = TargetAsuDictCache(target_Ih_table)
+        target_asu_var_dict = (
+            TargetAsuVarianceDictCache(target_Ih_table)
+            if include_target_variance
+            else None
+        )
         new_Ih_values = np.zeros(self.size, dtype=float)
+        new_target_vars = (
+            np.zeros(self.size, dtype=float) if include_target_variance else None
+        )
         location_in_unscaled_array = 0
         sorted_asu_indices, permuted = get_sorted_asu_indices(
             self.asu_miller_index,
@@ -697,11 +719,17 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
             n_in_group = self._csc_h_index_matrix.getcol(j).count_nonzero()
             if miller_idx in target_asu_Ih_dict:
                 i = location_in_unscaled_array
-                new_Ih_values[np.arange(i, i + n_in_group, dtype=np.uint64)] = np.full(
+                idx_range = np.arange(i, i + n_in_group, dtype=np.uint64)
+                new_Ih_values[idx_range] = np.full(
                     n_in_group, target_asu_Ih_dict[miller_idx]
                 )
+                if include_target_variance and target_asu_var_dict is not None:
+                    new_target_vars[idx_range] = np.full(
+                        n_in_group, target_asu_var_dict.get(miller_idx, 0.0)
+                    )
             location_in_unscaled_array += n_in_group
-        self.Ih_table.loc[flumpy.to_numpy(permuted), "Ih_values"] = new_Ih_values
+        perm_np = flumpy.to_numpy(permuted)
+        self.Ih_table.loc[perm_np, "Ih_values"] = new_Ih_values
         sel = self.Ih_values != 0.0
         new_table = self.select(sel)
         # now set attributes to update object
@@ -711,6 +739,15 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         self.block_selections = new_table.block_selections
         self._csc_h_expand_matrix = new_table._csc_h_expand_matrix
         self._csc_h_index_matrix = new_table._csc_h_index_matrix
+        if include_target_variance and new_target_vars is not None and self.size > 0:
+            ordered_target_vars = np.zeros(len(sel), dtype=float)
+            ordered_target_vars[perm_np] = new_target_vars
+            matched_target_vars = ordered_target_vars[sel]
+            obs_var = 1.0 / np.maximum(self.weights, 1e-30)
+            total_var = (
+                obs_var + np.square(self.inverse_scale_factors) * matched_target_vars
+            )
+            self.weights = 1.0 / np.maximum(total_var, 1e-30)
 
     @property
     def inverse_scale_factors(self) -> np.array:

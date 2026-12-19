@@ -633,6 +633,34 @@ def test_set_Ih_values_to_target(test_sg):
     assert list(block_list[1].Ih_values) == [0.4, 0.4, 0.4]
 
 
+def test_match_Ih_values_to_target_with_target_variance(test_sg):
+    """Test target-variance propagation into observation weights."""
+    obs = flex.reflection_table()
+    obs["intensity"] = flex.double([200.0, 400.0])
+    obs["variance"] = flex.double([16.0, 25.0])
+    obs["inverse_scale_factor"] = flex.double([2.0, 3.0])
+    obs["miller_index"] = flex.miller_index([(0, 0, 1), (1, 0, 0)])
+    obs.set_flags(flex.bool(2, True), obs.flags.integrated)
+
+    tgt = flex.reflection_table()
+    tgt["intensity"] = flex.double([100.0, 150.0])
+    tgt["variance"] = flex.double([9.0, 4.0])
+    tgt["inverse_scale_factor"] = flex.double([1.0, 1.0])
+    tgt["miller_index"] = flex.miller_index([(0, 0, 1), (1, 0, 0)])
+    tgt.set_flags(flex.bool(2, True), tgt.flags.integrated)
+
+    obs_table = IhTable([obs], test_sg, nblocks=1)
+    target_table = IhTable([tgt], test_sg, nblocks=1)
+    block = obs_table.blocked_data_list[0]
+    block.match_Ih_values_to_target(target_table, include_target_variance=True)
+
+    # Sorted ASU order is (0, 0, 1) then (1, 0, 0):
+    # w_0 = 1 / (16 + 2^2 * 9) = 1 / 52
+    # w_1 = 1 / (25 + 3^2 * 4) = 1 / 61
+    assert list(block.Ih_values) == pytest.approx([100.0, 150.0])
+    assert list(block.weights) == pytest.approx([1.0 / 52.0, 1.0 / 61.0])
+
+
 '''@pytest.mark.xfail(reason='not yet updated code')
 def test_apply_iterative_weighting(reflection_table_for_block, test_sg):
   """Test the setting of iterative weights."""

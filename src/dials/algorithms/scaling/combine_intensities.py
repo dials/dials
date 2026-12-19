@@ -119,6 +119,13 @@ class SingleDatasetIntensityCombiner:
                 )
             else:
                 raw_intensities = self.dataset["intensity.sum.value"].as_double()
+            if raw_intensities.size() == 0:
+                self.max_key = 1
+                logger.info(
+                    "No reflections with both profile and summation intensities found, "
+                    "skipping intensity combination."
+                )
+                return
             logger.debug("length of raw intensity array: %s", raw_intensities.size())
             _determine_Imids(self, raw_intensities)
             header = ["Combination", "CC1/2", "Rmeas"]
@@ -285,6 +292,13 @@ class MultiDatasetIntensityCombiner:
             for i in self.good_datasets
         ]
         raw_intensities = self._get_raw_intensity_array()
+        if raw_intensities.size() == 0:
+            self.max_key = 1
+            logger.info(
+                "No reflections with both profile and summation intensities found, "
+                "skipping intensity combination."
+            )
+            return
         logger.debug("length of raw intensity array: %s", raw_intensities.size())
         _determine_Imids(self, raw_intensities)
 
