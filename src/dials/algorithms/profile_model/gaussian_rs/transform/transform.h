@@ -325,6 +325,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // through the frames, mapping the fraction of the pixel value in each
         // frame to the grid point.
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
+        af::shared<Match> matches;
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -339,7 +340,8 @@ namespace dials { namespace algorithms { namespace profile_model {
                         gc_array(j, i + 1),
                         gc_array(j + 1, i + 1),
                         gc_array(j + 1, i));
-            af::shared<Match> matches = quad_to_grid(input, grid_size2, 0);
+            matches.clear();
+            quad_to_grid(input, grid_size2, 0, matches);
             for (int m = 0; m < matches.size(); ++m) {
               FloatType fraction = matches[m].fraction;
               int index = matches[m].out;
@@ -416,6 +418,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // through the frames, mapping the fraction of the pixel value in each
         // frame to the grid point.
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
+        af::shared<Match> matches;
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -431,7 +434,8 @@ namespace dials { namespace algorithms { namespace profile_model {
                         gc_array(j, i + 1),
                         gc_array(j + 1, i + 1),
                         gc_array(j + 1, i));
-            af::shared<Match> matches = quad_to_grid(input, grid_size2, 0);
+            matches.clear();
+            quad_to_grid(input, grid_size2, 0, matches);
             for (int m = 0; m < matches.size(); ++m) {
               FloatType fraction = matches[m].fraction;
               int index = matches[m].out;
