@@ -1,0 +1,1 @@
+``dials.refine``: Fix wrong unit cell ``B_covariance`` and cell ESDs from scan-varying refinement when the crystal orientation is scan-varying and the unit cell is static (``crystal.unit_cell.force_static=True``).
