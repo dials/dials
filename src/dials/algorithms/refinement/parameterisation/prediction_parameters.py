@@ -305,6 +305,8 @@ class PredictionParameterisation:
         ):
             n = model.num_free()
             sub = var_cov.matrix_copy_block(i, i, n, n)
+            # Advance first: scan-varying parameterisations return None here
+            i += n
             state_covs = model.calculate_state_uncertainties(sub)
             if state_covs is None:
                 continue
@@ -313,7 +315,6 @@ class PredictionParameterisation:
             else:
                 for i_state, state_cov in enumerate(state_covs):
                     model.set_state_uncertainties(state_cov, multi_state_elt=i_state)
-            i += n
 
     def get_gradients(self, reflections, callback=None):
         """Calculate gradients of the prediction formula with respect to each
