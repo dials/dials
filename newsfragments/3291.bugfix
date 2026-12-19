@@ -1,0 +1,1 @@
+``dials.find_spots``: stop allocating a background array, which was never used, for each strong spot shoebox. This makes spot finding slightly faster. Background arrays are still written to reflection files as zeros. Code that models the background of in-memory spot-finding shoeboxes must now call ``allocate_background()`` first.
