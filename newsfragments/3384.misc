@@ -1,0 +1,2 @@
+Optimize a loop by allowing the compiler to vectorize it. Saves 8ms per image
+in spotfinding.
