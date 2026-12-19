@@ -4,8 +4,11 @@ import math
 
 from scitbx.array_family import flex
 
+from dials_refinement_helpers_ext import (
+    FastMCD,  # noqa: F401
+    mcd_consistency,
+)
 from dials_refinement_helpers_ext import maha_dist_sq as maha_dist_sq_cpp
-from dials_refinement_helpers_ext import mcd_consistency
 
 
 def sample_covariance(a, b):
@@ -128,9 +131,10 @@ def mcd_finite_sample(p, n, alpha):
     return 1 / fp_alpha_n
 
 
-class FastMCD:
+class FastMCD_deprecated:
     """Experimental implementation of the FAST-MCD algorithm of Rousseeuw and
-    van Driessen"""
+    van Driessen. Retained only as the reference for testing the C++ FastMCD
+    (dials_refinement_helpers_ext), which replaces it."""
 
     def __init__(
         self,

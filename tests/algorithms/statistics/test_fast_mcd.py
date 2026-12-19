@@ -3,6 +3,9 @@ algorithm"""
 
 from __future__ import annotations
 
+import numpy as np
+import pytest
+
 
 def test_maha():
     # Want implementation of Mahalanobis distance to match this R session:
@@ -188,10 +191,6 @@ def test_fast_mcd_small():
         ),
     )
 
-    # Correction factors
-    assert approx_equal(fast_mcd._consistency_fac, 2.36792847084)
-    assert approx_equal(fast_mcd._finite_samp_fac, 1.12792118859)
-
 
 def test_fast_mcd_large(dials_data):
     # set random seeds to try to avoid assertion errors due to occasionally
@@ -254,6 +253,53 @@ def test_fast_mcd_large(dials_data):
         ),
     )
 
-    # Correction factors
-    assert approx_equal(fast_mcd._consistency_fac, 2.45659976388)
-    assert approx_equal(fast_mcd._finite_samp_fac, 1.00193273884)
+
+@pytest.mark.parametrize(
+    "n, p, kwargs",
+    [
+        (100, 2, {}),  # small dataset algorithm
+        (400, 3, {}),
+        (1000, 2, {}),  # large dataset algorithm, using all data in 3 groups
+        (3000, 3, {}),  # large dataset algorithm, sampling 5 groups
+        (
+            1000,
+            3,
+            {"alpha": 0.75, "max_n_groups": 3, "min_group_size": 200, "n_trials": 100},
+        ),
+    ],
+)
+def test_fast_mcd_matches_deprecated(n, p, kwargs):
+    """The C++ FastMCD must give the same results as the Python original, using
+    the same random numbers"""
+    from scitbx.array_family import flex
+
+    from dials.algorithms.statistics.fast_mcd import (
+        FastMCD,
+        FastMCD_deprecated,
+        maha_dist_sq,
+    )
+    from dials_refinement_helpers_ext import qchisq
+
+    # correlated data with 20% outliers
+    rng = np.random.default_rng(n)
+    x = rng.multivariate_normal(np.zeros(p), 0.5 * np.eye(p) + 0.5, size=n)
+    x[: n // 5] += 5
+    cols = [flex.double(c.tolist()) for c in x.T]
+
+    results = []
+    for mcd_class in FastMCD, FastMCD_deprecated:
+        flex.set_random_seed(42)
+        results.append(mcd_class(cols, **kwargs))
+    new, old = results
+
+    for get in "get_raw_T_and_S", "get_corrected_T_and_S":
+        for a, b in zip(getattr(new, get)(), getattr(old, get)()):
+            a, b = a.as_numpy_array(), b.as_numpy_array()
+            np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-12 * np.abs(b).max())
+
+    cutoff = qchisq(0.975, p)
+    outliers = [
+        maha_dist_sq(cols, *m.get_corrected_T_and_S()) > cutoff for m in results
+    ]
+    assert list(outliers[0]) == list(outliers[1])
+    assert outliers[0].count(True) > 0
