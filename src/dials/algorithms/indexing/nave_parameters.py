@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import math
 
+from libtbx.utils import Sorry
 from scitbx.matrix import col, sqr
 
 from dials.algorithms.indexing import DialsIndexError
@@ -103,12 +104,15 @@ class NaveParameters:
             )  # params.refinement.domain_size_lower_limit
 
             d_estimate = max(s_ang, lower_limit_domain_size)
-            M = minimizer(
-                d_i=dspacings,
-                psi_i=excursion_rad,
-                eta_rad=abs(2.0 * solution[1]),
-                Deff=d_estimate,
-            )
+            try:
+                M = minimizer(
+                    d_i=dspacings,
+                    psi_i=excursion_rad,
+                    eta_rad=abs(2.0 * solution[1]),
+                    Deff=d_estimate,
+                )
+            except (Sorry, ValueError) as e:
+                raise DialsIndexError(e)
             logger.info(
                 "ML: mosaicity FW=%4.2f deg, Dsize=%5.0fA on %d spots",
                 M.x[1] * 180.0 / math.pi,
