@@ -136,6 +136,23 @@ def _index_experiments(
     return idxr.refined_experiments, idx_refl
 
 
+def _copy_params_without_input(params):
+    """
+    A deep copy of the parameters, leaving out the input data, which indexing
+    does not use. Copying the input experiments and reflections (with, for
+    example, a mask for every imageset) can take a lot of time and memory, and
+    a copy is made for every imageset when indexing stills.
+    """
+    params_input = getattr(params, "input", None)
+    if params_input is None:
+        return copy.deepcopy(params)
+    params.input = None
+    try:
+        return copy.deepcopy(params)
+    finally:
+        params.input = params_input
+
+
 def index(experiments, reflections, params):
     """
     Index the input experiments and reflections.
@@ -203,7 +220,7 @@ def index(experiments, reflections, params):
         indexed_experiments, indexed_reflections = _index_experiments(
             experiments,
             reflections,
-            copy.deepcopy(params),
+            _copy_params_without_input(params),
             known_crystal_models=known_crystal_models,
         )
     else:
@@ -231,22 +248,27 @@ def index(experiments, reflections, params):
                         _index_experiments,
                         elist,
                         refl,
-                        copy.deepcopy(params),
+                        _copy_params_without_input(params),
                         known_crystal_models=known_crystal_models_this,
                         log_text=f"Indexing imageset id {iset_id} ({iset_id + 1}/{len(experiments.imagesets())})",
                     )
-                ] = iset_id
+                ] = (iset_id, imgset)
 
             tables_list = []
             for future in concurrent.futures.as_completed(futures):
                 try:
-                    iset_id = futures[future]
+                    iset_id, imgset = futures[future]
                     idx_expts, idx_refl = future.result()
                 except DialsIndexError as e:
                     logger.warning(str(e))
                 else:
                     if idx_expts is None:
                         continue
+                    # Use the original imageset rather than the copy returned
+                    # from the worker process, which holds its own copies of
+                    # any external lookup data (such as a mask)
+                    for expt in idx_expts:
+                        expt.imageset = imgset
                     # reset the imageset id to the original
                     idx_refl["imageset_id"] = flex.int(idx_refl.size(), iset_id)
                     tables_list.append(idx_refl)
