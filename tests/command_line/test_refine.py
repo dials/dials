@@ -9,6 +9,7 @@ have not changed format and so on.
 
 from __future__ import annotations
 
+import copy
 import math
 import random
 import shutil
@@ -371,6 +372,44 @@ def test_find_disjoint_sets():
     }
     for group in disjoint_sets:
         assert len(group) in check
+
+
+def test_refinement_of_disjoint_sets_with_mixed_pixel_sizes(dials_data, tmp_path):
+    # The RMSD table has no row for an experiment whose panels differ in pixel
+    # size; recombining the independently refined groups must not need one.
+    location = dials_data("isis_sxd_nacl_processed")
+    reflections = flex.reflection_table.from_file(location / "refined.refl")
+    reflections = reflections.select(reflections["id"] == 0)
+
+    two = ExperimentList()
+    combined = flex.reflection_table()
+    for new_id in range(2):
+        experiment = ExperimentListFactory.from_json_file(
+            location / "refined.expt", check_format=False
+        )[0]
+        experiment.identifier = f"copy_{new_id}"
+        panel = experiment.detector[0]
+        panel.set_pixel_size(tuple(1.001 * p for p in panel.get_pixel_size()))
+        two.append(experiment)
+        table = copy.deepcopy(reflections)
+        table["id"] = flex.int(len(table), new_id)
+        for key in list(table.experiment_identifiers().keys()):
+            del table.experiment_identifiers()[key]
+        table.experiment_identifiers()[new_id] = experiment.identifier
+        combined.extend(table)
+    two.as_file(tmp_path / "two.expt")
+    combined.as_file(tmp_path / "two.refl")
+
+    result = subprocess.run(
+        [shutil.which("dials.refine"), "two.expt", "two.refl"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert not result.returncode, result.stderr.decode()
+    refined = ExperimentListFactory.from_json_file(
+        tmp_path / "refined.expt", check_format=False
+    )
+    assert [e.identifier for e in refined] == ["copy_0", "copy_1"]
 
 
 def test_refinement_of_disjoint_sets(dials_data, tmp_path):
