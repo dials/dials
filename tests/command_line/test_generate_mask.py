@@ -6,6 +6,8 @@ import pytest
 
 from dxtbx.model import ExperimentList
 from libtbx import phil
+from libtbx.utils import Sorry
+from scitbx.array_family import flex
 
 from dials.command_line.dials_import import do_import
 from dials.command_line.dials_import import phil_scope as import_phil_scope
@@ -266,3 +268,17 @@ def test_combine_masks(dials_data, run_in_tmp_path):
     # Combine only existing masks
     run(args=[str(mask_path), str(mask_path), "output.mask=pixels2.mask"])
     assert run_in_tmp_path.joinpath("pixels2.mask").is_file()
+
+
+def test_mask_only_rejects_experiment_options(tmp_path):
+    output = tmp_path / "pixels.mask"
+    params = phil_scope.fetch(
+        source=phil.parse("untrusted.rectangle=0,1,0,1")
+    ).extract()
+    params.output.mask = str(output)
+    panel = flex.bool(flex.grid(2, 2), True)
+
+    with pytest.raises(Sorry, match="Masking parameters require an experiment list"):
+        generate_mask(ExperimentList(), params, existing_masks=[(panel,)])
+
+    assert not output.exists()
