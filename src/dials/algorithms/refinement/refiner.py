@@ -617,6 +617,9 @@ class RefinerFactory:
             else:
                 rp.add_restraints_to_group_xl_unit_cell(tie.target, tie.id, tie.sigmas)
 
+        if rp.num_residuals == 0:
+            return None
+
         return rp
 
     @staticmethod

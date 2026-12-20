@@ -692,3 +692,68 @@ refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target {
         RefinerFactory.config_restraints(
             bad_params.refinement.parameterisation, pred_param
         )
+
+
+def test_all_symmetry_zeroed_restraints_do_not_crash():
+    """Restraints whose non-zero sigmas all fall on symmetry-fixed parameters
+    must yield 0 residuals cleanly rather than crashing on empty blocks or weights."""
+    from dxtbx.model import Crystal, Experiment, ExperimentList
+
+    from dials.algorithms.refinement import DialsRefineConfigError
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalUnitCellParameterisation,
+    )
+    from dials.algorithms.refinement.parameterisation.prediction_parameters import (
+        XYPhiPredictionParameterisation,
+    )
+    from dials.algorithms.refinement.refiner import phil_scope as refiner_phil_scope
+    from dials.algorithms.refinement.restraints.restraints import MeanUnitCellTie
+
+    c1 = Crystal(
+        (20.0, 0.0, 0.0), (0.0, 20.0, 0.0), (0.0, 0.0, 30.0), space_group_symbol="P 4"
+    )
+    c2 = Crystal(
+        (20.5, 0.0, 0.0), (0.0, 20.5, 0.0), (0.0, 0.0, 30.5), space_group_symbol="P 4"
+    )
+    xluc1 = CrystalUnitCellParameterisation(c1, experiment_ids=[0])
+    xluc2 = CrystalUnitCellParameterisation(c2, experiment_ids=[1])
+
+    # SingleUnitCellTie with only angle sigmas on tetragonal crystal -> 0 active residuals
+    rp_single = RestraintsParameterisation(xl_unit_cell_parameterisations=[xluc1])
+    rp_single.add_restraints_to_target_xl_unit_cell(
+        0, [20, 20, 30, 90, 90, 90], [0.0, 0.0, 0.0, 0.5, 0.5, 0.5]
+    )
+    assert rp_single.num_residuals == 0
+    res, grads, weights = rp_single.get_residuals_gradients_and_weights()
+    assert len(res) == 0 and grads.n_rows == 0 and len(weights) == 0
+
+    # MeanUnitCellTie with only angle sigmas on tetragonal crystals -> 0 active residuals
+    rp_group = RestraintsParameterisation(xl_unit_cell_parameterisations=[xluc1, xluc2])
+    rp_group.add_restraints_to_group_xl_unit_cell(
+        "mean", [0, 1], [0.0, 0.0, 0.0, 0.5, 0.5, 0.5]
+    )
+    assert rp_group.num_residuals == 0
+    res, grads, weights = rp_group.get_residuals_gradients_and_weights()
+    assert len(res) == 0 and grads.n_rows == 0 and len(weights) == 0
+
+    # Direct MeanUnitCellTie with < 2 crystals raises DialsRefineConfigError
+    with pytest.raises(DialsRefineConfigError, match="At least two crystals"):
+        MeanUnitCellTie([xluc1], [0.1] * 6)
+
+    # config_restraints returns None when all restraints reduce to 0 residuals
+    experiments = ExperimentList([Experiment(crystal=c1), Experiment(crystal=c2)])
+    pred_param = XYPhiPredictionParameterisation(
+        experiments, xl_unit_cell_parameterisations=[xluc1, xluc2]
+    )
+    user_phil = parse(
+        """
+refinement.parameterisation.crystal.unit_cell.restraints.tie_to_group {
+  sigmas = 0 0 0 0.5 0.5 0.5
+}
+"""
+    )
+    params = refiner_phil_scope.fetch(source=user_phil).extract()
+    assert (
+        RefinerFactory.config_restraints(params.refinement.parameterisation, pred_param)
+        is None
+    )

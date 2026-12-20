@@ -6,6 +6,7 @@ from math import pi
 from scitbx import sparse
 from scitbx.array_family import flex
 
+from dials.algorithms.refinement import DialsRefineConfigError
 from dials_refinement_helpers_ext import CalculateCellGradients
 
 logger = logging.getLogger(__name__)
@@ -221,6 +222,10 @@ class MeanUnitCellTie:
 
         self._xlucp = model_parameterisations
         self._nxls = len(model_parameterisations)
+        if self._nxls < 2:
+            raise DialsRefineConfigError(
+                "At least two crystals are required for group unit cell restraints"
+            )
         sigma = list(sigma)
 
         # common factors used in gradient calculations
@@ -319,11 +324,10 @@ class MeanUnitCellTie:
         self.nrestraints_per_cell = self._sel.count(True)
 
         # repeat the weights for each unit cell being restrained
-        weights = [1.0 / s**2 for s in sigma if s > 0.0]
-        weights = [flex.double(self._nxls, w) for w in weights]
-        self._weights = weights[0]
-        for w in weights[1:]:
-            self._weights.extend(w)
+        self._weights = flex.double()
+        for s in sigma:
+            if s > 0.0:
+                self._weights.extend(flex.double(self._nxls, 1.0 / s**2))
 
     @staticmethod
     def average_fn(vals):
@@ -351,8 +355,8 @@ class MeanUnitCellTie:
         ]
 
         # stack the columns
-        R = resid[0]
-        for r in resid[1:]:
+        R = flex.double()
+        for r in resid:
             R.extend(r)
 
         return R

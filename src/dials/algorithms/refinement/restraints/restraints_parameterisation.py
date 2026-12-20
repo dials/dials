@@ -254,6 +254,8 @@ class RestraintsParameterisation:
 
         # assign gradients in blocks for the single model restraints
         for irow, r in zip(row_start, self._single_model_restraints):
+            if r.restraint.num_residuals == 0:
+                continue
             icol = r.istart
             # convert square list-of-lists into a 2D array for block assignment
             grads = flex.double(r.restraint.gradients())
