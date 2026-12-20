@@ -55,12 +55,16 @@ class CentroidOutlier:
     def get_block_width(self, exp_id=None):
         if exp_id is None:
             return self._block_width
-        else:
-            try:
-                bw = self._block_width[exp_id]
-            except TypeError:
-                bw = self._block_width
-            return bw
+        if isinstance(self._block_width, (list, tuple)):
+            if exp_id == "all":
+                valid = [w for w in self._block_width if w is not None]
+                return max(valid) if valid else None
+            return (
+                self._block_width[exp_id]
+                if 0 <= exp_id < len(self._block_width)
+                else None
+            )
+        return self._block_width
 
     def set_block_width(self, block_width):
         """Set the block width for outlier detection in degrees. This can be either
@@ -92,6 +96,8 @@ class CentroidOutlier:
         all_data_indices = reflections.get_flags(
             reflections.flags.predicted
         ).iselection()
+        if len(all_data_indices) == 0:
+            return False
         nexp = flex.max(reflections["id"].select(all_data_indices)) + 1
 
         jobs = []
@@ -121,6 +127,9 @@ class CentroidOutlier:
             for job in jobs:
                 iexp = job["id"]
                 indices = job["indices"]
+                if len(indices) == 0:
+                    jobs2.append(job)
+                    continue
                 panels = reflections["panel"].select(indices)
                 for ipanel in range(flex.max(panels) + 1):
                     sel = panels == ipanel
@@ -199,14 +208,15 @@ class CentroidOutlier:
                 for iblock in range(images_low, images_high + 1):
                     sel = images == iblock
                     phi = phi_job.select(sel)
-                    job = {
+                    subjob = {
                         "id": iexp,
                         "panel": ipanel,
                         "indices": indices.select(sel),
-                        "phi_start": flex.min(phi),
-                        "phi_end": flex.max(phi),
                     }
-                    jobs3.append(job)
+                    if len(phi) > 0:
+                        subjob["phi_start"] = flex.min(phi)
+                        subjob["phi_end"] = flex.max(phi)
+                    jobs3.append(subjob)
         else:
             # keep the splits as they are
             jobs3 = jobs2
