@@ -254,13 +254,16 @@ class ConstraintManagerFactory:
         beam_c = options.beam.constraints
         orientation_c = options.crystal.orientation.constraints
         cell_c = options.crystal.unit_cell.constraints
+        goniometer_c = options.goniometer.constraints
 
         # full parameter names and values
         self._all_names = self._pred_param.get_param_names()
         self._all_vals = self._pred_param.get_param_vals()
 
         # quit early if there are no constraints to apply
-        n_constraints = sum(len(e) for e in [detector_c, beam_c, orientation_c, cell_c])
+        n_constraints = sum(
+            len(e) for e in [detector_c, beam_c, orientation_c, cell_c, goniometer_c]
+        )
         if n_constraints == 0:
             return None
 
@@ -273,6 +276,7 @@ class ConstraintManagerFactory:
         beam_p = self._pred_param.get_beam_parameterisations()
         orientation_p = self._pred_param.get_crystal_orientation_parameterisations()
         cell_p = self._pred_param.get_crystal_unit_cell_parameterisations()
+        goniometer_p = self._pred_param.get_goniometer_parameterisations()
 
         for constr in detector_c:
             constraints.append(self.build_constraint(constr, detector_p, "Detector"))
@@ -282,6 +286,10 @@ class ConstraintManagerFactory:
             constraints.append(self.build_constraint(constr, orientation_p, "Crystal"))
         for constr in cell_c:
             constraints.append(self.build_constraint(constr, cell_p, "Crystal"))
+        for constr in goniometer_c:
+            constraints.append(
+                self.build_constraint(constr, goniometer_p, "Goniometer")
+            )
 
         constraints = [c for c in constraints if c is not None]
         if len(constraints) == 0:

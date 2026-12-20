@@ -322,3 +322,63 @@ refinement.parameterisation {
         params.refinement.parameterisation, el, refman
     )
     assert ConstraintManagerFactory(params, pred_param)() is None
+
+
+def test_goniometer_constraints(dials_data):
+    """goniometer.constraints must constrain matching goniometer parameters to
+    shift equally during refinement."""
+    from libtbx import phil
+    from scitbx import matrix
+
+    from dials.algorithms.refinement import RefinerFactory
+    from dials.command_line.refine import working_phil
+
+    data_dir = dials_data("refinement_test_data")
+    el = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    rt = flex.reflection_table.from_file(data_dir / "from-xds-1000.pickle")
+
+    # Perturb goniometer 1 and goniometer 2 by +0.2 deg and -0.4 deg around X
+    rot1 = matrix.col((1, 0, 0)).axis_and_angle_as_r3_rotation_matrix(0.2, deg=True)
+    rot2 = matrix.col((1, 0, 0)).axis_and_angle_as_r3_rotation_matrix(-0.4, deg=True)
+    e2 = deepcopy(el[0])
+    el[0].goniometer.set_setting_rotation(
+        rot1 * matrix.sqr(el[0].goniometer.get_setting_rotation())
+    )
+    e2.goniometer.set_setting_rotation(
+        rot2 * matrix.sqr(e2.goniometer.get_setting_rotation())
+    )
+    el.append(e2)
+
+    rt2 = deepcopy(rt)
+    rt2["id"] = rt2["id"] + 1
+    rt.extend(rt2)
+
+    user_phil = phil.parse(
+        """
+refinement {
+  parameterisation {
+    scan_varying = False
+    goniometer {
+      fix = in_beam_plane
+      constraints {
+        parameter = Gamma2
+      }
+    }
+  }
+  reflections.outlier.algorithm = null
+}
+"""
+    )
+    params = working_phil.fetch(source=user_phil).extract()
+    refiner = RefinerFactory.from_parameters_data_experiments(params, rt, el)
+    history = refiner.run()
+
+    names = refiner._pred_param.get_param_names()
+    i1 = names.index("Goniometer1Gamma2")
+    i2 = names.index("Goniometer2Gamma2")
+    p0 = history["parameter_vector"][0]
+    pf = history["parameter_vector"][-1]
+    assert (pf[i1] - p0[i1]) == pytest.approx(pf[i2] - p0[i2], abs=1e-12)
+    assert abs(pf[i1] - p0[i1]) > 1e-3
