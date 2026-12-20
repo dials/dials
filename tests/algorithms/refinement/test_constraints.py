@@ -382,3 +382,77 @@ refinement {
     pf = history["parameter_vector"][-1]
     assert (pf[i1] - p0[i1]) == pytest.approx(pf[i2] - p0[i2], abs=1e-12)
     assert abs(pf[i1] - p0[i1]) > 1e-3
+
+
+def test_constraints_with_dense_jacobian_and_sparse_restraints(dials_data):
+    """Combining equal-shift constraints with unit-cell restraints when sparse=False
+    must constrain both the dense observation Jacobian and sparse restraints Jacobian,
+    and config_sparse must keep Laue/ToF datasets non-sparse."""
+    from dxtbx.model import Experiment, ExperimentList, PolychromaticBeam
+    from libtbx import phil
+
+    from dials.algorithms.refinement import DialsRefineConfigError, RefinerFactory
+    from dials.command_line.refine import working_phil
+
+    data_dir = dials_data("refinement_test_data")
+    el = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    rt = flex.reflection_table.from_file(data_dir / "from-xds-1000.pickle")
+
+    e2 = deepcopy(el[0])
+    p2 = e2.detector[0]
+    p2.set_frame(
+        p2.get_fast_axis(),
+        p2.get_slow_axis(),
+        p2.get_origin()[0:2] + (p2.get_origin()[2] - 1.0,),
+    )
+    el.append(e2)
+    rt2 = deepcopy(rt)
+    rt2["id"] = rt2["id"] + 1
+    rt.extend(rt2)
+
+    uc = el[0].crystal.get_unit_cell().parameters()
+    uc_str = " ".join(f"{v:.6f}" for v in uc)
+    user_phil = phil.parse(
+        f"""
+refinement {{
+  parameterisation {{
+    scan_varying = False
+    sparse = False
+    detector {{
+      fix_list = Tau2,Tau3
+      constraints.parameter = Dist
+    }}
+    crystal.unit_cell.restraints.tie_to_target {{
+      values = {uc_str}
+      sigmas = 0.05 0.05 0.05 0 0 0
+    }}
+  }}
+  reflections.outlier.algorithm = null
+}}
+"""
+    )
+    params = working_phil.fetch(source=user_phil).extract()
+    refiner = RefinerFactory.from_parameters_data_experiments(params, rt, el)
+    refiner.run()
+    det1, det2 = refiner.get_experiments().detectors()
+    assert (det2[0].get_distance() - det1[0].get_distance()) == pytest.approx(
+        1.0, abs=1e-6
+    )
+
+    # Multi-experiment Laue must resolve sparse=Auto to False and reject SparseLevMar
+    laue_el = ExperimentList(
+        [
+            Experiment(beam=PolychromaticBeam()),
+            Experiment(beam=PolychromaticBeam()),
+        ]
+    )
+    auto_params = working_phil.extract()
+    RefinerFactory.config_sparse(auto_params, laue_el)
+    assert auto_params.refinement.parameterisation.sparse is False
+
+    bad_params = working_phil.extract()
+    bad_params.refinement.refinery.engine = "SparseLevMar"
+    with pytest.raises(DialsRefineConfigError, match="SparseLevMar"):
+        RefinerFactory.config_sparse(bad_params, laue_el)

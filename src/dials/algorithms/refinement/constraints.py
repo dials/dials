@@ -113,6 +113,11 @@ class ConstraintManager:
         return full_x
 
     def constrain_jacobian(self, jacobian):
+        if isinstance(jacobian, sparse.matrix):
+            return self._constrain_sparse_jacobian(jacobian)
+        return self._constrain_dense_jacobian(jacobian)
+
+    def _constrain_dense_jacobian(self, jacobian):
         # set up result matrix
         nrow = jacobian.all()[0]
         ncol = self._n_unconstrained_params + len(self._constraints)
@@ -137,23 +142,7 @@ class ConstraintManager:
 
         return constrained_jacobian
 
-    def constrain_gradient_vector(self, grad):
-        # extract unconstrained gradients into the result
-        result = []
-        result = list(flex.double(grad).select(self._unconstrained_idx))
-
-        # append constrained gradients
-        for i, gp in enumerate(self._constrained_gps):
-            vals = [grad[j] for j in gp]
-            result.append(sum(vals))
-
-        return result
-
-
-class SparseConstraintManager(ConstraintManager):
-    def constrain_jacobian(self, jacobian):
-        """sparse matrix version of constrain_jacobian"""
-
+    def _constrain_sparse_jacobian(self, jacobian):
         # select unconstrained columns only
         unconstr_block = jacobian.select_columns(self._unconstrained_idx)
 
@@ -175,6 +164,22 @@ class SparseConstraintManager(ConstraintManager):
         constrained_jacobian.assign_block(constr_block, 0, unconstr_block.n_cols)
 
         return constrained_jacobian
+
+    def constrain_gradient_vector(self, grad):
+        # extract unconstrained gradients into the result
+        result = []
+        result = list(flex.double(grad).select(self._unconstrained_idx))
+
+        # append constrained gradients
+        for i, gp in enumerate(self._constrained_gps):
+            vals = [grad[j] for j in gp]
+            result.append(sum(vals))
+
+        return result
+
+
+class SparseConstraintManager(ConstraintManager):
+    pass
 
 
 class ConstraintManagerFactory:

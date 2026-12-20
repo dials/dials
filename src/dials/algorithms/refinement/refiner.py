@@ -520,6 +520,23 @@ class RefinerFactory:
     @staticmethod
     def config_sparse(params, experiments):
         """Configure whether to use sparse datatypes"""
+        if (
+            len(experiments) > 0
+            and hasattr(experiments, "all_tof")
+            and (experiments.all_tof() or experiments.all_laue())
+        ):
+            if params.refinement.refinery.engine == "SparseLevMar":
+                raise DialsRefineConfigError(
+                    "SparseLevMar engine is not supported for Laue or ToF refinement"
+                )
+            if params.refinement.parameterisation.sparse is True:
+                logger.warning(
+                    "Sparse gradients are not implemented for Laue or ToF refinement; "
+                    "resetting sparse=False"
+                )
+            params.refinement.parameterisation.sparse = False
+            return params
+
         # Automatic selection for sparse parameter
         if params.refinement.parameterisation.sparse == libtbx.Auto:
             if len(experiments) > 1 or params.refinement.parameterisation.scan_varying:
