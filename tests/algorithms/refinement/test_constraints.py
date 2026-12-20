@@ -456,3 +456,61 @@ refinement {{
     bad_params.refinement.refinery.engine = "SparseLevMar"
     with pytest.raises(DialsRefineConfigError, match="SparseLevMar"):
         RefinerFactory.config_sparse(bad_params, laue_el)
+
+
+def test_constrained_refinement_journal_correlation(dials_data):
+    """Parameter correlation matrices and Jacobian structure tracking must keep
+    the full unconstrained parameter dimension and labels when constraints are active."""
+    from libtbx import phil
+
+    from dials.algorithms.refinement import RefinerFactory
+    from dials.command_line.refine import working_phil
+
+    data_dir = dials_data("refinement_test_data")
+    el = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    rt = flex.reflection_table.from_file(data_dir / "from-xds-1000.pickle")
+
+    e2 = deepcopy(el[0])
+    el.append(e2)
+    rt2 = deepcopy(rt)
+    rt2["id"] = rt2["id"] + 1
+    rt.extend(rt2)
+
+    user_phil = phil.parse(
+        """
+refinement {
+  parameterisation {
+    scan_varying = False
+    sparse = True
+    detector {
+      fix_list = Tau2,Tau3
+      constraints.parameter = Dist
+    }
+  }
+  refinery.journal {
+    track_parameter_correlation = True
+    track_jacobian_structure = True
+  }
+  reflections.outlier.algorithm = null
+}
+"""
+    )
+    params = working_phil.fetch(source=user_phil).extract()
+    refiner = RefinerFactory.from_parameters_data_experiments(params, rt, el)
+    history = refiner.run()
+
+    expected_names = refiner._pred_param.get_param_names()
+    corrmats, labels = refiner.get_parameter_correlation_matrix(history.get_nrows() - 1)
+    assert labels == expected_names
+    for mat in corrmats.values():
+        assert mat.all() == (len(expected_names), len(expected_names))
+
+    jstruct = history["jacobian_structure"][-1]
+    assert [entry["parameter"] for entry in jstruct] == expected_names
+
+    cm = refiner._refinery._constr_manager
+    cnames = cm.constrain_parameter_names(expected_names)
+    assert len(cnames) == len(expected_names) - 1
+    assert cnames[-1] == "Detector1Dist+Detector2Dist"

@@ -177,6 +177,13 @@ class ConstraintManager:
 
         return result
 
+    def constrain_parameter_names(self, names):
+        assert len(names) == self._n_full_params
+        result = [names[i] for i in self._unconstrained_idx]
+        for gp in self._constrained_gps:
+            result.append("+".join(names[i] for i in gp))
+        return result
+
 
 class SparseConstraintManager(ConstraintManager):
     pass
