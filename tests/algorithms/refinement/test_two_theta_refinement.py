@@ -446,3 +446,55 @@ def test_two_theta_target_auxiliary_predictions():
     ext_preds = target.predict_for_reflection_table(obs_refs.copy())
     assert "2theta_resid2" in ext_preds
     assert approx_equal(target._rmsds_core(ext_preds)[0], 0.0, eps=1e-7)
+
+
+def test_two_theta_gradients_callback_for_lbfgs():
+    """TwoThetaPredictionParameterisation._grads_xl_unit_cell_loop must invoke
+    callback on non-empty experiments so L-BFGS engines and target functional/
+    gradient evaluations work."""
+    from dxtbx.model import ScanFactory
+    from libtbx.phil import parse
+
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalUnitCellParameterisation,
+    )
+
+    from . import geometry_phil
+    from .setup_geometry import Extract
+
+    overrides = """geometry.parameters.crystal.a.length.range = 10 20
+  geometry.parameters.crystal.b.length.range = 10 20
+  geometry.parameters.crystal.c.length.range = 10 20"""
+    models = Extract(parse(geometry_phil), overrides)
+    scan = ScanFactory().make_scan(
+        image_range=(1, 100),
+        exposure_times=0.1,
+        oscillation=(0, 0.5),
+        epochs=list(range(100)),
+        deg=True,
+    )
+    experiments = ExperimentList(
+        [
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=scan,
+                crystal=models.crystal,
+                imageset=None,
+            )
+        ]
+    )
+    obs_refs, _ = generate_reflections(experiments)
+    xluc_param = CrystalUnitCellParameterisation(models.crystal)
+    pred_param = TwoThetaPredictionParameterisation(
+        experiments, None, None, None, [xluc_param]
+    )
+    refman = TwoThetaReflectionManager(obs_refs, experiments, outlier_detector=None)
+    predictor = TwoThetaExperimentsPredictor(experiments)
+    target = TwoThetaTarget(experiments, predictor, refman, pred_param)
+
+    L, dL_dp, curvs = target.compute_functional_gradients_and_curvatures()
+    assert approx_equal(L, 0.0, eps=1e-12)
+    assert len(dL_dp) == len(pred_param)
+    assert len(curvs) == len(pred_param)

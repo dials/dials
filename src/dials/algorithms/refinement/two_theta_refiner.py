@@ -283,6 +283,8 @@ class TwoThetaPredictionParameterisation(PredictionParameterisation):
                     results[self._iparam][self._grad_names[0]].set_selected(
                         isel, d2theta
                     )
+                if callback is not None:
+                    results[self._iparam] = callback(results[self._iparam])
 
                 # increment the parameter index pointer
                 self._iparam += 1
