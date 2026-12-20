@@ -155,12 +155,13 @@ class BlockCalculator:
             # get assigned a block
             if stop > start:
                 _width = width + 1e-11
+                half_width = width * (0.5 - 1e-11)  # ensure round down behaviour
             elif stop == start:
                 _width = 1e-11
+                half_width = width * (0.5 - 1e-11)
             else:
-                _width = -width + 1e-11
-
-            half_width = width * (0.5 - 1e-11)  # ensure round down behaviour
+                _width = -(width + 1e-11)
+                half_width = -width * (0.5 - 1e-11)
 
             block_starts = [start + n * _width for n in range(nblocks)]
             block_centres = [
@@ -169,9 +170,12 @@ class BlockCalculator:
             ]
 
             for b_num, (b_start, b_cent) in enumerate(zip(block_starts, block_centres)):
-                sub_isel = isel.select(
-                    (b_start <= exp_phi) & (exp_phi <= (b_start + _width))
+                low, high = (
+                    (b_start, b_start + _width)
+                    if _width >= 0
+                    else (b_start + _width, b_start)
                 )
+                sub_isel = isel.select((low <= exp_phi) & (exp_phi <= high))
                 self._reflections["block"].set_selected(sub_isel, b_num)
                 self._reflections["block_centre"].set_selected(sub_isel, b_cent)
 
