@@ -194,3 +194,95 @@ def test_constrained_refinement(dials_data, tmp_path):
     p1 = det1[0]
     p2 = det2[0]
     assert approx_equal(p2.get_distance() - p1.get_distance(), 1.0, eps=1e-6)
+
+
+def test_constraint_factory_with_fixed_earlier_model(dials_data):
+    """Fixing an earlier model must not shift constraint prefixes onto the wrong
+    parameterisations, and an unmatched id must not match all models."""
+    from libtbx import phil
+
+    from dials.algorithms.refinement import DialsRefineConfigError
+    from dials.algorithms.refinement.constraints import ConstraintManagerFactory
+    from dials.algorithms.refinement.parameterisation.configure import (
+        build_prediction_parameterisation,
+    )
+    from dials.algorithms.refinement.refiner import phil_scope as refiner_phil_scope
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+
+    data_dir = dials_data("refinement_test_data")
+    el = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    rt = flex.reflection_table.from_file(data_dir / "from-xds-1000.pickle")
+    rt.set_flags(flex.bool(len(rt), True), rt.flags.predicted)
+
+    # Build 4 experiments with 4 distinct crystals
+    full_el = deepcopy(el)
+    full_rt = deepcopy(rt)
+    for i in range(1, 4):
+        full_el.append(deepcopy(el[0]))
+        rti = deepcopy(rt)
+        rti["id"] = rti["id"] + i
+        full_rt.extend(rti)
+
+    # Fix Crystal1 completely, and constrain Phi1 between experiments 2 and 3 (Crystal3 & Crystal4)
+    user_phil = phil.parse(
+        """
+refinement.parameterisation {
+  scan_varying = False
+  sparse = False
+  crystal {
+    orientation {
+      fix_list = Crystal1
+      constraints {
+        id = 2 3
+        parameter = Phi1
+      }
+    }
+    unit_cell.fix_list = Crystal1
+  }
+}
+"""
+    )
+    params = refiner_phil_scope.fetch(source=user_phil).extract()
+    refman = ReflectionManager(full_rt, full_el)
+    refman.finalise()
+    pred_param = build_prediction_parameterisation(
+        params.refinement.parameterisation, full_el, refman
+    )
+    cmf = ConstraintManagerFactory(params, pred_param)
+    cm = cmf()
+    assert cm is not None
+
+    all_names = pred_param.get_param_names()
+    constrained_names = [
+        [all_names[i] for i in gp] for gp in cm.get_constrained_parameter_indices()
+    ]
+    assert constrained_names == [["Crystal3Phi1", "Crystal4Phi1"]]
+
+    # An id targeting only the fixed Crystal1 (exp 0) must return None, not match everything
+    scope_fixed = params.refinement.parameterisation.crystal.orientation.constraints[0]
+    scope_fixed.id = [0]
+    assert (
+        cmf.build_constraint(
+            scope_fixed,
+            pred_param.get_crystal_orientation_parameterisations(),
+            "Crystal",
+        )
+        is None
+    )
+
+    # Missing parameter name and overlapping constraints must raise DialsRefineConfigError
+    scope_fixed.parameter = None
+    with pytest.raises(DialsRefineConfigError, match="parameter name"):
+        cmf.build_constraint(
+            scope_fixed,
+            pred_param.get_crystal_orientation_parameterisations(),
+            "Crystal",
+        )
+
+    x = flex.double(5, 1.0)
+    with pytest.raises(DialsRefineConfigError, match="share the same parameter"):
+        ConstraintManager(
+            [EqualShiftConstraint([0, 1], x), EqualShiftConstraint([1, 2], x)], 5
+        )

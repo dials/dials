@@ -70,6 +70,10 @@ class ConstraintManager:
         self._constrained_idx = flex.size_t(
             [i for c in self._constrained_gps for i in c]
         )
+        if len(set(self._constrained_idx)) != len(self._constrained_idx):
+            raise DialsRefineConfigError(
+                "Multiple constraints cannot share the same parameter"
+            )
         keep = flex.bool(self._n_full_params, True)
         keep.set_selected(self._constrained_idx, False)
         self._unconstrained_idx = full_idx.select(keep)
@@ -187,22 +191,29 @@ class ConstraintManagerFactory:
         """Create a constraint for a single parameter specified by
         constraint_scope"""
 
-        if constraint_scope.id is None:
+        if not constraint_scope.parameter:
+            raise DialsRefineConfigError("Constraint parameter name must be specified")
+
+        exp_ids = constraint_scope.id
+        if exp_ids is None:
             # get one experiment id for each parameterisation to apply to all
-            constraint_scope.id = [e.get_experiment_ids()[0] for e in parameterisation]
+            exp_ids = [e.get_experiment_ids()[0] for e in parameterisation]
 
         # find which parameterisations are involved
         prefixes = []
-        for i, p in enumerate(parameterisation):
+        for p in parameterisation:
             if hasattr(p, "num_samples"):
                 raise DialsRefineConfigError(
                     "Constraints cannot be created between scan-varying "
                     "parameterisations."
                 )
             for j in p.get_experiment_ids():
-                if j in constraint_scope.id:
-                    prefixes.append(model_type + f"{i + 1}")
+                if j in exp_ids:
+                    prefixes.append(p.model_identifier)
                     break
+        if not prefixes:
+            logger.warning("No pair of parameters to link by constraint")
+            return None
         logger.debug(
             "\nSelection of experiments by id has identified the following "
             "models to link by constraints:\n  " + "\n  ".join(prefixes)
@@ -224,7 +235,7 @@ class ConstraintManagerFactory:
         )
         indices = [j for j, s in enumerate(self._all_names) if patt2.match(s)]
         if len(indices) < 2:
-            logger.warn("No pair of parameters to link by constraint")
+            logger.warning("No pair of parameters to link by constraint")
             return None
         logger.debug(
             "The following parameters will be constrained "
