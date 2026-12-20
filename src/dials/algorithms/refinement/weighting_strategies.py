@@ -101,6 +101,11 @@ class ConstantWeightingStrategy:
         return reflections
 
 
+class ConstantStillsWeightingStrategy(ConstantWeightingStrategy):
+    def __init__(self, wx, wy, wz):
+        super().__init__(wx, wy, wz, stills=True)
+
+
 class LaueStatisticalWeightingStrategy(StatisticalWeightingStrategy):
     """
     Variance in z estimated from sqrt(x^2+y^2)

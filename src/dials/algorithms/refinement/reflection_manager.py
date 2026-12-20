@@ -315,11 +315,9 @@ class ReflectionManagerFactory:
                 'The "statistical" weighting strategy is not compatible '
                 "with stills refinement"
             )
-        if params.weighting_strategy.override == "constant":
-            params.weighting_strategy.override = "constant_stills"
 
         weighting_strategy = ReflectionManagerFactory.get_weighting_strategy_override(
-            params
+            params, do_stills=True
         )
 
         return refman(
@@ -493,6 +491,7 @@ class ReflectionManagerFactory:
     @staticmethod
     def get_weighting_strategy_override(
         params: libtbx.phil.scope_extract,
+        do_stills: bool = False,
     ) -> (
         weighting_strategies.StatisticalWeightingStrategy
         | weighting_strategies.ConstantWeightingStrategy
@@ -509,6 +508,10 @@ class ReflectionManagerFactory:
             return weighting_strategies.ExternalDelPsiWeightingStrategy()
 
         elif params.weighting_strategy.override == "constant":
+            if do_stills:
+                return weighting_strategies.ConstantStillsWeightingStrategy(
+                    *params.weighting_strategy.constants
+                )
             return weighting_strategies.ConstantWeightingStrategy(
                 *params.weighting_strategy.constants
             )
