@@ -296,6 +296,25 @@ class RefinerFactory:
         # prediction equation. This can either be of the XYDelPsi (stills) type, the
         # XYPhi (scans) type or the scan-varying XYPhi type with a varying crystal
         # model
+        from dxtbx.model import PolychromaticBeam
+
+        is_tof = [
+            exp.scan is not None and exp.scan.has_property("time_of_flight")
+            for exp in experiments
+        ]
+        if any(is_tof) and not all(is_tof):
+            raise DialsRefineConfigError(
+                "Cannot refine ToF and non-ToF experiments at the same time"
+            )
+        is_poly = [isinstance(exp.beam, PolychromaticBeam) for exp in experiments]
+        if any(is_poly) and not all(is_poly):
+            raise DialsRefineConfigError(
+                "Cannot refine polychromatic and monochromatic experiments at the same time"
+            )
+        is_laue_or_tof = len(experiments) > 0 and (
+            experiments.all_laue() or experiments.all_tof()
+        )
+
         single_as_still = params.refinement.parameterisation.treat_single_image_as_still
         exps_are_stills = []
         for exp in experiments:
@@ -309,17 +328,19 @@ class RefinerFactory:
                 else:
                     exps_are_stills.append(False)
             else:
-                if exp.scan.is_still():
+                if not is_laue_or_tof and exp.scan.is_still():
                     raise DialsRefineConfigError("Cannot refine a zero-width scan")
                 exps_are_stills.append(False)
 
         # check experiment types are consistent
-        if not all(exps_are_stills[0] == e for e in exps_are_stills):
+        if not is_laue_or_tof and not all(
+            exps_are_stills[0] == e for e in exps_are_stills
+        ):
             raise DialsRefineConfigError("Cannot refine a mixture of stills and scans")
-        do_stills = exps_are_stills[0]
+        do_stills = exps_are_stills[0] if exps_are_stills else False
 
-        # If experiments are stills, ensure scan-varying refinement won't be attempted
-        if do_stills:
+        # If experiments are stills, Laue, or ToF, ensure scan-varying refinement won't be attempted
+        if do_stills or is_laue_or_tof:
             params.refinement.parameterisation.scan_varying = False
 
         # Refiner does not accept scan_varying=Auto. This is a special case for

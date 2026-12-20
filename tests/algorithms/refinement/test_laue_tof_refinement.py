@@ -170,3 +170,81 @@ def test_laue_beam_derivatives_achieved_cutoff_and_rmsd_tables(dials_data, caplo
     )
     abs_refiner._target.predict()
     assert abs_refiner._target.achieved() is False
+
+
+def test_mixed_tof_laue_rejection_and_shared_tof_crystal_preserved(dials_data):
+    import pytest
+
+    from dxtbx.model import Beam
+
+    from dials.algorithms.refinement import DialsRefineConfigError
+    from dials.algorithms.refinement.reflection_manager import (
+        ReflectionManagerFactory,
+    )
+    from dials.algorithms.refinement.reflection_manager import (
+        phil_scope as refman_phil_scope,
+    )
+    from dials.command_line.refine import run_dials_refine
+
+    laue_expts, laue_refs = _make_laue_or_tof_inputs(dials_data, tof=False)
+    tof_expts, tof_refs = _make_laue_or_tof_inputs(dials_data, tof=True)
+
+    # 1. Both [ToF, non-ToF] and [non-ToF, ToF] orderings are rejected consistently
+    for mixed in (
+        ExperimentList([copy.deepcopy(tof_expts[0]), copy.deepcopy(laue_expts[0])]),
+        ExperimentList([copy.deepcopy(laue_expts[0]), copy.deepcopy(tof_expts[0])]),
+    ):
+        with pytest.raises(DialsRefineConfigError, match="ToF and non-ToF"):
+            ReflectionManagerFactory.from_parameters_reflections_experiments(
+                refman_phil_scope.extract(), tof_refs.copy(), mixed
+            )
+        with pytest.raises(DialsRefineConfigError, match="ToF and non-ToF"):
+            RefinerFactory.from_parameters_data_experiments(
+                working_phil.extract(), tof_refs.copy(), mixed
+            )
+
+    # 2. Mixed polychromatic and monochromatic experiments are rejected in any order
+    mono_expt = copy.deepcopy(laue_expts[0])
+    mono_expt.beam = Beam((0, 0, 1), 1.0)
+    for mixed_beam in (
+        ExperimentList([copy.deepcopy(laue_expts[0]), mono_expt]),
+        ExperimentList([mono_expt, copy.deepcopy(laue_expts[0])]),
+    ):
+        with pytest.raises(
+            DialsRefineConfigError, match="polychromatic and monochromatic"
+        ):
+            RefinerFactory.from_parameters_data_experiments(
+                working_phil.extract(), laue_refs.copy(), mixed_beam
+            )
+
+    # 3. Multi-run ToF dataset sharing a single Crystal keeps its shared Crystal under default scan_varying=Auto
+    run0 = copy.deepcopy(tof_expts[0])
+    run1 = Experiment(
+        beam=copy.deepcopy(run0.beam),
+        detector=copy.deepcopy(run0.detector),
+        goniometer=copy.deepcopy(run0.goniometer),
+        scan=copy.deepcopy(run0.scan),
+        crystal=run0.crystal,
+        imageset=None,
+    )
+    assert run0.crystal is run1.crystal
+    assert run0.scan is not run1.scan
+
+    refs0 = tof_refs.copy()
+    refs1 = tof_refs.copy()
+    refs1["id"] = flex.int(len(refs1), 1)
+    combined_refs = flex.reflection_table()
+    combined_refs.extend(refs0)
+    combined_refs.extend(refs1)
+
+    params = working_phil.extract()
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.parameterisation.sparse = False
+    params.refinement.refinery.engine = "LevMar"
+    params.refinement.refinery.max_iterations = 1
+
+    refined_expts, _, _, _ = run_dials_refine(
+        ExperimentList([run0, run1]), combined_refs, params
+    )
+    assert len(refined_expts.crystals()) == 1
+    assert refined_expts[0].crystal is refined_expts[1].crystal
