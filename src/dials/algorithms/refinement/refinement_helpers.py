@@ -313,8 +313,15 @@ def set_obs_s1(reflections, experiments):
     return nrefs_wo_s1
 
 
-def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=False):
+def compute_radial_and_transverse_residuals(
+    experiments, reflections, two_theta=False, delpsidstar=None
+):
     """Compute radial and transverse residuals, relative to the beam center"""
+    if delpsidstar is None:
+        compute_delpsidstar = two_theta and "delpsical.rad" in reflections
+    else:
+        compute_delpsidstar = bool(delpsidstar)
+
     beam_centre_lab = flex.vec3_double(len(reflections))
     obs_lab_coords = flex.vec3_double(len(reflections))
     calc_lab_coords = flex.vec3_double(len(reflections))
@@ -348,12 +355,25 @@ def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=
     # subtract off the panel origin to center the deltas relative to the lab origin
     delta_lab_coords = delta_lab_coords - panel_ori
 
-    if two_theta:
-        tto = obs_lab_coords.angle(all_s0)
+    if two_theta or compute_delpsidstar:
         ttc = calc_lab_coords.angle(all_s0)
 
-        d = all_s0.norms() / 2 / flex.sin(ttc / 2)
-        reflections["delpsidstar"] = reflections["delpsical.rad"] * flex.sqrt(4.0 / d)
+    if two_theta:
+        tto = obs_lab_coords.angle(all_s0)
+
+    if compute_delpsidstar:
+        # Bragg's law: lambda = 2 * d * sin(theta), with |s0| = 1 / lambda and ttc = 2 * theta
+        denom = 2.0 * all_s0.norms() * flex.sin(ttc / 2.0)
+        valid = denom > 0
+        d = flex.double(len(reflections), 0.0)
+        d.set_selected(valid, 1.0 / denom.select(valid))
+        delpsidstar_col = flex.double(len(reflections), 0.0)
+        delpsidstar_col.set_selected(
+            valid,
+            reflections["delpsical.rad"].select(valid)
+            * flex.sqrt(4.0 / d.select(valid)),
+        )
+        reflections["delpsidstar"] = delpsidstar_col
 
     # The radial vector points from the center of the reflection to the beam center
     radial_vectors = (obs_lab_coords - beam_centre_lab).each_normalize()

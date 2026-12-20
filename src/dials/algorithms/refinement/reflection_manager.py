@@ -230,10 +230,19 @@ class ReflectionManagerFactory:
 
             if params.outlier.mcd.rotational_coordinates == "phi":
                 colnames.append("phi_resid")
-            elif params.outlier.mcd.rotational_coordinates == "deltapsi":
-                colnames.append("delpsical.rad")
-            elif params.outlier.mcd.rotational_coordinates == "delpsidstar":
-                colnames.append("delpsidstar")
+            elif params.outlier.mcd.rotational_coordinates in (
+                "deltapsi",
+                "delpsidstar",
+            ):
+                if not do_stills:
+                    raise DialsRefineConfigError(
+                        f"outlier.mcd.rotational_coordinates={params.outlier.mcd.rotational_coordinates} "
+                        "is only compatible with stills refinement"
+                    )
+                if params.outlier.mcd.rotational_coordinates == "deltapsi":
+                    colnames.append("delpsical.rad")
+                else:
+                    colnames.append("delpsidstar")
         else:
             if do_stills:
                 colnames = ["x_resid", "y_resid"]
