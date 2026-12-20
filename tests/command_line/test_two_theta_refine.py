@@ -103,3 +103,49 @@ def test_two_theta_refine_scaled_data(dials_data, tmp_path):
             (2.0123e-04, 2.8039e-04, 4.5284e-04, 0, 0, 0), 1e-4
         )
         assert xl.get_recalculated_cell_volume_sd() == pytest.approx(0.0237364, 1e-4)
+
+
+def test_two_theta_refine_triclinic_centred_lattice(dials_data, tmp_path):
+    """triclinic=True on a centred crystal (I 2 3) must refine all 6 cell
+    parameters in the input crystal's centred lattice basis rather than writing
+    a primitive P 1 cell onto the centred crystal."""
+    location = dials_data("insulin_processed")
+    expts = str(location / "integrated.expt")
+    refls = str(location / "integrated.refl")
+    orig_xl = ExperimentListFactory.from_json_file(expts, check_format=False)[0].crystal
+
+    command = [
+        shutil.which("dials.two_theta_refine"),
+        expts,
+        refls,
+        "triclinic=True",
+        "output.experiments=refined_cell.expt",
+        "cif=refined_cell.cif",
+        "mmcif=refined_cell.mmcif",
+        "p4p=refined_cell.p4p",
+    ]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True)
+    assert not result.returncode and not result.stderr
+
+    ref_xl = ExperimentListFactory.from_json_file(
+        tmp_path / "refined_cell.expt", check_format=False
+    )[0].crystal
+    assert ref_xl.get_space_group() == orig_xl.get_space_group()
+
+    recalc_uc = ref_xl.get_recalculated_unit_cell()
+    recalc_sd = ref_xl.get_recalculated_cell_parameter_sd()
+    assert recalc_uc.parameters() == pytest.approx(
+        orig_xl.get_unit_cell().parameters(), abs=0.2
+    )
+    assert recalc_uc.volume() == pytest.approx(
+        orig_xl.get_unit_cell().volume(), rel=0.01
+    )
+    # All 6 lengths and angles were refined freely without cubic constraints
+    assert len(set(recalc_uc.parameters()[:3])) == 3
+    assert all(sd > 0 for sd in recalc_sd)
+    assert ref_xl.get_recalculated_cell_volume_sd() > 0
+
+    mmcif_block = gemmi.cif.read_file(str(tmp_path / "refined_cell.mmcif")).sole_block()
+    assert float(mmcif_block.find_value("_cell.volume")) == pytest.approx(
+        recalc_uc.volume(), abs=1e-3
+    )
