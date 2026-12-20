@@ -1,0 +1,1 @@
+``dials.refine``: Fix ``auto_reduction`` parameter fixing for scan-varying models, preserve ``fix=...`` settings when ``fix_list`` is used, resolve ``detector.panels=automatic`` per detector, and prevent ``fix_list`` index fallthrough and multi-digit name collisions.
