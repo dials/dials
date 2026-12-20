@@ -105,11 +105,16 @@ class TwoThetaExperimentsPredictor(ExperimentsPredictor):
         wl = experiment.beam.get_wavelength()
 
         # 2theta = 2 * arcsin( |r0| / (2 * |s0| ) )
-        reflections["2theta_cal.rad"] = 2.0 * flex.asin(0.5 * r0len * wl)
-
-        reflections.set_flags(
-            flex.size_t(len(reflections)), reflections.flags.predicted
+        sin_theta = 0.5 * r0len * wl
+        valid = sin_theta <= 1.0
+        reflections.unset_flags(
+            flex.size_t_range(len(reflections)), reflections.flags.predicted
         )
+        reflections["2theta_cal.rad"] = flex.double(len(reflections), 0.0)
+        reflections["2theta_cal.rad"].set_selected(
+            valid, 2.0 * flex.asin(sin_theta.select(valid))
+        )
+        reflections.set_flags(valid, reflections.flags.predicted)
 
 
 class TwoThetaTarget(Target):

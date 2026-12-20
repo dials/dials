@@ -329,3 +329,61 @@ def test_refinement(dials_data):
 
     # print "Unit cell esds:"
     # print refined_xl.get_cell_parameter_sd()
+
+
+def test_predictor_sets_predicted_flag_on_all_valid_reflections():
+    """TwoThetaExperimentsPredictor must set flags.predicted on every reflection
+    within the Bragg limit even when flags.predicted is unset on input, rather
+    than only row 0, and must exclude reflections with 0.5 * |r0| * wl > 1."""
+    from libtbx.phil import parse
+    from scitbx.array_family import flex
+
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalUnitCellParameterisation,
+    )
+
+    from . import geometry_phil
+    from .setup_geometry import Extract
+
+    overrides = """geometry.parameters.crystal.a.length.range = 10 20
+  geometry.parameters.crystal.b.length.range = 10 20
+  geometry.parameters.crystal.c.length.range = 10 20"""
+    models = Extract(parse(geometry_phil), overrides)
+    from dxtbx.model import ScanFactory
+
+    scan = ScanFactory().make_scan(
+        image_range=(1, 100),
+        exposure_times=0.1,
+        oscillation=(0, 0.5),
+        epochs=list(range(100)),
+        deg=True,
+    )
+    experiments = ExperimentList(
+        [
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=scan,
+                crystal=models.crystal,
+                imageset=None,
+            )
+        ]
+    )
+    obs_refs, _ = generate_reflections(experiments)
+    assert len(obs_refs) > 5
+
+    # Clear flags.predicted on input (as on freshly indexed reflections) and put
+    # one reflection beyond the 2*sin(theta) = 2 Bragg limit.
+    obs_refs.unset_flags(flex.size_t_range(len(obs_refs)), obs_refs.flags.predicted)
+    obs_refs["miller_index"][1] = (999, 999, 999)
+
+    xluc_param = CrystalUnitCellParameterisation(models.crystal)
+    pred_param = TwoThetaPredictionParameterisation(
+        experiments, None, None, None, [xluc_param]
+    )
+    refman = TwoThetaReflectionManager(obs_refs, experiments, outlier_detector=None)
+    predictor = TwoThetaExperimentsPredictor(experiments)
+    target = TwoThetaTarget(experiments, predictor, refman, pred_param)
+
+    assert len(target._matches) == refman.get_accepted_refs_size() - 1
