@@ -84,3 +84,58 @@ def test_centroid_outlier_combined_experiments_and_empty_subsets(dials_data):
         params_img, ("x_resid", "y_resid", "phi_resid")
     )
     od_img(r_gap_img)
+
+
+def test_centroid_outlier_nreject_reset_and_random_seed(dials_data):
+    from dials.algorithms.refinement.reflection_manager import (
+        phil_scope as refman_phil_scope,
+    )
+
+    data_dir = dials_data("refinement_test_data")
+    residuals = flex.reflection_table.from_file(
+        data_dir / "centroid_outlier_residuals.refl"
+    )
+
+    params = refman_phil_scope.extract()
+    params.outlier.algorithm = "mcd"
+    params.outlier.mcd.n_trials = 50
+    params.random_seed = 101
+    od_101 = CentroidOutlierFactory.from_parameters_and_colnames(
+        params, ("x_resid", "y_resid", "phi_resid")
+    )
+    assert od_101._random_seed == 101
+
+    r_first = residuals.copy()
+    assert od_101(r_first) is True
+    first_nreject = od_101.nreject
+    assert first_nreject > 0
+
+    # Calling the same detector instance again resets nreject rather than accumulating
+    r_second = residuals.copy()
+    assert od_101(r_second) is True
+    assert od_101.nreject == first_nreject
+    assert r_first.get_flags(r_first.flags.centroid_outlier).all_eq(
+        r_second.get_flags(r_second.flags.centroid_outlier)
+    )
+
+    # A second call on already-filtered inliers with no remaining outliers returns False
+    r_clean = residuals.copy()
+    r_clean["x_resid"] = flex.double(len(r_clean), 0.0)
+    r_clean["y_resid"] = flex.double(len(r_clean), 0.0)
+    r_clean["phi_resid"] = flex.double(len(r_clean), 0.0)
+    params_tukey = refman_phil_scope.extract()
+    params_tukey.outlier.algorithm = "tukey"
+    od_tukey = CentroidOutlierFactory.from_parameters_and_colnames(
+        params_tukey, ("x_resid", "y_resid", "phi_resid")
+    )
+    assert od_tukey(residuals.copy()) is True
+    assert od_tukey.nreject == 21
+    assert od_tukey(r_clean) is False
+    assert od_tukey.nreject == 0
+
+    # Setting random_seed=None disables re-seeding to 42 inside _run_job
+    params.random_seed = None
+    od_none = CentroidOutlierFactory.from_parameters_and_colnames(
+        params, ("x_resid", "y_resid", "phi_resid")
+    )
+    assert od_none._random_seed is None

@@ -26,6 +26,7 @@ class CentroidOutlier:
         separate_images=False,
         block_width=None,
         nproc=1,
+        random_seed=42,
     ):
         # column names of the data in which to look for outliers
         if cols is None:
@@ -49,6 +50,7 @@ class CentroidOutlier:
         self.nreject = 0
 
         self.nproc = nproc
+        self._random_seed = random_seed
 
         return
 
@@ -87,6 +89,7 @@ class CentroidOutlier:
         logger.info(
             "Detecting centroid outliers using the %s algorithm", type(self).__name__
         )
+        self.nreject = 0
 
         # check the columns are present
         for col in self._cols:
@@ -308,7 +311,8 @@ class CentroidOutlier:
 
         # Set the flex random seed in the ProcessPoolExecutor function to ensure reproducibility
         # (https://github.com/dials/dials/issues/3214)
-        flex.set_random_seed(42)
+        if self._random_seed is not None:
+            flex.set_random_seed(self._random_seed)
 
         msg = None
         if nref >= self._min_num_obs:
@@ -552,6 +556,7 @@ class CentroidOutlierFactory:
             separate_images=params.outlier.separate_images,
             block_width=params.outlier.block_width,
             nproc=params.outlier.nproc,
+            random_seed=getattr(params, "random_seed", 42),
             **kwargs,
         )
         return od

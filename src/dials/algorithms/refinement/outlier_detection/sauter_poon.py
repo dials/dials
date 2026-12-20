@@ -19,6 +19,7 @@ class SauterPoon(CentroidOutlier):
         px_sz=(1, 1),
         verbose=False,
         pdf=None,
+        random_seed=42,
     ):
         # here the column names are fixed by the algorithm, so what's passed in is
         # ignored.
@@ -31,6 +32,7 @@ class SauterPoon(CentroidOutlier):
             separate_images=separate_images,
             block_width=block_width,
             nproc=nproc,
+            random_seed=random_seed,
         )
 
         self._px_sz = px_sz
