@@ -113,3 +113,33 @@ def test_trim_scans_to_observations(dials_data):
     for exp, r1, r2 in zip(experiments, new_array_ranges, new_osc_ranges):
         assert exp.scan.get_angle_from_array_index(r1[0]) == pytest.approx(r2[0])
         assert exp.scan.get_angle_from_array_index(r1[1]) == pytest.approx(r2[1])
+
+
+def test_trim_scans_to_observations_negative_oscillation():
+    """Without shoeboxes, _trim_scans_to_observations must pad outward by 0.5 deg
+    at both ends even when oscillation width is negative."""
+    from dxtbx.model import Experiment, ExperimentList, Scan
+
+    scan = Scan(image_range=(1, 200), oscillation=(20.0, -0.1))
+    experiments = ExperimentList([Experiment(scan=scan)])
+
+    # Observations span array indices 30..170 (angles 17.0 down to 3.0 deg)
+    rt = flex.reflection_table()
+    rt["id"] = flex.int(2, 0)
+    rt["xyzobs.px.value"] = flex.vec3_double([(0.0, 0.0, 30.2), (0.0, 0.0, 169.8)])
+    rt["xyzobs.mm.value"] = flex.vec3_double(
+        [
+            (0.0, 0.0, scan.get_angle_from_array_index(30.2, deg=False)),
+            (0.0, 0.0, scan.get_angle_from_array_index(169.8, deg=False)),
+        ]
+    )
+
+    trimmed = _trim_scans_to_observations(deepcopy(experiments), rt)
+    r_start, r_stop = trimmed[0].scan.get_array_range()
+    im_width = abs(scan.get_oscillation()[1])
+    assert (30.2 - r_start) * im_width >= 0.5
+    assert (r_stop - 169.8) * im_width >= 0.5
+
+    osc_start, osc_stop = trimmed[0].scan.get_oscillation_range()
+    assert scan.get_angle_from_array_index(r_start) == pytest.approx(osc_start)
+    assert scan.get_angle_from_array_index(r_stop) == pytest.approx(osc_stop)
