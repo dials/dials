@@ -61,6 +61,12 @@ class AdaptLstbxSparse(DisableMPmixin, AdaptLstbxBase, non_linear_ls_eigen_wrapp
 
         non_linear_ls_eigen_wrapper.__init__(self, n_parameters=len(self.x))
 
+    def set_cholesky_factor(self):
+        """Override that disables this method of the base AdaptLstbx. For
+        sparse, large matrices this is numerically unstable; not to mention it
+        is not implemented for the Eigen wrapper"""
+        pass
+
 
 class GaussNewtonIterations(AdaptLstbxSparse, GaussNewtonIterationsBase):
     """Refinery implementation, using lstbx Gauss Newton iterations"""
@@ -96,12 +102,6 @@ class SparseLevenbergMarquardtIterations(
     GaussNewtonIterations, LevenbergMarquardtIterations
 ):
     """Levenberg Marquardt with Sparse matrix algebra"""
-
-    def set_cholesky_factor(self):
-        """Override that disables this method of the base AdaptLstbx. For
-        sparse, large matrices this is numerically unstable; not to mention it
-        is not implemented for the Eigen wrapper"""
-        pass
 
     def setup_mu(self):
         """Override that works with the Eigen wrapper"""

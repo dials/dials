@@ -518,8 +518,10 @@ class AdaptLbfgs(Refinery):
         )
 
         self._log_string = StringIO
+        self._last_evaluated_x = None
 
     def compute_functional_and_gradients(self):
+        self._last_evaluated_x = self.x.deep_copy()
         L, dL_dp, _ = self.compute_functional_gradients_and_curvatures()
         self._f = L
         self._g = dL_dp
@@ -600,6 +602,8 @@ class AdaptLbfgs(Refinery):
             termination_params=self._termination_params,
             log=ref_log,
         )
+        if self._last_evaluated_x is None or not self.x.all_eq(self._last_evaluated_x):
+            self.prepare_for_step()
 
         log = ref_log.getvalue()
         if self._log:
@@ -634,6 +638,7 @@ class LBFGScurvs(AdaptLbfgs):
         return self.run_lbfgs(curvatures=True)
 
     def compute_functional_gradients_diag(self):
+        self._last_evaluated_x = self.x.deep_copy()
         L, dL_dp, curvs = self.compute_functional_gradients_and_curvatures()
         self._f = L
         self._g = dL_dp
@@ -894,6 +899,8 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
 
             # solve the normal equations
             self.solve()
+            prev_cf = self.cf
+            self.set_cholesky_factor()
 
             # standard journalling
             self.update_journal()
@@ -912,6 +919,16 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
             self.history.set_last_cell("reduced_chi_squared", self.chi_sq())
 
             # test termination criteria
+            if self.test_objective_increasing_but_not_nref():
+                self.history.reason_for_termination = OBJECTIVE_INCREASE
+                if self.step_backward():
+                    self.history.del_last_row()
+                    self.cf = prev_cf
+                    self.history.reason_for_termination += (
+                        ". Parameters set back one step"
+                    )
+                break
+
             if self.test_for_termination():
                 self.history.reason_for_termination = TARGET_ACHIEVED
                 break
@@ -924,14 +941,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
                 self.history.reason_for_termination = STEP_TOO_SMALL
                 break
 
-            if self.test_objective_increasing_but_not_nref():
-                self.history.reason_for_termination = OBJECTIVE_INCREASE
-                if self.step_backward():
-                    self.history.reason_for_termination += (
-                        ". Parameters set back one step"
-                    )
-                break
-
             if self.n_iterations == self._max_iterations:
                 self.history.reason_for_termination = MAX_ITERATIONS
                 break
@@ -941,7 +950,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
             self.n_iterations += 1
             self.build_up()
 
-        self.set_cholesky_factor()
         self.calculate_esds()
 
 
@@ -1005,6 +1013,9 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             return
 
         self.setup_mu()
+        accepted_steps = 0
+        accepted_cf = None
+        accepted_mu = None
 
         while True:
             # set functional and gradients for the step
@@ -1026,6 +1037,9 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             # it here ensures the normal equations are solved (cholesky_factor_packed_u
             # can only be called if that is the case)
             self.set_cholesky_factor()
+            if nu == 2:
+                accepted_cf = self.cf
+                accepted_mu = self.mu
 
             # standard journalling
             self.update_journal()
@@ -1065,21 +1079,32 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
                 self.history.reason_for_termination = OBJECTIVE_FLAT
                 break
             self.step_forward()
-            self.n_iterations += 1
             self.build_up(objective_only=True)
             objective_new = self.objective()
             self.report_progress(objective_new)
             actual_decrease = self._f - objective_new
             rho = actual_decrease / expected_decrease
             if rho > 0:
+                accepted_steps += 1
+                self.n_iterations += 1
                 self.mu *= max(1 / 3, 1 - (2 * rho - 1) ** 3)
                 nu = 2
             else:
                 self.step_backward()
-                self.history.del_last_row()
                 if nu >= 8192:
+                    if accepted_steps == 0:
+                        self.history.del_last_row()
+                        self.cf = None
+                    else:
+                        self.cf = accepted_cf
+                        self.history.set_last_cell("mu", accepted_mu)
+                        self.history.set_last_cell("nu", 2)
+                        self.history.set_last_cell("solution_norm", 0.0)
+                        if "solution" in self.history:
+                            self.history.set_last_cell("solution", [0.0] * len(self.x))
                     self.history.reason_for_termination = MAX_TRIAL_ITERATIONS
                     break
+                self.history.del_last_row()
                 self.mu *= nu
                 nu *= 2
 
