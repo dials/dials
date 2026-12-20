@@ -473,7 +473,9 @@ def _parameterise_beams(options, experiments, analysis):
             names = _filter_parameter_names(beam_param)
             assert len(names) == num_beam
             to_fix = string_sel(fix_list, names, beam_param.model_identifier)
-            beam_param.set_fixed(to_fix)
+            beam_param.set_fixed(
+                [a or b for a, b in zip(beam_param.get_fixed(), to_fix)]
+            )
 
         if beam_param.num_free() > 0:
             beam_params.append(beam_param)
@@ -584,13 +586,17 @@ def _parameterise_crystals(options, experiments, analysis):
             names = _filter_parameter_names(xl_uc_param)
             assert len(names) == num_uc
             to_fix = string_sel(cell_fix_list, names, xl_uc_param.model_identifier)
-            xl_uc_param.set_fixed(to_fix)
+            xl_uc_param.set_fixed(
+                [a or b for a, b in zip(xl_uc_param.get_fixed(), to_fix)]
+            )
 
         if ori_fix_list:
             names = _filter_parameter_names(xl_ori_param)
             assert len(names) == num_ori
             to_fix = string_sel(ori_fix_list, names, xl_ori_param.model_identifier)
-            xl_ori_param.set_fixed(to_fix)
+            xl_ori_param.set_fixed(
+                [a or b for a, b in zip(xl_ori_param.get_fixed(), to_fix)]
+            )
 
         if xl_ori_param.num_free() > 0:
             xl_ori_params.append(xl_ori_param)
@@ -714,7 +720,7 @@ def _parameterise_detectors(options, experiments, analysis):
             names = _filter_parameter_names(det_param)
             assert len(names) == num_det
             to_fix = string_sel(fix_list, names, det_param.model_identifier)
-            det_param.set_fixed(to_fix)
+            det_param.set_fixed([a or b for a, b in zip(det_param.get_fixed(), to_fix)])
 
         if det_param.num_free() > 0:
             det_params.append(det_param)
@@ -782,7 +788,7 @@ def _parameterise_goniometers(options, experiments, analysis):
             names = _filter_parameter_names(gon_param)
             assert len(names) == num_gon
             to_fix = string_sel(fix_list, names, gon_param.model_identifier)
-            gon_param.set_fixed(to_fix)
+            gon_param.set_fixed([a or b for a, b in zip(gon_param.get_fixed(), to_fix)])
 
         if gon_param.num_free() > 0:
             gon_params.append(gon_param)

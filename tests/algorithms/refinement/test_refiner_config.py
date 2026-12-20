@@ -113,3 +113,47 @@ def test_trim_scans_to_observations(dials_data):
     for exp, r1, r2 in zip(experiments, new_array_ranges, new_osc_ranges):
         assert exp.scan.get_angle_from_array_index(r1[0]) == pytest.approx(r2[0])
         assert exp.scan.get_angle_from_array_index(r1[1]) == pytest.approx(r2[1])
+
+
+def test_fix_list_does_not_unfix_parameters_already_fixed_by_fix(dials_data):
+    """Combining fix=... (including default goniometer.fix=all) with fix_list=...
+    must not unfix parameters already fixed by fix=..."""
+    from dials.algorithms.refinement.parameterisation.configure import (
+        build_prediction_parameterisation,
+    )
+
+    data_dir = dials_data("refinement_test_data")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+
+    user_phil = phil.parse(
+        """
+refinement.parameterisation {
+  scan_varying = False
+  beam {
+    fix = all
+    fix_list = Mu1
+  }
+  crystal {
+    fix = cell
+    unit_cell.fix_list = g_param_0
+    orientation.fix_list = Phi1
+  }
+  detector {
+    fix = all
+    fix_list = Dist
+  }
+  goniometer {
+    fix = all
+    fix_list = Gamma1
+  }
+}
+"""
+    )
+    params = phil_scope.fetch(source=user_phil).extract()
+    pred_param = build_prediction_parameterisation(
+        params.refinement.parameterisation, experiments, None
+    )
+    # Only Crystal1Phi2 and Crystal1Phi3 should remain free
+    assert pred_param.get_param_names() == ["Crystal1Phi2", "Crystal1Phi3"]
