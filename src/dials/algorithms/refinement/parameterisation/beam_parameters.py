@@ -214,7 +214,6 @@ class LaueBeamMixin:
         dunit_s0_dval = [
             dunit_s0_new_dir_dmu1 / 1000.0,
             dunit_s0_new_dir_dmu2 / 1000.0,
-            unit_s0,
         ]
 
         return (unit_s0, pn_new_dir), dunit_s0_dval

@@ -115,3 +115,58 @@ def test_polychromatic_without_s0_unindexed_spots_and_empty_subset_prediction(
     tof_expts, tof_refs = _make_laue_or_tof_inputs(dials_data, tof=True)
     two_tof = ExperimentList([copy.deepcopy(tof_expts[0]), copy.deepcopy(tof_expts[0])])
     TOFExperimentsPredictor(two_tof)(tof_refs[0:10])
+
+
+def test_laue_beam_derivatives_achieved_cutoff_and_rmsd_tables(dials_data, caplog):
+    import logging
+
+    from dials.algorithms.refinement.engine import TARGET_ACHIEVED
+    from dials.algorithms.refinement.parameterisation.beam_parameters import (
+        LaueBeamParameterisation,
+    )
+
+    experiments, obs_refs = _make_laue_or_tof_inputs(dials_data, tof=False)
+
+    # 1. LaueBeamParameterisation has 2 parameters (Mu1, Mu2) and 2 derivatives
+    bp = LaueBeamParameterisation(
+        copy.deepcopy(experiments[0].beam), experiments[0].goniometer
+    )
+    assert len(bp.get_param_names(only_free=False)) == 2
+    assert len(bp.get_ds_dp(only_free=False)) == 2
+
+    # 2. Default fraction_of_bin_size cutoff can achieve target on exact synthetic data,
+    # and out-of-sample + per-experiment RMSD tables include RMSD_wavelength (A)
+    params = working_phil.extract()
+    params.refinement.parameterisation.scan_varying = False
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.reflections.minimum_sample_size = 10
+    params.refinement.reflections.maximum_sample_size = 12
+    params.refinement.target.bin_size_fraction = 0.01
+    params.refinement.refinery.journal.track_out_of_sample_rmsd = True
+
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        params, obs_refs.copy(), copy.deepcopy(experiments)
+    )
+    with caplog.at_level(logging.INFO, logger="dials.algorithms.refinement.refiner"):
+        history = refiner.run()
+
+    assert history.reason_for_termination == TARGET_ACHIEVED
+    header, rows = refiner.calc_exp_rmsd_table()
+    assert "RMSD_wavelength\n(A)" in header
+    assert len(rows[0]) == len(header)
+    assert "RMSDs for out-of-sample (free) reflections:" in caplog.text
+    assert "RMSD_wavelength" in caplog.text
+
+    # 3. Explicit absolute_cutoffs still enforces the 3rd (wavelength) cutoff
+    abs_params = working_phil.extract()
+    abs_params.refinement.parameterisation.scan_varying = False
+    abs_params.refinement.reflections.outlier.algorithm = "null"
+    abs_params.refinement.target.rmsd_cutoff = "absolute"
+    abs_params.refinement.target.absolute_cutoffs = [1.0, 1.0, 1e-6]
+    perturbed_refs = obs_refs.copy()
+    perturbed_refs["wavelength"] = perturbed_refs["wavelength"] + 0.05
+    abs_refiner = RefinerFactory.from_parameters_data_experiments(
+        abs_params, perturbed_refs, copy.deepcopy(experiments)
+    )
+    abs_refiner._target.predict()
+    assert abs_refiner._target.achieved() is False

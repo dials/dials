@@ -851,11 +851,15 @@ class Refiner:
             elif units == "rad":  # convert radians to degrees for reporting
                 header.append(name + "\n(deg)")
                 rmsd_multipliers.append(RAD2DEG)
+            elif units == "A":
+                header.append(name + "\n(A)")
+                rmsd_multipliers.append(1.0)
             elif units == "usec":  # time of flight
                 header.append(name + "\n(usec)")
                 rmsd_multipliers.append(1.0)
             else:  # leave unknown units alone
                 header.append(name + "\n(" + units + ")")
+                rmsd_multipliers.append(1.0)
 
         rows = []
         for i in range(self._refinery.history.get_nrows()):
@@ -894,11 +898,15 @@ class Refiner:
             elif units == "rad":  # convert radians to degrees for reporting
                 header.append(name + "\n(deg)")
                 rmsd_multipliers.append(RAD2DEG)
+            elif units == "A":
+                header.append(name + "\n(A)")
+                rmsd_multipliers.append(1.0)
             elif units == "usec":  # time of flight
                 header.append(name + "\n(usec)")
                 rmsd_multipliers.append(1.0)
             else:  # leave unknown units alone
                 header.append(name + "\n(" + units + ")")
+                rmsd_multipliers.append(1.0)
 
         rows = []
         for i in range(self._refinery.history.get_nrows()):
@@ -931,6 +939,8 @@ class Refiner:
                 header.append(name + "\n(deg)")
             elif name == "RMSD_ToF" and units == "usec":
                 header.append(name + "\n(usec)")
+            elif units == "A":
+                header.append(name + "\n(A)")
             else:  # skip other/unknown RMSDs
                 pass
 
@@ -970,6 +980,8 @@ class Refiner:
                 elif name == "RMSD_Phi" and units == "rad":
                     rmsds.append(rmsd * images_per_rad)
                 elif name == "RMSD_ToF" and units == "usec":
+                    rmsds.append(rmsd)
+                elif units == "A":
                     rmsds.append(rmsd)
                 elif units == "rad":
                     rmsds.append(rmsd * RAD2DEG)
@@ -1023,6 +1035,8 @@ class Refiner:
                     header.append(name + "\n(deg)")
                 elif name == "RMSD_ToF" and units == "usec":
                     header.append(name + "\n(usec)")
+                elif units == "A":
+                    header.append(name + "\n(A)")
                 else:  # skip RMSDs that cannot be expressed in image/scan space
                     pass
 
@@ -1049,6 +1063,8 @@ class Refiner:
                     elif name == "RMSD_DeltaPsi" and units == "rad":
                         rmsds.append(rmsd * RAD2DEG)
                     elif name == "RMSD_ToF" and units == "usec":
+                        rmsds.append(rmsd)
+                    elif units == "A":
                         rmsds.append(rmsd)
                 rows.append([str(ipanel), str(num)] + [f"{r:.5g}" for r in rmsds])
 

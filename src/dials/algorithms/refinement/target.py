@@ -663,7 +663,7 @@ class LeastSquaresPositionalResidualWithRmsdCutoff(Target):
         if (
             r[0] < self._binsize_cutoffs[0]
             and r[1] < self._binsize_cutoffs[1]
-            and r[2] < self._binsize_cutoffs[2]
+            and (self._binsize_cutoffs[2] is None or r[2] < self._binsize_cutoffs[2])
         ):
             return True
         return False
@@ -766,8 +766,8 @@ class LaueLeastSquaresResidualWithRmsdCutoff(Target):
                 min_px_size_x * frac_binsize_cutoff,
                 min_px_size_y * frac_binsize_cutoff,
             ]
-            # Wavelength cutoff
-            self._binsize_cutoffs.append(0)
+            # No automatic bin-size cutoff exists for continuous Laue wavelengths
+            self._binsize_cutoffs.append(None)
         else:
             assert len(absolute_cutoffs) == 3
             self._binsize_cutoffs = absolute_cutoffs
@@ -846,7 +846,7 @@ class LaueLeastSquaresResidualWithRmsdCutoff(Target):
         if (
             r[0] < self._binsize_cutoffs[0]
             and r[1] < self._binsize_cutoffs[1]
-            and r[2] < self._binsize_cutoffs[2]
+            and (self._binsize_cutoffs[2] is None or r[2] < self._binsize_cutoffs[2])
         ):
             return True
         return False
@@ -975,7 +975,7 @@ class TOFLeastSquaresResidualWithRmsdCutoff(Target):
         if (
             r[0] < self._binsize_cutoffs[0]
             and r[1] < self._binsize_cutoffs[1]
-            and r[2] < self._binsize_cutoffs[2]
+            and (self._binsize_cutoffs[2] is None or r[2] < self._binsize_cutoffs[2])
         ):
             return True
         return False
