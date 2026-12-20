@@ -1,0 +1,1 @@
+``dials.two_theta_refine``: Fix ``flags.predicted`` only being set on the first reflection when not already present on input, keep the input crystal's lattice setting when ``triclinic=True`` on centred space groups, and fix ``TwoThetaTarget`` auxiliary predictions and gradient callbacks.
