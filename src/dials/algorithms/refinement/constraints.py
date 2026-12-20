@@ -283,6 +283,7 @@ class ConstraintManagerFactory:
         for constr in cell_c:
             constraints.append(self.build_constraint(constr, cell_p, "Crystal"))
 
+        constraints = [c for c in constraints if c is not None]
         if len(constraints) == 0:
             return None
 

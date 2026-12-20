@@ -286,3 +286,39 @@ refinement.parameterisation {
         ConstraintManager(
             [EqualShiftConstraint([0, 1], x), EqualShiftConstraint([1, 2], x)], 5
         )
+
+
+def test_constraint_factory_fewer_than_two_parameters_returns_none(dials_data):
+    """When every configured constraint matches fewer than two free parameters,
+    ConstraintManagerFactory() must return None rather than crashing."""
+    from libtbx import phil
+
+    from dials.algorithms.refinement.constraints import ConstraintManagerFactory
+    from dials.algorithms.refinement.parameterisation.configure import (
+        build_prediction_parameterisation,
+    )
+    from dials.algorithms.refinement.refiner import phil_scope as refiner_phil_scope
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+
+    data_dir = dials_data("refinement_test_data")
+    el = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    rt = flex.reflection_table.from_file(data_dir / "from-xds-1000.pickle")
+    rt.set_flags(flex.bool(len(rt), True), rt.flags.predicted)
+
+    user_phil = phil.parse(
+        """
+refinement.parameterisation {
+  scan_varying = False
+  detector.constraints.parameter = Dist
+}
+"""
+    )
+    params = refiner_phil_scope.fetch(source=user_phil).extract()
+    refman = ReflectionManager(rt, el)
+    refman.finalise()
+    pred_param = build_prediction_parameterisation(
+        params.refinement.parameterisation, el, refman
+    )
+    assert ConstraintManagerFactory(params, pred_param)() is None
