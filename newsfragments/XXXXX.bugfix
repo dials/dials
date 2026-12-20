@@ -1,0 +1,1 @@
+``dials.refine``: Fix signed degrees-of-freedom and sparse ``reduced_chi_squared`` calculations, restore model states, journal history, and ESD Cholesky factors after engine step rollbacks, and fix crashes in ``track_step``/``track_jacobian_structure`` journaling, zero-match L-BFGS evaluations, and sparse solver early termination.
