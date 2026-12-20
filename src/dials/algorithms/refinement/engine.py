@@ -687,6 +687,13 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def parameter_vector_norm(self):
         return self.x.norm()
 
+    @property
+    def dof(self) -> int:
+        return int(self.n_equations) - len(self.x)
+
+    def chi_sq(self) -> float:
+        return 2.0 * self.objective() / self.dof
+
     def build_up(self, objective_only=False):
         """Build the normal equations from the current predictions. These are
         made by prepare_for_step, which run, step_forward, step_backward and
