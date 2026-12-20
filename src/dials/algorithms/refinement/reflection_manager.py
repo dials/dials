@@ -798,8 +798,10 @@ class ReflectionManager:
             if self._scan_margin > 0.0:
                 edge1, edge2 = (e + 0.5 for e in exp.scan.get_image_range())
                 edge1 = exp.scan.get_angle_from_image_index(edge1, deg=False)
-                edge1 += self._scan_margin
                 edge2 = exp.scan.get_angle_from_image_index(edge2, deg=False)
+                if edge1 > edge2:
+                    edge1, edge2 = edge2, edge1
+                edge1 += self._scan_margin
                 edge2 -= self._scan_margin
                 passed3 = (edge1 <= phi) & (phi <= edge2)
 

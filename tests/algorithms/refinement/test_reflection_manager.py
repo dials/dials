@@ -123,3 +123,43 @@ def test_valid_scan_angles_negative_oscillation(dials_data):
     refman_rev.finalise()
 
     assert len(refman_rev.get_matches()) == len(refman_fwd.get_matches()) - 1
+
+
+def test_scan_margin_negative_oscillation(dials_data):
+    """scan_margin must trim reflections from both scan edges identically when
+    scans have negative oscillation widths."""
+    from copy import deepcopy
+
+    data_dir = dials_data("l_cysteine_dials_output")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    reflections = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    reflections.set_flags(
+        flex.bool(len(reflections), True), reflections.flags.predicted
+    )
+
+    rev_experiments = deepcopy(experiments)
+    rev_reflections = reflections.copy()
+    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
+    for iexp, exp in enumerate(rev_experiments):
+        osc_start, osc_stop = exp.scan.get_oscillation_range()
+        _, osc_width = exp.scan.get_oscillation()
+        ar_start, ar_stop = exp.scan.get_array_range()
+        exp.scan.set_oscillation((osc_stop, -osc_width))
+        sel = rev_reflections["id"] == iexp
+        z_px.set_selected(sel, (ar_start + ar_stop) - z_px.select(sel))
+    rev_reflections["xyzobs.px.value"] = flex.vec3_double(x_px, y_px, z_px)
+
+    margin = 1.0
+    refman_fwd = ReflectionManager(reflections.copy(), experiments, scan_margin=margin)
+    refman_fwd.finalise()
+    phi_fwd = refman_fwd.get_matches()["xyzobs.mm.value"].parts()[2]
+
+    refman_rev = ReflectionManager(rev_reflections, rev_experiments, scan_margin=margin)
+    refman_rev.finalise()
+    phi_rev = refman_rev.get_matches()["xyzobs.mm.value"].parts()[2]
+
+    assert len(phi_rev) == len(phi_fwd)
+    assert min(phi_rev) == pytest.approx(min(phi_fwd))
+    assert max(phi_rev) == pytest.approx(max(phi_fwd))
