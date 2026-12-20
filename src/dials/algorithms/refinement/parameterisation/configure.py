@@ -653,18 +653,19 @@ def _parameterise_detectors(options, experiments, analysis):
                 detector, array_range, n_intervals, experiment_ids=exp_ids
             )
         else:
-            # Convert automatic into correct specific option
-            if options.detector.panels == "automatic":
+            # Convert automatic into correct specific option for this detector
+            panels = options.detector.panels
+            if panels == "automatic":
                 if len(detector) > 1:
                     if hasattr(detector, "hierarchy"):
-                        options.detector.panels = "hierarchical"
+                        panels = "hierarchical"
                     else:
-                        options.detector.panels = "multiple"
+                        panels = "multiple"
                 else:
-                    options.detector.panels = "single"
+                    panels = "single"
 
             # Construct parameterisation based on panels choice
-            if options.detector.panels == "single":
+            if panels == "single":
                 if len(detector) > 1:
                     raise DialsRefineConfigError(
                         "A single panel parameterisation cannot be created "
@@ -673,13 +674,13 @@ def _parameterise_detectors(options, experiments, analysis):
                 det_param = DetectorParameterisationSinglePanel(
                     detector, experiment_ids=exp_ids
                 )
-            elif options.detector.panels == "multiple":
+            elif panels == "multiple":
                 # Take first associated beam model
                 beam = experiments[exp_ids[0]].beam
                 det_param = DetectorParameterisationMultiPanel(
                     detector, beam, experiment_ids=exp_ids
                 )
-            elif options.detector.panels == "hierarchical":
+            elif panels == "hierarchical":
                 try:  # Use hierarchy in parameterisation if the detector has one
                     detector.hierarchy()
                     det_param = DetectorParameterisationHierarchical(
