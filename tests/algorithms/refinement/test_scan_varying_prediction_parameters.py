@@ -466,3 +466,62 @@ def test_get_varying_states_when_one_experiment_models_are_fixed():
     assert pred_param.get_varying_s0(frames, 1) is None
     assert pred_param.get_varying_setting_rotation(frames, 1) is None
     assert pred_param.get_varying_UB(frames, 1) is None
+
+
+def test_current_frame_cache_initialisation_and_invalidation():
+    """Verify _current_frame exists before compose(), is cleared when parameter
+    values change, and stays synchronised across calculate_model_state_uncertainties."""
+    tc = _Test()
+    tc.create_models()
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+
+    # 1. Calling get_varying_* before compose() must not raise AttributeError
+    ub_before = pred_param.get_varying_UB([5], 0)[0]
+    s0_before = pred_param.get_varying_s0([5], 0)[0]
+    S_before = pred_param.get_varying_setting_rotation([5], 0)[0]
+
+    # 2. Updating parameter values must invalidate _current_frame so frame 5 recomposes
+    p_names = pred_param.get_param_names()
+    p_vals = [
+        v + (25.0 if ("Phi1" in n or "Mu1" in n or "Gamma1" in n) else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(p_vals)
+
+    ub_after = pred_param.get_varying_UB([5], 0)[0]
+    s0_after = pred_param.get_varying_s0([5], 0)[0]
+    S_after = pred_param.get_varying_setting_rotation([5], 0)[0]
+    assert list(ub_after) != pytest.approx(list(ub_before))
+    assert list(s0_after) != pytest.approx(list(s0_before))
+    assert list(S_after) != pytest.approx(list(S_before))
+
+    # Give parameter values a clear slope across the scan so frame 0 != frame 19
+    sloped_vals = [
+        v + (30.0 if "sample0" in n else -30.0 if "sample4" in n else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(sloped_vals)
+    ub_at_0 = pred_param.get_varying_UB([0], 0)[0]
+    ub_at_19 = pred_param.get_varying_UB([19], 0)[0]
+    assert list(ub_at_0) != pytest.approx(list(ub_at_19))
+
+    # 3. Cache is now at frame 19. Composing at frame 0 inside
+    # calculate_model_state_uncertainties must update _current_frame so querying
+    # frame 19 again does not return frame 0's state.
+    n = len(pred_param)
+    var_cov = flex.double(flex.grid(n, n), 0.0)
+    for k in range(n):
+        var_cov[k, k] = 1.0
+    pred_param.calculate_model_state_uncertainties(var_cov=var_cov)
+    pred_param.calculate_model_state_uncertainties(obs_image_number=0, experiment_id=0)
+
+    ub_at_19_again = pred_param.get_varying_UB([19], 0)[0]
+    assert list(ub_at_19_again) == pytest.approx(list(ub_at_19))

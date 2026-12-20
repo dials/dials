@@ -123,6 +123,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if self._varying_goniometers:
             to_cache.extend(goniometer_parameterisations)
         self._derivative_cache = StateDerivativeCache(to_cache)
+        self._current_frame = {}
 
         # set up base class
         super().__init__(
@@ -137,6 +138,14 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # Avoid calculation in calculate_model_state_uncertainties unless this
         # is set to True
         self.set_scan_varying_errors = False
+
+    def set_param_vals(self, vals):
+        self._current_frame = {}
+        super().set_param_vals(vals)
+
+    def fix_params(self, fix):
+        self._current_frame = {}
+        super().fix_params(fix)
 
     def _get_xl_orientation_parameterisation(self, experiment_id):
         """Return the crystal orientation parameterisation for the requested
@@ -634,6 +643,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_op is not None:
             try:
                 xl_op.compose(obs_image_number)
+                self._current_frame[xl_op] = obs_image_number
                 result["U_cov"] = xl_op.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass
@@ -641,6 +651,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_ucp is not None:
             try:
                 xl_ucp.compose(obs_image_number)
+                self._current_frame[xl_ucp] = obs_image_number
                 result["B_cov"] = xl_ucp.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass
