@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import namedtuple
 
 from libtbx.phil import parse
@@ -13,6 +14,8 @@ from dials.algorithms.refinement.restraints.restraints import (
     MedianUnitCellTie,
     SingleUnitCellTie,
 )
+
+logger = logging.getLogger(__name__)
 
 # PHIL options for unit cell restraints
 uc_phil_str = """
@@ -162,17 +165,26 @@ class RestraintsParameterisation:
         self._param_to_restraint.add(param_i.parameterisation)
 
     def add_restraints_to_group_xl_unit_cell(self, target, experiment_ids, sigma):
-        # select the right parameterisations, if they exist
+        # select the right parameterisations, if they exist, deduplicating shared
+        # multi-experiment crystal parameterisations while preserving order
         if experiment_ids == "all":
-            param_indices = list(self._exp_to_xluc_param.values())
+            raw_indices = list(self._exp_to_xluc_param.values())
         else:
-            param_indices = []
+            raw_indices = []
             for exp_id in experiment_ids:
                 try:
-                    param_indices.append(self._exp_to_xluc_param[exp_id])
+                    raw_indices.append(self._exp_to_xluc_param[exp_id])
                 except KeyError:
                     # ignore experiment without a parameterisation
                     pass
+
+        param_indices = []
+        seen = set()
+        for entry in raw_indices:
+            if entry.parameterisation not in seen:
+                seen.add(entry.parameterisation)
+                param_indices.append(entry)
+
         params = [e.parameterisation for e in param_indices]
         istarts = [e.istart for e in param_indices]
 
@@ -183,6 +195,13 @@ class RestraintsParameterisation:
                     "Parameterisation already restrained. Cannot create "
                     f"additional group restraint for experiment(s) {str(experiment_ids)}"
                 )
+
+        if len(params) < 2:
+            logger.warning(
+                "Fewer than two unit cell parameterisations to tie_to_group; "
+                "skipping group restraint"
+            )
+            return
 
         # create new group of restraints
         if target == "mean":
@@ -196,6 +215,7 @@ class RestraintsParameterisation:
 
         # add to the restraint list along with the global parameter indices
         self._group_model_restraints.append(RestraintIndex(tie, istarts))
+        self._param_to_restraint.update(params)
 
     @property
     def num_residuals(self):

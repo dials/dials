@@ -483,3 +483,136 @@ def test_group_restraint_with_multiple_crystals_and_a_stills_refiner(dials_data)
         # print list(fd.round(6))
         # print
         assert an == pytest.approx(fd, abs=1e-5)
+
+
+def test_group_restraint_deduplicates_shared_crystal_and_tracks_uniqueness():
+    """tie_to_group must deduplicate multi-sweep shared crystals (so gradients
+    are not overwritten), skip < 2 distinct crystals cleanly, and prevent
+    restraining an already-restrained crystal a second time."""
+    from copy import deepcopy
+
+    from dxtbx.model import Crystal, Experiment, ExperimentList, ScanFactory
+
+    from dials.algorithms.refinement import DialsRefineConfigError
+    from dials.algorithms.refinement.parameterisation.beam_parameters import (
+        BeamParameterisation,
+    )
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalOrientationParameterisation,
+        CrystalUnitCellParameterisation,
+    )
+    from dials.algorithms.refinement.parameterisation.detector_parameters import (
+        DetectorParameterisationSinglePanel,
+    )
+    from dials.algorithms.refinement.parameterisation.prediction_parameters import (
+        XYPhiPredictionParameterisation,
+    )
+
+    from . import geometry_phil
+    from .setup_geometry import Extract
+
+    models = Extract(parse(geometry_phil))
+    scan = ScanFactory().make_scan(
+        image_range=(1, 100),
+        exposure_times=0.1,
+        oscillation=(0, 0.1),
+        epochs=list(range(100)),
+        deg=True,
+    )
+    crystal1 = Crystal(
+        (12.0, 0.0, 0.0), (0.1, 15.0, 0.0), (0.2, 0.3, 18.0), space_group_symbol="P 1"
+    )
+    crystal2 = Crystal(
+        (12.4, 0.0, 0.0), (0.1, 14.7, 0.0), (0.2, 0.3, 18.3), space_group_symbol="P 1"
+    )
+
+    # Experiments 0 and 1 share crystal1; experiment 2 has crystal2
+    experiments = ExperimentList(
+        [
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=deepcopy(scan),
+                crystal=crystal1,
+            ),
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=deepcopy(scan),
+                crystal=crystal1,
+            ),
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=deepcopy(scan),
+                crystal=crystal2,
+            ),
+        ]
+    )
+
+    det_p = DetectorParameterisationSinglePanel(
+        models.detector, experiment_ids=[0, 1, 2]
+    )
+    beam_p = BeamParameterisation(
+        models.beam, models.goniometer, experiment_ids=[0, 1, 2]
+    )
+    xlo1 = CrystalOrientationParameterisation(crystal1, experiment_ids=[0, 1])
+    xlo2 = CrystalOrientationParameterisation(crystal2, experiment_ids=[2])
+    xluc1 = CrystalUnitCellParameterisation(crystal1, experiment_ids=[0, 1])
+    xluc2 = CrystalUnitCellParameterisation(crystal2, experiment_ids=[2])
+
+    pred_param = XYPhiPredictionParameterisation(
+        experiments,
+        detector_parameterisations=[det_p],
+        beam_parameterisations=[beam_p],
+        xl_orientation_parameterisations=[xlo1, xlo2],
+        xl_unit_cell_parameterisations=[xluc1, xluc2],
+    )
+    rp = RestraintsParameterisation(
+        detector_parameterisations=[det_p],
+        beam_parameterisations=[beam_p],
+        xl_orientation_parameterisations=[xlo1, xlo2],
+        xl_unit_cell_parameterisations=[xluc1, xluc2],
+    )
+
+    rp.add_restraints_to_group_xl_unit_cell("mean", "all", [0.1] * 6)
+    # 2 distinct crystals * 6 cell parameters = 12 residuals (not 3 * 6 = 18)
+    assert rp.num_residuals == 12
+
+    vals, grads, _ = rp.get_residuals_gradients_and_weights()
+    assert len(vals) == 12
+
+    # Finite-difference check across all parameters
+    p_vals = pred_param.get_param_vals()
+    delta = 1.0e-7
+    for i in range(len(p_vals)):
+        orig = p_vals[i]
+        p_vals[i] = orig - 0.5 * delta
+        pred_param.set_param_vals(p_vals)
+        rev, _, _ = rp.get_residuals_gradients_and_weights()
+        p_vals[i] = orig + 0.5 * delta
+        pred_param.set_param_vals(p_vals)
+        fwd, _, _ = rp.get_residuals_gradients_and_weights()
+        p_vals[i] = orig
+        pred_param.set_param_vals(p_vals)
+        fd = (fwd - rev) / delta
+        assert grads.col(i).as_dense_vector() == pytest.approx(fd, abs=1e-5)
+
+    # Restraining an already-restrained crystal again must raise DialsRefineConfigError
+    with pytest.raises(DialsRefineConfigError, match="already restrained"):
+        rp.add_restraints_to_group_xl_unit_cell("mean", [0, 2], [0.1] * 6)
+    with pytest.raises(DialsRefineConfigError, match="already restrained"):
+        rp.add_restraints_to_target_xl_unit_cell(
+            0, crystal1.get_unit_cell().parameters(), [0.1] * 6
+        )
+
+    # Group restraint with < 2 distinct crystals skips cleanly without ZeroDivisionError
+    rp_single = RestraintsParameterisation(xl_unit_cell_parameterisations=[xluc1])
+    rp_single.add_restraints_to_group_xl_unit_cell("mean", "all", [0.1] * 6)
+    assert rp_single.num_residuals == 0
+    rp_empty = RestraintsParameterisation(xl_unit_cell_parameterisations=[])
+    rp_empty.add_restraints_to_group_xl_unit_cell("mean", "all", [0.1] * 6)
+    assert rp_empty.num_residuals == 0
