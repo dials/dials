@@ -401,12 +401,15 @@ def run_dials_refine(experiments, reflections, params):
     )
 
     RefinementSet = namedtuple(
-        "RefinementSet", ["experiments", "reflections", "params", "original_ids"]
+        "RefinementSet",
+        ["experiments", "reflections", "params", "original_ids", "global_outliers"],
     )
+    orig_experiment_identifiers = dict(reflections.experiment_identifiers())
+    unindexed_reflections = flex.reflection_table()
     if len(disjoint_sets) == 1 or not params.separate_independent_sets:
         # No splitting required, this is one interdependent refinement job
         refinement_sets = [
-            RefinementSet(experiments, reflections, params, disjoint_sets[0])
+            RefinementSet(experiments, reflections, params, disjoint_sets[0], None)
         ]
     elif crosslinks:
         # Refuse to split because there are restraints or constraints present
@@ -416,20 +419,36 @@ def run_dials_refine(experiments, reflections, params):
             "or constraints may link models between the subsets."
         )
         refinement_sets = [
-            RefinementSet(experiments, reflections, params, disjoint_sets[0])
+            RefinementSet(experiments, reflections, params, disjoint_sets[0], None)
         ]
     else:
+        for tie in ucp.restraints.tie_to_target:
+            if tie.id is not None and any(
+                i < 0 or i >= len(experiments) for i in tie.id
+            ):
+                raise DialsRefineConfigError(
+                    f"Invalid experiment id in tie_to_target: {tie.id}"
+                )
+
+        # Set large objects in params to None for copying
+        if hasattr(params, "input"):
+            params.input.reflections = None
+            params.input.experiments = None
+
         # If outlier rejection is meant to be done across all experiments then
-        # do that once here
-        if not params.refinement.reflections.outlier.separate_experiments:
-            reflections = RefinerFactory.reflections_after_outlier_rejection(
+        # detect outliers once here while preserving unused/outlier rows and
+        # arbitrary columns on the reflection table.
+        global_outlier_mask = None
+        if (
+            not params.refinement.reflections.outlier.separate_experiments
+            and params.refinement.reflections.outlier.algorithm not in ("null", None)
+        ):
+            global_outlier_mask = RefinerFactory.flag_outliers(
                 params, reflections, experiments
             )
             params.refinement.reflections.outlier.algorithm = "null"
 
-        # Set large objects in params to None for copying
-        params.input.reflections = None
-        params.input.experiments = None
+        unindexed_reflections = reflections.select(reflections["id"] < 0)
 
         # Split into independent refinement jobs
         refinement_sets = []
@@ -439,13 +458,40 @@ def run_dials_refine(experiments, reflections, params):
                 el.append(experiments[i])
 
             refl = flex.reflection_table()
-            new_id = 0
-            for i in ids:
-                refl_one_experiment = reflections.select(reflections["id"] == i)
+            group_outliers = flex.bool() if global_outlier_mask is not None else None
+            for new_id, i in enumerate(ids):
+                sel_i = reflections["id"] == i
+                refl_one_experiment = reflections.select(sel_i)
+                for k in list(refl_one_experiment.experiment_identifiers().keys()):
+                    del refl_one_experiment.experiment_identifiers()[k]
                 refl_one_experiment["id"] = flex.int(len(refl_one_experiment), new_id)
-                new_id += 1
+                if i in orig_experiment_identifiers:
+                    refl_one_experiment.experiment_identifiers()[new_id] = (
+                        orig_experiment_identifiers[i]
+                    )
                 refl.extend(refl_one_experiment)
-            refinement_sets.append(RefinementSet(el, refl, copy.deepcopy(params), ids))
+                if group_outliers is not None:
+                    group_outliers.extend(global_outlier_mask.select(sel_i))
+
+            if group_outliers is not None and group_outliers.count(True) > 0:
+                refl.set_flags(group_outliers, refl.flags.not_suitable_for_refinement)
+
+            orig_to_new = {orig_id: new_id for new_id, orig_id in enumerate(ids)}
+            group_params = copy.deepcopy(params)
+            remapped_ties = []
+            for tie in group_params.refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target:
+                if tie.id is None:
+                    remapped_ties.append(tie)
+                else:
+                    new_tie_ids = [orig_to_new[i] for i in tie.id if i in orig_to_new]
+                    if new_tie_ids:
+                        tie.id = new_tie_ids
+                        remapped_ties.append(tie)
+            group_params.refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target = remapped_ties
+
+            refinement_sets.append(
+                RefinementSet(el, refl, group_params, ids, group_outliers)
+            )
 
         # Report on independent refinement sets
         logger.info(
@@ -493,6 +539,16 @@ def run_dials_refine(experiments, reflections, params):
             experiments = refiner.get_experiments()
 
         if len(refinement_sets) > 1:
+            if rs.global_outliers is not None and rs.global_outliers.count(True) > 0:
+                reflections.unset_flags(
+                    rs.global_outliers,
+                    reflections.flags.not_suitable_for_refinement
+                    | reflections.flags.excluded_for_refinement,
+                )
+                reflections.set_flags(
+                    rs.global_outliers,
+                    reflections.flags.centroid_outlier,
+                )
             refinement_results.append(
                 (experiments, reflections, refiner.calc_exp_rmsd_table())
             )
@@ -505,15 +561,39 @@ def run_dials_refine(experiments, reflections, params):
         table_headers = []
         table_rows = {}
         for (el, refl, (header, rows)), ids in zip(refinement_results, disjoint_sets):
+            for k in list(refl.experiment_identifiers().keys()):
+                del refl.experiment_identifiers()[k]
             id_col = flex.int(len(refl))
+            rows_by_id = {int(row[0]): row for row in rows}
             for new_id, orig_id in enumerate(ids):
                 experiments[orig_id] = el[new_id]
                 id_col.set_selected(refl["id"] == new_id, orig_id)
-                rows[new_id][0] = str(orig_id)
-                table_rows[orig_id] = rows[new_id]
+                if new_id in rows_by_id:
+                    row = list(rows_by_id[new_id])
+                    row[0] = str(orig_id)
+                    table_rows[orig_id] = row
             refl["id"] = id_col
             reflections.extend(refl)
             table_headers.append(header)
+
+        if len(unindexed_reflections) > 0:
+            for k in list(unindexed_reflections.experiment_identifiers().keys()):
+                del unindexed_reflections.experiment_identifiers()[k]
+            unindexed_reflections.unset_flags(
+                flex.size_t_range(len(unindexed_reflections)),
+                unindexed_reflections.flags.excluded_for_refinement
+                | unindexed_reflections.flags.used_in_refinement
+                | unindexed_reflections.flags.centroid_outlier
+                | unindexed_reflections.flags.predicted,
+            )
+            unindexed_reflections.set_flags(
+                flex.size_t_range(len(unindexed_reflections)),
+                unindexed_reflections.flags.excluded_for_refinement,
+            )
+            reflections.extend(unindexed_reflections)
+
+        for k, v in orig_experiment_identifiers.items():
+            reflections.experiment_identifiers()[k] = v
 
         experiments = ExperimentList([experiments[i] for i in range(len(experiments))])
 
@@ -528,13 +608,13 @@ def run_dials_refine(experiments, reflections, params):
         history = None
 
         # Report on RMSD by experiments after joining
-        rows = [table_rows[i] for i in range(len(table_rows))]
+        rows = [table_rows[i] for i in sorted(table_rows)]
         header = table_headers[0]
-        if not (h == header for h in table_headers[1:]):
+        if not all(h == header for h in table_headers[1:]):
             logger.warning(
                 "Cannot calculate RMSDs by experiment as units are inconsistent"
             )
-        else:
+        elif rows:
             logger.info("\nRMSDs by experiment:")
             logger.info(dials.util.tabulate(rows, header))
 

@@ -277,18 +277,30 @@ class RefinerFactory:
 
     @classmethod
     def reflections_after_outlier_rejection(cls, params, reflections, experiments):
-        # copy the experiments
+        # copy the experiments and refinement parameters
         experiments = _copy_experiments_for_refining(experiments)
+        params_copy = copy.copy(params)
+        params_copy.refinement = copy.deepcopy(params.refinement)
 
-        experiments, refman, _, _ = cls._build_reflection_manager_and_predictor(
-            params, reflections, experiments
+        _, refman, _, _ = cls._build_reflection_manager_and_predictor(
+            params_copy, reflections, experiments
         )
 
-        # the managed reflections carry no shoeboxes: return the input ones
         obs = refman.get_obs()
-        if "shoebox" in reflections:
-            obs["shoebox"] = reflections["shoebox"].select(obs["iobs"])
-        return obs
+        return reflections.select(obs["iobs"])
+
+    @classmethod
+    def flag_outliers(cls, params, reflections, experiments):
+        experiments = _copy_experiments_for_refining(experiments)
+        params_copy = copy.copy(params)
+        params_copy.refinement = copy.deepcopy(params.refinement)
+
+        _, refman, _, _ = cls._build_reflection_manager_and_predictor(
+            params_copy, reflections, experiments
+        )
+
+        indexed = refman.get_indexed()
+        return indexed.get_flags(indexed.flags.centroid_outlier)
 
     @classmethod
     def _build_reflection_manager_and_predictor(cls, params, reflections, experiments):
