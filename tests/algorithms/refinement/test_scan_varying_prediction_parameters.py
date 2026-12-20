@@ -323,3 +323,110 @@ def test_gradients_when_some_observations_are_unpredicted_and_after_free_predict
         assert list(an_grads[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
         assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
         assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)
+
+
+def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
+    """Verify scan-varying detector compose() updates D_matrix from the composed
+    d_matrix once detector parameters move away from the initial model, and uses
+    the per-panel selection subsel2 for multi-state scan-varying detectors."""
+    from copy import deepcopy
+
+    from dxtbx.model import Detector
+    from scitbx import matrix
+
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
+
+    refman = ReflectionManager(reflections, tc.experiments, outlier_detector=None)
+    refman.finalise()
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+
+    # Shift the scan-varying detector orientation/distance away from exp.detector[0]
+    p_names = pred_param.get_param_names()
+    p_vals = [
+        v + (20.0 if ("Tau1" in n or "Tau2" in n) else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(p_vals)
+
+    matches = refman.get_matches()
+    pred_param.compose(matches)
+    an_grads = pred_param.get_gradients(matches)
+
+    delta = 1.0e-7
+    for i, val in enumerate(p_vals):
+        p_vals[i] = val - delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        pred_param.compose(matches)
+        tc.ref_predictor(matches)
+        rev_state = matches["xyzcal.mm"].deep_copy()
+
+        p_vals[i] = val + delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        pred_param.compose(matches)
+        tc.ref_predictor(matches)
+        fwd_state = matches["xyzcal.mm"].deep_copy()
+        p_vals[i] = val
+
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(an_grads[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)
+
+    # Multi-state scan-varying detector adapter hitting two panels in the same block
+    panel0 = deepcopy(tc.detector[0])
+    panel1 = deepcopy(tc.detector[0])
+    multi_det = Detector()
+    multi_det.add_panel(panel0)
+    multi_det.add_panel(panel1)
+    tc.experiments[0].detector = multi_det
+
+    class _MultiPanelSVDetector(ScanVaryingDetectorParameterisationSinglePanel):
+        def is_multi_state(self):
+            return True
+
+        def get_state(self, multi_state_elt=0):
+            assert multi_state_elt in (0, 1)
+            return self._d_at_t
+
+        def get_ds_dp(self, only_free=True, multi_state_elt=0, use_none_as_null=False):
+            assert multi_state_elt in (0, 1)
+            return super().get_ds_dp(
+                only_free=only_free, use_none_as_null=use_none_as_null
+            )
+
+    sv_multi_det = _MultiPanelSVDetector(multi_det, tc.scan.get_array_range(), 3)
+    # Put two reflections into the same block on different panels
+    two_panel_refs = matches.select(flex.size_t([0, 1]))
+    two_panel_refs["block"] = flex.size_t([0, 0])
+    two_panel_refs["block_centre"] = flex.double([0.5, 0.5])
+    two_panel_refs["panel"] = flex.size_t([0, 1])
+
+    pp_multi = ScanVaryingPredictionParameterisation(
+        tc.experiments, [sv_multi_det], [], [tc.xlo_param], [], []
+    )
+    pp_multi.set_param_vals(
+        [
+            v + (15.0 if "Tau1" in n else 0.0)
+            for v, n in zip(pp_multi.get_param_vals(), pp_multi.get_param_names())
+        ]
+    )
+    pp_multi.compose(two_panel_refs)
+    # Verify D_matrix is the inverse of the composed d_matrix on both panels
+    for row in range(len(two_panel_refs)):
+        d = matrix.sqr(two_panel_refs["d_matrix"][row])
+        D = matrix.sqr(two_panel_refs["D_matrix"][row])
+        assert list((d * D).elems) == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1])
+    grads_multi = pp_multi.get_gradients(two_panel_refs)
+    assert len(grads_multi) == len(pp_multi)

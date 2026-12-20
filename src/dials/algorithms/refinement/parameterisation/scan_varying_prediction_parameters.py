@@ -332,7 +332,11 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                             )
                             if dmat is None:
                                 dmat = exp.detector[panel_id].get_d_matrix()
-                            Dmat = exp.detector[panel_id].get_D_matrix()
+                                Dmat = exp.detector[panel_id].get_D_matrix()
+                            elif hasattr(dp, "num_sets"):
+                                Dmat = dmat.inverse()
+                            else:
+                                Dmat = exp.detector[panel_id].get_D_matrix()
                             reflections["d_matrix"].set_selected(subsel2, dmat)
                             reflections["D_matrix"].set_selected(subsel2, Dmat)
 
@@ -344,13 +348,17 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                                 ):
                                     if dd is None:
                                         continue
-                                    self._derivative_cache.append(dp, j, dd, subsel)
+                                    self._derivative_cache.append(dp, j, dd, subsel2)
 
                     else:  # parameterised detector is single panel
                         dmat = self._get_state_from_parameterisation(dp, frame)
                         if dmat is None:
                             dmat = exp.detector[0].get_d_matrix()
-                        Dmat = exp.detector[0].get_D_matrix()
+                            Dmat = exp.detector[0].get_D_matrix()
+                        elif hasattr(dp, "num_sets"):
+                            Dmat = dmat.inverse()
+                        else:
+                            Dmat = exp.detector[0].get_D_matrix()
                         reflections["d_matrix"].set_selected(subsel, dmat)
                         reflections["D_matrix"].set_selected(subsel, Dmat)
 
