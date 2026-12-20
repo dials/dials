@@ -82,3 +82,44 @@ def test_block_calculator_per_width_negative_oscillation():
     assert list(rt_rev["block"]) == list(rt_fwd["block"])
     assert len(set(rt_rev["block"])) > 1
     assert list(rt_rev["block_centre"]) == pytest.approx(list(rt_fwd["block_centre"]))
+
+
+def test_valid_scan_angles_negative_oscillation(dials_data):
+    """ReflectionManager must accept in-range reflections and reject out-of-range
+    reflections when scans have negative oscillation widths."""
+    from copy import deepcopy
+
+    data_dir = dials_data("l_cysteine_dials_output")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    reflections = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    reflections.set_flags(
+        flex.bool(len(reflections), True), reflections.flags.predicted
+    )
+
+    rev_experiments = deepcopy(experiments)
+    rev_reflections = reflections.copy()
+    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
+    for iexp, exp in enumerate(rev_experiments):
+        osc_start, osc_stop = exp.scan.get_oscillation_range()
+        _, osc_width = exp.scan.get_oscillation()
+        ar_start, ar_stop = exp.scan.get_array_range()
+        exp.scan.set_oscillation((osc_stop, -osc_width))
+        sel = rev_reflections["id"] == iexp
+        z_px.set_selected(sel, (ar_start + ar_stop) - z_px.select(sel))
+    rev_reflections["xyzobs.px.value"] = flex.vec3_double(x_px, y_px, z_px)
+
+    # Shift one reflection outside experiment 0's oscillation range to ensure it is rejected
+    x_mm, y_mm, phi_mm = rev_reflections["xyzobs.mm.value"].parts()
+    first_exp0 = int((rev_reflections["id"] == 0).iselection()[0])
+    osc_min, osc_max = sorted(rev_experiments[0].scan.get_oscillation_range(deg=False))
+    phi_mm[first_exp0] = osc_max + math.radians(10.0)
+    rev_reflections["xyzobs.mm.value"] = flex.vec3_double(x_mm, y_mm, phi_mm)
+
+    refman_fwd = ReflectionManager(reflections.copy(), experiments)
+    refman_fwd.finalise()
+    refman_rev = ReflectionManager(rev_reflections, rev_experiments)
+    refman_rev.finalise()
+
+    assert len(refman_rev.get_matches()) == len(refman_fwd.get_matches()) - 1

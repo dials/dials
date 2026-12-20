@@ -8,6 +8,7 @@ import math
 import random
 
 import libtbx
+from dxtbx.model import Scan
 from dxtbx.model.experiment_list import ExperimentList
 from libtbx.phil import parse
 from scitbx import matrix
@@ -770,7 +771,17 @@ class ReflectionManager:
             passed1 = p_vol > self._close_to_spindle_cutoff
 
             # second test: reject reflections that lie outside the scan range
-            passed2 = exp.scan.is_angle_valid(phi, deg=False)
+            osc_start, osc_stop = exp.scan.get_oscillation_range(deg=False)
+            if osc_start <= osc_stop:
+                passed2 = exp.scan.is_angle_valid(phi, deg=False)
+            else:
+                # dxtbx Scan.is_angle_valid expects get_oscillation_range() in
+                # increasing order, so wrap [osc_stop, osc_start] in a forward Scan
+                span = osc_start - osc_stop
+                if osc_stop + span < osc_start:
+                    span = math.nextafter(span, math.inf)
+                fwd_scan = Scan((1, 1), (osc_stop, span), deg=False)
+                passed2 = fwd_scan.is_angle_valid(phi, deg=False)
 
             # sanity check to catch a mutilated scan that does not make sense
             if passed2.count(True) == 0:
