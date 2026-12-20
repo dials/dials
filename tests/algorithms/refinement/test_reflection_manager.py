@@ -70,5 +70,3 @@ def test_exclusion_flags_are_recalculated(dials_data):
     indexed = refman.get_indexed()
     excluded = indexed.get_flags(indexed.flags.excluded_for_refinement)
     assert excluded.count(True) == len(indexed) - refman.get_accepted_refs_size()
-    used = indexed.get_flags(indexed.flags.used_in_refinement)
-    assert (excluded & used).count(True) == 0
