@@ -177,6 +177,7 @@ class AutoReduce:
             msg += "These parameters will be fixed for refinement."
             logger.warning(msg)
         self.pred_param.fix_params(sel)
+        self.param_names = self.pred_param.get_param_names()
         if self.constraints_manager is not None:
             self.constraints_manager = self.constraints_manager_factory()
 
@@ -242,6 +243,7 @@ class AutoReduce:
             logger.warning(msg)
 
             self.pred_param.fix_params(sel)
+            self.param_names = self.pred_param.get_param_names()
 
             if self.constraints_manager is not None:
                 self.constraints_manager = self.constraints_manager_factory()
