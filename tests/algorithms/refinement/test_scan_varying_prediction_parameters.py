@@ -430,3 +430,39 @@ def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
         assert list((d * D).elems) == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1])
     grads_multi = pp_multi.get_gradients(two_panel_refs)
     assert len(grads_multi) == len(pp_multi)
+
+
+def test_get_varying_states_when_one_experiment_models_are_fixed():
+    """In multi-experiment scan-varying refinement where one experiment's beam,
+    goniometer, or crystal is fixed, get_varying_* must return None for the fixed
+    experiment rather than [None, ...] (which crashes ScanVaryingRefiner._update_models)."""
+    from copy import deepcopy
+
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
+
+    exp2 = deepcopy(tc.experiments[0])
+    tc.experiments.append(exp2)
+
+    # Parameterisations only cover experiment 0; experiment 1's models are all fixed
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+    pred_param.compose(reflections)
+
+    ar_range = exp2.scan.get_array_range()
+    frames = list(range(ar_range[0], ar_range[1] + 1))
+
+    assert pred_param.get_varying_s0(frames, 0) is not None
+    assert pred_param.get_varying_setting_rotation(frames, 0) is not None
+    assert pred_param.get_varying_UB(frames, 0) is not None
+
+    assert pred_param.get_varying_s0(frames, 1) is None
+    assert pred_param.get_varying_setting_rotation(frames, 1) is None
+    assert pred_param.get_varying_UB(frames, 1) is None

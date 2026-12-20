@@ -419,6 +419,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # identify which crystal parameterisations to use for this experiment
         xl_op = self._get_xl_orientation_parameterisation(experiment_id)
         xl_ucp = self._get_xl_unit_cell_parameterisation(experiment_id)
+        if not (hasattr(xl_op, "num_sets") or hasattr(xl_ucp, "num_sets")):
+            return None
 
         # pre-calculated matrices for fixed parameterisations
         fixed_B = None
@@ -452,6 +454,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which beam parameterisation to use for this experiment
         bp = self._get_beam_parameterisation(experiment_id)
+        if not hasattr(bp, "num_sets"):
+            return None
 
         s0_list = []
         for i in obs_image_numbers:
@@ -470,6 +474,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which goniometer parameterisation to use for this experiment
         gp = self._get_goniometer_parameterisation(experiment_id)
+        if not hasattr(gp, "num_sets"):
+            return None
 
         S_list = []
         for i in obs_image_numbers:
