@@ -1,0 +1,1 @@
+``dials.refine``: Fix scan-varying gradient and model-update bugs when working reflections fail prediction during refinement, when refining a scan-varying detector, or when one experiment's beam, goniometer, or crystal is fixed in multi-experiment scan-varying refinement.
