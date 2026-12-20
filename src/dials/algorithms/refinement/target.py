@@ -251,7 +251,7 @@ class Target:
 
             # trim reflections outside the scan range
             phi = reflections["xyzobs.mm.value"].parts()[2]
-            phi_min, phi_max = exp.scan.get_oscillation_range(deg=False)
+            phi_min, phi_max = sorted(exp.scan.get_oscillation_range(deg=False))
             passed = (phi >= phi_min) & (phi <= phi_max)
             to_keep.set_selected(sel, passed)
 

@@ -143,3 +143,73 @@ def test_trim_scans_to_observations_negative_oscillation():
     osc_start, osc_stop = trimmed[0].scan.get_oscillation_range()
     assert scan.get_angle_from_array_index(r_start) == pytest.approx(osc_start)
     assert scan.get_angle_from_array_index(r_stop) == pytest.approx(osc_stop)
+
+
+def test_scan_varying_refine_and_predict_negative_oscillation(dials_data):
+    """End-to-end scan-varying refinement and predict_for_indexed must work on
+    negative-oscillation scans and match the equivalent forward scan."""
+    from dxtbx.model import ExperimentList
+
+    from dials.command_line.refine import working_phil
+
+    data_dir = dials_data("l_cysteine_dials_output")
+    experiments = ExperimentList(
+        ExperimentListFactory.from_json_file(
+            data_dir / "indexed.expt", check_format=False
+        )[0:1]
+    )
+    reflections = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    reflections = reflections.select(reflections["id"] == 0)
+    del reflections["bbox"]
+
+    rev_experiments = deepcopy(experiments)
+    rev_reflections = reflections.copy()
+    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
+    exp = rev_experiments[0]
+    _, osc_stop = exp.scan.get_oscillation_range()
+    _, osc_width = exp.scan.get_oscillation()
+    ar_start, ar_stop = exp.scan.get_array_range()
+    exp.scan.set_oscillation((osc_stop, -osc_width))
+    rev_reflections["xyzobs.px.value"] = flex.vec3_double(
+        x_px, y_px, (ar_start + ar_stop) - z_px
+    )
+
+    params = working_phil.extract()
+    params.refinement.parameterisation.scan_varying = True
+
+    refiner_fwd = RefinerFactory.from_parameters_data_experiments(
+        params, reflections.copy(), deepcopy(experiments)
+    )
+    refiner_fwd.run()
+    refiner_rev = RefinerFactory.from_parameters_data_experiments(
+        params, rev_reflections.copy(), deepcopy(rev_experiments)
+    )
+    refiner_rev.run()
+
+    assert refiner_rev.rmsds() == pytest.approx(refiner_fwd.rmsds(), rel=1e-3)
+
+    c_fwd = refiner_fwd.get_experiments()[0].crystal
+    c_rev = refiner_rev.get_experiments()[0].crystal
+    nsp = c_fwd.num_scan_points
+    for i in range(nsp):
+        assert c_rev.get_A_at_scan_point(nsp - 1 - i) == pytest.approx(
+            c_fwd.get_A_at_scan_point(i), abs=1e-4
+        )
+
+    pred_fwd = refiner_fwd.predict_for_indexed()
+    pred_rev = refiner_rev.predict_for_indexed()
+    sel_pred_fwd = pred_fwd.get_flags(pred_fwd.flags.predicted)
+    sel_pred_rev = pred_rev.get_flags(pred_rev.flags.predicted)
+    assert list(sel_pred_rev) == list(sel_pred_fwd)
+    assert sel_pred_rev.count(True) > 0
+
+    for col_fwd, col_rev in zip(
+        pred_fwd["xyzcal.mm"].select(sel_pred_fwd).parts(),
+        pred_rev["xyzcal.mm"].select(sel_pred_rev).parts(),
+    ):
+        assert list(col_rev) == pytest.approx(list(col_fwd), abs=2e-2)
+    z_cal_fwd = pred_fwd["xyzcal.px"].select(sel_pred_fwd).parts()[2]
+    z_cal_rev = pred_rev["xyzcal.px"].select(sel_pred_rev).parts()[2]
+    assert list(z_cal_rev) == pytest.approx(
+        list((ar_start + ar_stop) - z_cal_fwd), abs=0.2
+    )
