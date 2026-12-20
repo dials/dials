@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from dxtbx.model import ScanFactory
 from libtbx import phil
 
 from dials.algorithms.scaling.model.model import (
@@ -265,6 +266,32 @@ def test_physical_model_from_data(mock_physical_params, mock_exp, test_reflectio
     )
     assert "analytical" in physicalmodel.components
     mock_physical_params.physical.analytical_correction = False
+
+
+@pytest.mark.parametrize(
+    "n_images,scale_rot_interval,decay_rot_interval",
+    [(89, 89.0 / 12, 89.0 / 9), (90, 15.0, 18.0), (91, 91.0 / 7, 91.0 / 5)],
+)
+def test_physical_model_auto_intervals_at_90_degrees(
+    mock_physical_params,
+    mock_exp,
+    test_reflections,
+    n_images,
+    scale_rot_interval,
+    decay_rot_interval,
+):
+    """A sweep of exactly 90 degrees takes the >= 90 degree auto intervals."""
+    mock_physical_params.physical.scale_interval = "auto"
+    mock_physical_params.physical.decay_interval = "auto"
+    mock_physical_params.physical.correction.fix = None
+    mock_exp.scan = ScanFactory.make_scan(
+        (1, n_images), 0.1, (285.0, 1.0), list(range(n_images))
+    )
+    model = PhysicalScalingModel.from_data(
+        mock_physical_params, mock_exp, test_reflections
+    )
+    assert model.configdict["scale_rot_interval"] == pytest.approx(scale_rot_interval)
+    assert model.configdict["decay_rot_interval"] == pytest.approx(decay_rot_interval)
 
 
 def test_PhysicalScalingModel(test_reflections, mock_exp):
