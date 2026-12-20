@@ -273,7 +273,9 @@ class Refinery:
         )
         self.history.set_last_cell("objective", self._f)
         if "gradient" in self.history:
-            self.history.set_last_cell("gradient", self._g)
+            self.history.set_last_cell(
+                "gradient", list(self._g) if self._g is not None else None
+            )
         if "parameter_correlation" in self.history and self._jacobian is not None:
             resid_names = [s.replace("RMSD_", "") for s in self._target.rmsd_names]
             # split Jacobian into dense matrix blocks corresponding to each residual
@@ -487,15 +489,28 @@ class Refinery:
         display"""
         result = []
         p_names = self._parameters.get_param_names()
-        for name, col in zip(p_names, self._jacobian.cols()):
-            result.append(
-                {
-                    "parameter": name,
-                    "nrows": col.size,
-                    "structural_zeroes": (col.size - col.non_zeroes),
-                    "all_zeroes": ((col.as_dense_vector() == 0.0).count(True)),
-                }
-            )
+        if isinstance(self._jacobian, sparse.matrix):
+            for name, col in zip(p_names, self._jacobian.cols()):
+                result.append(
+                    {
+                        "parameter": name,
+                        "nrows": col.size,
+                        "structural_zeroes": (col.size - col.non_zeroes),
+                        "all_zeroes": ((col.as_dense_vector() == 0.0).count(True)),
+                    }
+                )
+        else:
+            nr, nc = self._jacobian.all()
+            for idx, name in enumerate(p_names[:nc]):
+                col = self._jacobian.matrix_copy_column(idx)
+                result.append(
+                    {
+                        "parameter": name,
+                        "nrows": nr,
+                        "structural_zeroes": 0,
+                        "all_zeroes": (col == 0.0).count(True),
+                    }
+                )
         return result
 
 
@@ -874,6 +889,14 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
         # adopt any overrides of the defaults above
         libtbx.adopt_optional_init_args(self, kwds)
 
+    def had_too_small_a_step(self):
+        eps_2 = self.step_threshold
+        if eps_2 is None:
+            return False
+        x = self.history["parameter_vector_norm"][-1]
+        h = self.history["solution_norm"][-1]
+        return h <= eps_2 * (x + eps_2)
+
     def run(self):
         self.n_iterations = 0
 
@@ -914,7 +937,7 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
 
             # extra journalling post solve
             if "solution" in self.history:
-                self.history.set_last_cell("solution", self.actual.step().deep_copy())
+                self.history.set_last_cell("solution", list(self.step()))
             self.history.set_last_cell("solution_norm", self.step().norm())
             self.history.set_last_cell("reduced_chi_squared", self.chi_sq())
 
@@ -1055,7 +1078,7 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             self.history.set_last_cell("mu", self.mu)
             self.history.set_last_cell("nu", nu)
             if "solution" in self.history:
-                self.history.set_last_cell("solution", self.actual.step().deep_copy())
+                self.history.set_last_cell("solution", list(self.step()))
             self.history.set_last_cell("solution_norm", self.step().norm())
             self.history.set_last_cell("reduced_chi_squared", self.chi_sq())
 

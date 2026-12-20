@@ -60,6 +60,21 @@ class AdaptLstbxSparse(DisableMPmixin, AdaptLstbxBase, non_linear_ls_eigen_wrapp
         )
 
         non_linear_ls_eigen_wrapper.__init__(self, n_parameters=len(self.x))
+        self._normal_matrix_formed = False
+
+    def reset(self):
+        self._normal_matrix_formed = False
+        non_linear_ls_eigen_wrapper.reset(self)
+
+    def add_constant_to_diagonal(self, mu):
+        """Delegate to the method of non_linear_ls_eigen_wrapper"""
+        non_linear_ls_eigen_wrapper.add_constant_to_diagonal(self, mu)
+        self._normal_matrix_formed = True
+
+    def solve(self):
+        if not self._normal_matrix_formed:
+            self.add_constant_to_diagonal(0.0)
+        super().solve()
 
     def set_cholesky_factor(self):
         """Override that disables this method of the base AdaptLstbx. For
@@ -106,11 +121,12 @@ class SparseLevenbergMarquardtIterations(
     def setup_mu(self):
         """Override that works with the Eigen wrapper"""
         a_diag = self.get_normal_matrix_diagonal()
+        self._normal_matrix_formed = True
         self.mu = self.tau * flex.max(a_diag)
 
     def add_constant_to_diagonal(self, mu):
         """Delegate to the method of non_linear_ls_eigen_wrapper"""
-        non_linear_ls_eigen_wrapper.add_constant_to_diagonal(self, self.mu)
+        super().add_constant_to_diagonal(self.mu)
 
     def report_progress(self, objective):
         """Override for the Eigen wrapper to provide live feedback of progress
@@ -131,5 +147,6 @@ class SparseLevenbergMarquardtIterations(
         # no attempt here to calculate esd's based on the variance covariance
         # matrix.
 
-        logger.info(self.get_eigen_summary())
+        if self.solved():
+            logger.info(self.get_eigen_summary())
         return

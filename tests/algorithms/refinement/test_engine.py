@@ -59,7 +59,7 @@ def test_sparse_and_dense_dof_and_reduced_chi_squared(dials_data):
     )
 
 
-@pytest.mark.parametrize("engine_name", ["GaussNewton", "LevMar"])
+@pytest.mark.parametrize("engine_name", ["GaussNewton", "LevMar", "SparseLevMar"])
 def test_signed_dof_too_low_when_equations_fewer_than_parameters(
     dials_data, engine_name
 ):
@@ -227,3 +227,88 @@ def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
     assert trial_history["parameter_vector"][-1] == pytest.approx(expected_x1)
     actual_sd = list(trial_refiner.get_experiments()[0].crystal.get_cell_parameter_sd())
     assert actual_sd == pytest.approx(expected_sd, rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    "engine_name,sparse",
+    [
+        ("GaussNewton", False),
+        ("LevMar", False),
+        ("SparseLevMar", True),
+    ],
+)
+def test_journaling_track_step_gradient_and_jacobian_structure(
+    dials_data, tmp_path, engine_name, sparse
+):
+    from dials.algorithms.refinement.engine import Journal
+
+    experiments, reflections = _single_sweep_inputs(dials_data)
+    params = working_phil.extract()
+    params.refinement.parameterisation.scan_varying = False
+    params.refinement.parameterisation.sparse = sparse
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.refinery.engine = engine_name
+    params.refinement.refinery.max_iterations = 1
+    params.refinement.refinery.journal.track_step = True
+    params.refinement.refinery.journal.track_gradient = True
+    params.refinement.refinery.journal.track_jacobian_structure = True
+
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    history = refiner.run()
+
+    assert len(history["solution"]) == history.get_nrows()
+    assert len(history["solution"][0]) == len(refiner._refinery.x)
+    assert len(history["gradient"][0]) == len(refiner._refinery.x)
+    assert len(history["jacobian_structure"][0]) == len(refiner._refinery.x)
+    if not sparse:
+        assert all(
+            col["structural_zeroes"] == 0 for col in history["jacobian_structure"][0]
+        )
+
+    json_path = tmp_path / f"history_{engine_name}.json"
+    history.to_json_file(json_path)
+    reloaded = Journal.from_json_file(json_path)
+    assert reloaded["solution"] == history["solution"]
+
+
+def test_lbfgs_zero_matches_and_sparse_gauss_newton(dials_data):
+    from dials.algorithms.refinement.sparse_engine import (
+        GaussNewtonIterations as SparseGaussNewtonIterations,
+    )
+
+    experiments, reflections = _single_sweep_inputs(dials_data)
+
+    # 1. Target & LBFGScurvs handle nref == 0 trial points without tuple-unpack ValueError
+    lbfgs_params = working_phil.extract()
+    lbfgs_params.refinement.parameterisation.scan_varying = False
+    lbfgs_params.refinement.reflections.outlier.algorithm = "null"
+    lbfgs_params.refinement.refinery.engine = "LBFGScurvs"
+    lbfgs_refiner = RefinerFactory.from_parameters_data_experiments(
+        lbfgs_params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    empty_block = flex.reflection_table()
+    f, g, c = lbfgs_refiner._target.compute_functional_gradients_and_curvatures(
+        empty_block
+    )
+    assert f == 1.0e12
+    assert len(g) == len(lbfgs_refiner._pred_param)
+    assert len(c) == len(lbfgs_refiner._pred_param)
+
+    # 2. sparse_engine.GaussNewtonIterations runs without set_cholesky_factor AttributeError
+    sparse_params = working_phil.extract()
+    sparse_params.refinement.parameterisation.scan_varying = False
+    sparse_params.refinement.parameterisation.sparse = True
+    sparse_params.refinement.reflections.outlier.algorithm = "null"
+    sparse_params.refinement.refinery.engine = "SparseLevMar"
+    sparse_refiner = RefinerFactory.from_parameters_data_experiments(
+        sparse_params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    gn_sparse = SparseGaussNewtonIterations(
+        target=sparse_refiner._target,
+        prediction_parameterisation=sparse_refiner._pred_param,
+        max_iterations=1,
+    )
+    gn_sparse.run()
+    assert gn_sparse.history.get_nrows() == 2
