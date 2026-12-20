@@ -142,33 +142,22 @@ class TwoThetaTarget(Target):
 
         return
 
-    def predict(self):
-        """perform reflection prediction for the working reflections and update the
-        reflection manager"""
+    def _predict_core(self, reflections, skip_derivatives=False):
+        """perform prediction for the specified reflections"""
 
-        # get the matches
-        reflections = self._reflection_manager.get_obs()
-
-        # reset the 'use' flag for all observations
-        self._reflection_manager.reset_accepted_reflections()
+        if "2theta_obs.rad" not in reflections:
+            reflections["2theta_obs.rad"] = calc_2theta(reflections, self._experiments)
 
         # set twotheta in place
         self._reflection_predictor(reflections)
 
-        # calculate  residuals
+        # calculate residuals
         reflections["2theta_resid"] = (
             reflections["2theta_cal.rad"] - reflections["2theta_obs.rad"]
         )
         reflections["2theta_resid2"] = flex.pow2(reflections["2theta_resid"])
 
-        # set used_in_refinement flag to all those that had predictions
-        mask = reflections.get_flags(reflections.flags.predicted)
-        reflections.set_flags(mask, reflections.flags.used_in_refinement)
-
-        # collect the matches
-        self.update_matches(force=True)
-
-        return
+        return reflections
 
     @staticmethod
     def _extract_residuals_and_weights(matches):

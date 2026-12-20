@@ -387,3 +387,62 @@ def test_predictor_sets_predicted_flag_on_all_valid_reflections():
     target = TwoThetaTarget(experiments, predictor, refman, pred_param)
 
     assert len(target._matches) == refman.get_accepted_refs_size() - 1
+
+
+def test_two_theta_target_auxiliary_predictions():
+    """TwoThetaTarget._predict_core must support predict_for_free_reflections
+    and predict_for_reflection_table (e.g. predict_for_indexed and
+    rmsds_for_reflection_table)."""
+    from dxtbx.model import ScanFactory
+    from libtbx.phil import parse
+
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalUnitCellParameterisation,
+    )
+
+    from . import geometry_phil
+    from .setup_geometry import Extract
+
+    overrides = """geometry.parameters.crystal.a.length.range = 10 20
+  geometry.parameters.crystal.b.length.range = 10 20
+  geometry.parameters.crystal.c.length.range = 10 20"""
+    models = Extract(parse(geometry_phil), overrides)
+    scan = ScanFactory().make_scan(
+        image_range=(1, 100),
+        exposure_times=0.1,
+        oscillation=(0, 0.5),
+        epochs=list(range(100)),
+        deg=True,
+    )
+    experiments = ExperimentList(
+        [
+            Experiment(
+                beam=models.beam,
+                detector=models.detector,
+                goniometer=models.goniometer,
+                scan=scan,
+                crystal=models.crystal,
+                imageset=None,
+            )
+        ]
+    )
+    obs_refs, _ = generate_reflections(experiments)
+    xluc_param = CrystalUnitCellParameterisation(models.crystal)
+    pred_param = TwoThetaPredictionParameterisation(
+        experiments, None, None, None, [xluc_param]
+    )
+    refman = TwoThetaReflectionManager(
+        obs_refs.copy(), experiments, max_sample_size=10, outlier_detector=None
+    )
+    predictor = TwoThetaExperimentsPredictor(experiments)
+    target = TwoThetaTarget(experiments, predictor, refman, pred_param)
+
+    free_preds = target.predict_for_free_reflections()
+    assert len(free_preds) > 0
+    assert "2theta_resid2" in free_preds
+    assert approx_equal(target.rmsds_for_reflection_table(free_preds)[0], 0.0, eps=1e-7)
+
+    # Fresh table without 2theta_obs.rad (as on refman.get_indexed() or external tables)
+    ext_preds = target.predict_for_reflection_table(obs_refs.copy())
+    assert "2theta_resid2" in ext_preds
+    assert approx_equal(target._rmsds_core(ext_preds)[0], 0.0, eps=1e-7)
