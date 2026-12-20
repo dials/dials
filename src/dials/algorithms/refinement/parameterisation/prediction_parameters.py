@@ -428,7 +428,18 @@ class PredictionParameterisation:
         if "s0" in reflections:
             s0 = reflections["s0"].select(isel)
         else:
-            s0 = experiment.beam.get_s0()
+            from dxtbx.model import PolychromaticBeam
+
+            if isinstance(experiment.beam, PolychromaticBeam):
+                if "s0_cal" in reflections:
+                    s0 = reflections["s0_cal"].select(isel)
+                elif "wavelength" in reflections:
+                    unit_s0 = flex.vec3_double(len(isel), experiment.beam.get_unit_s0())
+                    s0 = unit_s0 / reflections["wavelength"].select(isel)
+                else:
+                    s0 = flex.vec3_double(len(isel), experiment.beam.get_unit_s0())
+            else:
+                s0 = experiment.beam.get_s0()
 
         result = {
             "s0": s0,

@@ -292,12 +292,14 @@ def calculate_frame_numbers(reflections, experiments):
 def set_obs_s1(reflections, experiments):
     """Set observed s1 vectors for reflections if required, return the number
     of reflections that have been set."""
+    from dxtbx.model import PolychromaticBeam
 
     refs_wo_s1_sel = reflections["s1"].norms() < 1.0e-6
     nrefs_wo_s1 = refs_wo_s1_sel.count(True)
     if nrefs_wo_s1 == 0:
         return nrefs_wo_s1
 
+    n_set = 0
     for i_expt, expt in enumerate(experiments):
         detector = expt.detector
         beam = expt.beam
@@ -305,12 +307,37 @@ def set_obs_s1(reflections, experiments):
         for i_panel, panel in enumerate(detector):
             panel_sel = reflections["panel"] == i_panel
             isel = (expt_sel & panel_sel & refs_wo_s1_sel).iselection()
+            if len(isel) == 0:
+                continue
             spots = reflections.select(isel)
-            x, y, rot_angle = spots["xyzobs.mm.value"].parts()
+            x, y, _ = spots["xyzobs.mm.value"].parts()
             s1 = panel.get_lab_coord(flex.vec2_double(x, y))
-            s1 = s1 / s1.norms() * (1 / beam.get_wavelength())
-            reflections["s1"].set_selected(isel, s1)
-    return nrefs_wo_s1
+            if isinstance(beam, PolychromaticBeam):
+                if "wavelength" in spots:
+                    wl = spots["wavelength"]
+                    valid = (wl > 0) & (s1.norms() > 0)
+                    s1_out = flex.vec3_double(len(spots))
+                    if valid.count(True) > 0:
+                        s1_v = s1.select(valid)
+                        s1_v = s1_v / s1_v.norms() / wl.select(valid)
+                        s1_out.set_selected(valid, s1_v)
+                    reflections["s1"].set_selected(isel, s1_out)
+                    n_set += valid.count(True)
+                elif "s0" in spots:
+                    s0_norms = spots["s0"].norms()
+                    valid = (s0_norms > 0) & (s1.norms() > 0)
+                    s1_out = flex.vec3_double(len(spots))
+                    if valid.count(True) > 0:
+                        s1_v = s1.select(valid)
+                        s1_v = s1_v / s1_v.norms() * s0_norms.select(valid)
+                        s1_out.set_selected(valid, s1_v)
+                    reflections["s1"].set_selected(isel, s1_out)
+                    n_set += valid.count(True)
+            else:
+                s1 = s1 / s1.norms() * (1 / beam.get_wavelength())
+                reflections["s1"].set_selected(isel, s1)
+                n_set += len(isel)
+    return n_set
 
 
 def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=False):
