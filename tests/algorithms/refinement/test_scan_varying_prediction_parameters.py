@@ -252,3 +252,74 @@ def test_gradients_of_a_block_equal_those_of_the_whole_table():
     for block_grads, whole_grads in zip(block, whole):
         for name in ("dX_dp", "dY_dp", "dphi_dp"):
             assert list(block_grads[name]) == list(whole_grads[name].select(rows))
+
+
+def test_gradients_when_some_observations_are_unpredicted_and_after_free_prediction():
+    """Verify scan-varying gradients stay aligned with composed observations when
+    a working reflection fails prediction at a later step, and are not clobbered
+    by out-of-sample predictions."""
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+    from dials.algorithms.refinement.target import (
+        LeastSquaresPositionalResidualWithRmsdCutoff,
+    )
+
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
+
+    # Keep a free subset so predict_for_free_reflections exercises _predict_core
+    refman = ReflectionManager(
+        reflections, tc.experiments, max_sample_size=7, outlier_detector=None
+    )
+    refman.finalise()
+    assert len(refman.get_free_reflections()) > 0
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+    target = LeastSquaresPositionalResidualWithRmsdCutoff(
+        tc.experiments,
+        tc.ref_predictor,
+        refman,
+        pred_param,
+        restraints_parameterisation=None,
+    )
+
+    # Make the first working observation fail prediction, as can happen after a
+    # parameter shift during refinement, so len(matches) < len(get_obs()).
+    obs = refman.get_obs()
+    obs["miller_index"][0] = (999, 999, 999)
+
+    target.predict()
+    assert len(target._matches) == len(obs) - 1
+
+    # Auxiliary predictions must not overwrite the cached state derivatives
+    target.predict_for_free_reflections()
+    target.predict_for_reflection_table(refman.get_free_reflections().copy())
+
+    blocks = target.split_matches_into_blocks(nproc=1)
+    an_grads = target.calculate_gradients(blocks[0])
+
+    p_vals = pred_param.get_param_vals()
+    delta = 1.0e-7
+    for i, val in enumerate(p_vals):
+        p_vals[i] = val - delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        target.predict()
+        rev_state = target._matches["xyzcal.mm"].deep_copy()
+
+        p_vals[i] = val + delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        target.predict()
+        fwd_state = target._matches["xyzcal.mm"].deep_copy()
+        p_vals[i] = val
+
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(an_grads[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)

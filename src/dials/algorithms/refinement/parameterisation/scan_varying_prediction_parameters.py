@@ -235,10 +235,12 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if "S_matrix" not in reflections:
             reflections["S_matrix"] = flex.mat3_double(nref)
 
-        # Clear the state derivative cache and record the number of composed
-        # reflections, which the cached iselections index
-        self._derivative_cache.clear()
-        self._derivative_cache.nref = nref
+        if not skip_derivatives:
+            # Clear the state derivative cache and record the row indices of the
+            # composed reflections, which the cached iselections refer to
+            self._derivative_cache.clear()
+            self._derivative_cache.nref = nref
+            reflections["imatch"] = flex.size_t_range(nref)
 
     def compose(self, reflections, skip_derivatives=False):
         """Compose scan-varying crystal parameterisations at the specified image

@@ -76,7 +76,7 @@ class LeastSquaresStillsResidualWithRmsdCutoff(Target):
 
         return reflections
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         # Just predict. The other preparation is irrelevant for stills, as is

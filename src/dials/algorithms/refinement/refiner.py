@@ -1153,7 +1153,7 @@ class Refiner:
         reflections.set_flags(mask, reflections.flags.used_in_refinement)
         return reflections
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         # delegate to the target object, which has access to the predictor

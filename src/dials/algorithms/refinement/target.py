@@ -224,9 +224,9 @@ class Target:
         if len(refs) == 0:
             return refs
 
-        return self._predict_core(refs)
+        return self._predict_core(refs, skip_derivatives=True)
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         if "entering" not in reflections:
@@ -397,11 +397,6 @@ class Target:
         """
 
         self.update_matches()
-
-        # Need to be able to track the indices of the original matches table for
-        # scan-varying gradient calculations. A simple and robust (but slightly
-        # expensive) way to do this is to add an index column to the matches table
-        self._matches["imatch"] = flex.size_t_range(len(self._matches))
 
         if self._gradient_calculation_blocksize:
             nblocks = int(
