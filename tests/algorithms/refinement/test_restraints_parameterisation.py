@@ -616,3 +616,79 @@ def test_group_restraint_deduplicates_shared_crystal_and_tracks_uniqueness():
     rp_empty = RestraintsParameterisation(xl_unit_cell_parameterisations=[])
     rp_empty.add_restraints_to_group_xl_unit_cell("mean", "all", [0.1] * 6)
     assert rp_empty.num_residuals == 0
+
+
+def test_restraints_do_not_mutate_sigmas_across_crystals(caplog):
+    """Symmetry-constrained zeroing of sigmas on a higher-symmetry crystal must
+    not mutate tie.sigmas in-place and drop restraints on lower-symmetry crystals."""
+    import logging
+
+    from dxtbx.model import Crystal, Experiment, ExperimentList
+
+    from dials.algorithms.refinement import DialsRefineConfigError
+    from dials.algorithms.refinement.parameterisation.crystal_parameters import (
+        CrystalUnitCellParameterisation,
+    )
+    from dials.algorithms.refinement.parameterisation.prediction_parameters import (
+        XYPhiPredictionParameterisation,
+    )
+    from dials.algorithms.refinement.refiner import phil_scope as refiner_phil_scope
+
+    # Crystal 0: tetragonal (a = b = 20, c = 30, 90, 90, 90) -> 2 free dimensions (a, c)
+    c_tet = Crystal(
+        (20.0, 0.0, 0.0), (0.0, 20.0, 0.0), (0.0, 0.0, 30.0), space_group_symbol="P 4"
+    )
+    # Crystal 1: triclinic (a != b != c) -> all 6 cell dimensions free
+    c_tri = Crystal(
+        (20.2, 0.0, 0.0), (0.3, 20.8, 0.0), (0.2, 0.4, 30.5), space_group_symbol="P 1"
+    )
+    xluc0 = CrystalUnitCellParameterisation(c_tet, experiment_ids=[0])
+    xluc1 = CrystalUnitCellParameterisation(c_tri, experiment_ids=[1])
+
+    experiments = ExperimentList([Experiment(crystal=c_tet), Experiment(crystal=c_tri)])
+    pred_param = XYPhiPredictionParameterisation(
+        experiments, xl_unit_cell_parameterisations=[xluc0, xluc1]
+    )
+
+    user_phil = parse(
+        """
+refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target {
+  values = 20 20 30 90 90 90
+  sigmas = 0.1 0.2 0.3 0.4 0.5 0.6
+}
+"""
+    )
+    params = refiner_phil_scope.fetch(source=user_phil).extract()
+    rp = RefinerFactory.config_restraints(
+        params.refinement.parameterisation, pred_param
+    )
+    # Shared tie.sigmas list and tie.id must remain unmutated
+    tie = params.refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target[
+        0
+    ]
+    assert list(tie.sigmas) == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    assert tie.id is None
+    # 2 residuals for tetragonal (a, c) + all 6 residuals for triclinic = 8
+    assert rp.num_residuals == 8
+
+    # Also verify MeanUnitCellTie does not mutate tuple/list sigmas or corrupt debug log
+    sigmas = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    rp_group = RestraintsParameterisation(xl_unit_cell_parameterisations=[xluc1, xluc0])
+    with caplog.at_level(logging.DEBUG):
+        rp_group.add_restraints_to_group_xl_unit_cell("mean", [1, 0], sigmas)
+    assert sigmas == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+    assert "experiment b" not in caplog.text
+
+    # Missing tie_to_target.sigmas or tie_to_group.sigmas raises DialsRefineConfigError
+    bad_phil = parse(
+        """
+refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target {
+  values = 20 20 30 90 90 90
+}
+"""
+    )
+    bad_params = refiner_phil_scope.fetch(source=bad_phil).extract()
+    with pytest.raises(DialsRefineConfigError, match="6 sigmas"):
+        RefinerFactory.config_restraints(
+            bad_params.refinement.parameterisation, pred_param
+        )
