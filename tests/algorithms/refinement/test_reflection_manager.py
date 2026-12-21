@@ -6,8 +6,11 @@ import pytest
 
 from dxtbx.model.experiment_list import ExperimentListFactory
 
+from dials.algorithms.refinement.refinement_helpers import ordered_oscillation_range
 from dials.algorithms.refinement.reflection_manager import ReflectionManager
 from dials.array_family import flex
+
+from . import reverse_scans_and_reflections
 
 
 def test_scan_margin(dials_data):
@@ -84,11 +87,42 @@ def test_block_calculator_per_width_negative_oscillation():
     assert list(rt_rev["block_centre"]) == pytest.approx(list(rt_fwd["block_centre"]))
 
 
+def test_valid_scan_angles_full_turn_negative_oscillation():
+    """ReflectionManager must accept reflections across a >= 360-degree reverse
+    scan (where dxtbx Scan.is_angle_valid checks range[1] - range[0] >= 2*pi,
+    which is negative and rejects every angle)."""
+    from dxtbx.model import Beam, Experiment, ExperimentList, Goniometer, Scan
+
+    beam = Beam((0.0, 0.0, 1.0), 1.0)
+    goniometer = Goniometer((1.0, 0.0, 0.0))
+    # 360-degree reverse scan from +180 deg down to -180 deg
+    scan_rev_360 = Scan(image_range=(1, 3600), oscillation=(180.0, -0.1))
+
+    angles_deg = [-179.5, -90.0, 0.0, 90.0, 179.5, 195.0, -210.0]
+    rt = flex.reflection_table()
+    rt["id"] = flex.int(len(angles_deg), 0)
+    rt["panel"] = flex.size_t(len(angles_deg), 0)
+    rt["miller_index"] = flex.miller_index([(1, 1, 1)] * len(angles_deg))
+    rt["s1"] = flex.vec3_double(len(angles_deg), (0.0, 0.6, 0.8))
+    rt["xyzobs.mm.value"] = flex.vec3_double(
+        [(0.0, 0.0, math.radians(a)) for a in angles_deg]
+    )
+    rt["xyzobs.mm.variance"] = flex.vec3_double(len(angles_deg), (1.0, 1.0, 1.0))
+    rt.set_flags(
+        flex.bool(len(angles_deg), True), rt.flags.indexed | rt.flags.predicted
+    )
+
+    expts = ExperimentList(
+        [Experiment(beam=beam, goniometer=goniometer, scan=scan_rev_360)]
+    )
+    refman = ReflectionManager(rt, expts)
+    refman.finalise()
+    assert len(refman.get_matches()) == len(angles_deg)
+
+
 def test_valid_scan_angles_negative_oscillation(dials_data):
     """ReflectionManager must accept in-range reflections and reject out-of-range
     reflections when scans have negative oscillation widths."""
-    from copy import deepcopy
-
     data_dir = dials_data("l_cysteine_dials_output")
     experiments = ExperimentListFactory.from_json_file(
         data_dir / "indexed.expt", check_format=False
@@ -98,22 +132,14 @@ def test_valid_scan_angles_negative_oscillation(dials_data):
         flex.bool(len(reflections), True), reflections.flags.predicted
     )
 
-    rev_experiments = deepcopy(experiments)
-    rev_reflections = reflections.copy()
-    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
-    for iexp, exp in enumerate(rev_experiments):
-        osc_start, osc_stop = exp.scan.get_oscillation_range()
-        _, osc_width = exp.scan.get_oscillation()
-        ar_start, ar_stop = exp.scan.get_array_range()
-        exp.scan.set_oscillation((osc_stop, -osc_width))
-        sel = rev_reflections["id"] == iexp
-        z_px.set_selected(sel, (ar_start + ar_stop) - z_px.select(sel))
-    rev_reflections["xyzobs.px.value"] = flex.vec3_double(x_px, y_px, z_px)
+    rev_experiments, rev_reflections = reverse_scans_and_reflections(
+        experiments, reflections
+    )
 
     # Shift one reflection outside experiment 0's oscillation range to ensure it is rejected
     x_mm, y_mm, phi_mm = rev_reflections["xyzobs.mm.value"].parts()
     first_exp0 = int((rev_reflections["id"] == 0).iselection()[0])
-    osc_min, osc_max = sorted(rev_experiments[0].scan.get_oscillation_range(deg=False))
+    _, osc_max = ordered_oscillation_range(rev_experiments[0].scan, deg=False)
     phi_mm[first_exp0] = osc_max + math.radians(10.0)
     rev_reflections["xyzobs.mm.value"] = flex.vec3_double(x_mm, y_mm, phi_mm)
 
@@ -128,8 +154,6 @@ def test_valid_scan_angles_negative_oscillation(dials_data):
 def test_scan_margin_negative_oscillation(dials_data):
     """scan_margin must trim reflections from both scan edges identically when
     scans have negative oscillation widths."""
-    from copy import deepcopy
-
     data_dir = dials_data("l_cysteine_dials_output")
     experiments = ExperimentListFactory.from_json_file(
         data_dir / "indexed.expt", check_format=False
@@ -139,17 +163,9 @@ def test_scan_margin_negative_oscillation(dials_data):
         flex.bool(len(reflections), True), reflections.flags.predicted
     )
 
-    rev_experiments = deepcopy(experiments)
-    rev_reflections = reflections.copy()
-    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
-    for iexp, exp in enumerate(rev_experiments):
-        osc_start, osc_stop = exp.scan.get_oscillation_range()
-        _, osc_width = exp.scan.get_oscillation()
-        ar_start, ar_stop = exp.scan.get_array_range()
-        exp.scan.set_oscillation((osc_stop, -osc_width))
-        sel = rev_reflections["id"] == iexp
-        z_px.set_selected(sel, (ar_start + ar_stop) - z_px.select(sel))
-    rev_reflections["xyzobs.px.value"] = flex.vec3_double(x_px, y_px, z_px)
+    rev_experiments, rev_reflections = reverse_scans_and_reflections(
+        experiments, reflections
+    )
 
     margin = 1.0
     refman_fwd = ReflectionManager(reflections.copy(), experiments, scan_margin=margin)

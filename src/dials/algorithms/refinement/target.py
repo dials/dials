@@ -10,6 +10,8 @@ from libtbx.phil import parse
 from scitbx import sparse
 from scitbx.array_family import flex
 
+from dials.algorithms.refinement.refinement_helpers import ordered_oscillation_range
+
 phil_str = """
     rmsd_cutoff = *fraction_of_bin_size absolute
       .help = "Method to choose rmsd cutoffs. This is currently either as a"
@@ -251,7 +253,7 @@ class Target:
 
             # trim reflections outside the scan range
             phi = reflections["xyzobs.mm.value"].parts()[2]
-            phi_min, phi_max = sorted(exp.scan.get_oscillation_range(deg=False))
+            phi_min, phi_max = ordered_oscillation_range(exp.scan, deg=False)
             passed = (phi >= phi_min) & (phi <= phi_max)
             to_keep.set_selected(sel, passed)
 

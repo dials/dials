@@ -34,6 +34,12 @@ def ordinal_number(array_index=None, cardinal_number=None):
     )
 
 
+def ordered_oscillation_range(scan, deg: bool = False) -> tuple[float, float]:
+    """Return scan.get_oscillation_range(deg=deg) ordered as (low, high)."""
+    a, b = scan.get_oscillation_range(deg=deg)
+    return (a, b) if a <= b else (b, a)
+
+
 class PanelGroupCompose(pgc_cpp):
     """Wrapper for the C++ PanelGroupCompose class with accessors that
     return scitbx matrix values."""

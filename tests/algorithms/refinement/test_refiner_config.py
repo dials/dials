@@ -152,6 +152,8 @@ def test_scan_varying_refine_and_predict_negative_oscillation(dials_data):
 
     from dials.command_line.refine import working_phil
 
+    from . import reverse_scans_and_reflections
+
     data_dir = dials_data("l_cysteine_dials_output")
     experiments = ExperimentList(
         ExperimentListFactory.from_json_file(
@@ -162,16 +164,9 @@ def test_scan_varying_refine_and_predict_negative_oscillation(dials_data):
     reflections = reflections.select(reflections["id"] == 0)
     del reflections["bbox"]
 
-    rev_experiments = deepcopy(experiments)
-    rev_reflections = reflections.copy()
-    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
-    exp = rev_experiments[0]
-    _, osc_stop = exp.scan.get_oscillation_range()
-    _, osc_width = exp.scan.get_oscillation()
-    ar_start, ar_stop = exp.scan.get_array_range()
-    exp.scan.set_oscillation((osc_stop, -osc_width))
-    rev_reflections["xyzobs.px.value"] = flex.vec3_double(
-        x_px, y_px, (ar_start + ar_stop) - z_px
+    ar_start, ar_stop = experiments[0].scan.get_array_range()
+    rev_experiments, rev_reflections = reverse_scans_and_reflections(
+        experiments, reflections
     )
 
     params = working_phil.extract()
