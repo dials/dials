@@ -276,9 +276,6 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             dp = self._get_detector_parameterisation(iexp)
             gp = self._get_goniometer_parameterisation(iexp)
 
-            # reset current frame cache for scan-varying parameterisations
-            self._current_frame = {}
-
             # order the reflections by block, keeping table order within a block
             order = flex.sort_permutation(blocks, stable=True)
             isel = isel.select(order)
@@ -339,13 +336,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                             dmat = self._get_state_from_parameterisation(
                                 dp, frame, multi_state_elt=panel_id
                             )
-                            if dmat is None:
-                                dmat = exp.detector[panel_id].get_d_matrix()
-                                Dmat = exp.detector[panel_id].get_D_matrix()
-                            elif hasattr(dp, "num_sets"):
-                                Dmat = dmat.inverse()
-                            else:
-                                Dmat = exp.detector[panel_id].get_D_matrix()
+                            Dmat = dmat.inverse()
                             reflections["d_matrix"].set_selected(subsel2, dmat)
                             reflections["D_matrix"].set_selected(subsel2, Dmat)
 
@@ -361,13 +352,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
                     else:  # parameterised detector is single panel
                         dmat = self._get_state_from_parameterisation(dp, frame)
-                        if dmat is None:
-                            dmat = exp.detector[0].get_d_matrix()
-                            Dmat = exp.detector[0].get_D_matrix()
-                        elif hasattr(dp, "num_sets"):
-                            Dmat = dmat.inverse()
-                        else:
-                            Dmat = exp.detector[0].get_D_matrix()
+                        Dmat = dmat.inverse()
                         reflections["d_matrix"].set_selected(subsel, dmat)
                         reflections["D_matrix"].set_selected(subsel, Dmat)
 
@@ -514,10 +499,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         calculate is the gradient calculator method for the scan-varying model"""
 
         # The rows of the composed reflections that isel refers to
-        if "imatch" in reflections:
-            sel = reflections["imatch"].select(isel)
-        else:
-            sel = isel
+        sel = reflections["imatch"].select(isel)
 
         # Map rows of the composed reflections to rows of these reflections. Any
         # row not in sel maps past the end of these reflections.

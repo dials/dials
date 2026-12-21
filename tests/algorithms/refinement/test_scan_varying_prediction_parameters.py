@@ -241,9 +241,7 @@ def test_gradients_of_a_block_equal_those_of_the_whole_table():
     pred_param.compose(reflections)
     whole = pred_param.get_gradients(reflections)
 
-    # A block of the composed reflections, out of order, with the rows it
-    # came from in the imatch column
-    reflections["imatch"] = flex.size_t_range(len(reflections))
+    # A block of the composed reflections, out of order; compose() populated imatch
     rows = flex.size_t(range(len(reflections) - 1, -1, -2))
     assert len(rows) > 1
     block = pred_param.get_gradients(reflections.select(rows))
@@ -384,13 +382,22 @@ def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
         assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
         assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)
 
-    # Multi-state scan-varying detector adapter hitting two panels in the same block
+    # Multi-state scan-varying detector adapter hitting two panels in the same block.
+    # Note: configure.py currently rejects multi-panel scan-varying detectors in user
+    # runs ("Scan-varying multiple panel detectors are not currently supported"), so
+    # this exercises the multi-state branch of compose() directly with distinct
+    # per-panel states and derivatives against finite differences.
+    from dials.algorithms.refinement.prediction.managed_predictors import (
+        ScansExperimentsPredictor,
+    )
+
     panel0 = deepcopy(tc.detector[0])
     panel1 = deepcopy(tc.detector[0])
     multi_det = Detector()
     multi_det.add_panel(panel0)
     multi_det.add_panel(panel1)
     tc.experiments[0].detector = multi_det
+    panel1_rot = matrix.col((0, 0, 1)).axis_and_angle_as_r3_rotation_matrix(0.25)
 
     class _MultiPanelSVDetector(ScanVaryingDetectorParameterisationSinglePanel):
         def is_multi_state(self):
@@ -398,13 +405,17 @@ def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
 
         def get_state(self, multi_state_elt=0):
             assert multi_state_elt in (0, 1)
-            return self._d_at_t
+            state = super().get_state()
+            return state if multi_state_elt == 0 else panel1_rot * state
 
         def get_ds_dp(self, only_free=True, multi_state_elt=0, use_none_as_null=False):
             assert multi_state_elt in (0, 1)
-            return super().get_ds_dp(
+            grads = super().get_ds_dp(
                 only_free=only_free, use_none_as_null=use_none_as_null
             )
+            if multi_state_elt == 0:
+                return grads
+            return [None if g is None else panel1_rot * g for g in grads]
 
     sv_multi_det = _MultiPanelSVDetector(multi_det, tc.scan.get_array_range(), 3)
     # Put two reflections into the same block on different panels
@@ -416,20 +427,43 @@ def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
     pp_multi = ScanVaryingPredictionParameterisation(
         tc.experiments, [sv_multi_det], [], [tc.xlo_param], [], []
     )
-    pp_multi.set_param_vals(
-        [
-            v + (15.0 if "Tau1" in n else 0.0)
-            for v, n in zip(pp_multi.get_param_vals(), pp_multi.get_param_names())
-        ]
-    )
+    multi_p_vals = [
+        v + (15.0 if "Tau1" in n else 0.0)
+        for v, n in zip(pp_multi.get_param_vals(), pp_multi.get_param_names())
+    ]
+    pp_multi.set_param_vals(multi_p_vals)
     pp_multi.compose(two_panel_refs)
     # Verify D_matrix is the inverse of the composed d_matrix on both panels
     for row in range(len(two_panel_refs)):
         d = matrix.sqr(two_panel_refs["d_matrix"][row])
         D = matrix.sqr(two_panel_refs["D_matrix"][row])
         assert list((d * D).elems) == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1])
+    assert list(two_panel_refs["d_matrix"][0]) != pytest.approx(
+        list(two_panel_refs["d_matrix"][1])
+    )
+
     grads_multi = pp_multi.get_gradients(two_panel_refs)
-    assert len(grads_multi) == len(pp_multi)
+    multi_predictor = ScansExperimentsPredictor(tc.experiments)
+    for i, val in enumerate(multi_p_vals):
+        multi_p_vals[i] = val - delta / 2.0
+        pp_multi.set_param_vals(multi_p_vals)
+        pp_multi.compose(two_panel_refs)
+        multi_predictor(two_panel_refs)
+        rev_state = two_panel_refs["xyzcal.mm"].deep_copy()
+
+        multi_p_vals[i] = val + delta / 2.0
+        pp_multi.set_param_vals(multi_p_vals)
+        pp_multi.compose(two_panel_refs)
+        multi_predictor(two_panel_refs)
+        fwd_state = two_panel_refs["xyzcal.mm"].deep_copy()
+        multi_p_vals[i] = val
+
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(grads_multi[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(grads_multi[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(grads_multi[i]["dphi_dp"]) == pytest.approx(
+            list(phi_grads), abs=1e-5
+        )
 
 
 def test_get_varying_states_when_one_experiment_models_are_fixed():
@@ -467,6 +501,27 @@ def test_get_varying_states_when_one_experiment_models_are_fixed():
     assert pred_param.get_varying_setting_rotation(frames, 1) is None
     assert pred_param.get_varying_UB(frames, 1) is None
 
+    # Pre-existing scan points on a fixed/static experiment must be cleared by
+    # ScanVaryingRefiner._update_models() so the output models match what compose() used.
+    from dials.algorithms.refinement.refiner import ScanVaryingRefiner
+
+    exp2.beam.set_s0_at_scan_points([exp2.beam.get_s0()] * len(frames))
+    exp2.goniometer.set_setting_rotation_at_scan_points(
+        [exp2.goniometer.get_setting_rotation()] * len(frames)
+    )
+    exp2.crystal.set_A_at_scan_points([exp2.crystal.get_A()] * len(frames))
+    assert exp2.crystal.num_scan_points == len(frames)
+
+    dummy_sv_refiner = ScanVaryingRefiner.__new__(ScanVaryingRefiner)
+    dummy_sv_refiner._experiments = tc.experiments
+    dummy_sv_refiner._pred_param = pred_param
+    dummy_sv_refiner._update_models()
+
+    assert tc.experiments[0].crystal.num_scan_points == len(frames)
+    assert exp2.beam.num_scan_points == 0
+    assert exp2.goniometer.num_scan_points == 0
+    assert exp2.crystal.num_scan_points == 0
+
 
 def test_current_frame_cache_initialisation_and_invalidation():
     """Verify _current_frame exists before compose(), is cleared when parameter
@@ -503,7 +558,9 @@ def test_current_frame_cache_initialisation_and_invalidation():
     assert list(s0_after) != pytest.approx(list(s0_before))
     assert list(S_after) != pytest.approx(list(S_before))
 
-    # Give parameter values a clear slope across the scan so frame 0 != frame 19
+    # Give parameter values a clear slope across the scan so frame 0 != frame 19.
+    # _Test.create_models() constructs each smoother with num_intervals=3, which
+    # produces 3 + 2 = 5 Gaussian smoother control points (sample0 .. sample4).
     sloped_vals = [
         v + (30.0 if "sample0" in n else -30.0 if "sample4" in n else 0.0)
         for v, n in zip(pred_param.get_param_vals(), p_names)
@@ -513,8 +570,10 @@ def test_current_frame_cache_initialisation_and_invalidation():
     ub_at_19 = pred_param.get_varying_UB([19], 0)[0]
     assert list(ub_at_0) != pytest.approx(list(ub_at_19))
 
-    # 3. Cache is now at frame 19. Composing at frame 0 inside
-    # calculate_model_state_uncertainties must update _current_frame so querying
+    # 3. Cache is now at frame 19. First populate the per-parameterisation
+    # variance-covariance matrices (required setup before per-frame uncertainty
+    # queries), then query uncertainties at frame 0 — which composes xl_op and
+    # xl_ucp directly at frame 0 and must update _current_frame so querying
     # frame 19 again does not return frame 0's state.
     n = len(pred_param)
     var_cov = flex.double(flex.grid(n, n), 0.0)
