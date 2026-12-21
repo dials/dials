@@ -4,8 +4,11 @@ Test refinement of a crystal unit cell using a two theta target.
 
 from __future__ import annotations
 
+import math
 from copy import deepcopy
 from math import pi
+
+import pytest
 
 from dxtbx.model.experiment_list import Experiment, ExperimentList
 from libtbx.test_utils import approx_equal
@@ -404,14 +407,16 @@ def test_two_theta_target_auxiliary_predictions():
     """TwoThetaTarget._predict_core must support predict_for_free_reflections
     and predict_for_reflection_table without unpredicted Bragg-limit reflections
     corrupting RMSDs."""
-    import math
+    from scitbx.array_family import flex
 
     _, obs_refs, _, _, target = _build_synthetic_two_theta_target(max_sample_size=10)
 
     free_preds = target.predict_for_free_reflections()
     assert len(free_preds) > 0
     assert "2theta_resid2" in free_preds
-    assert approx_equal(target.rmsds_for_reflection_table(free_preds)[0], 0.0, eps=1e-7)
+    assert target.rmsds_for_reflection_table(free_preds)[0] == pytest.approx(
+        0.0, abs=1e-7
+    )
 
     # Fresh table without 2theta_obs.rad and with one reflection beyond the Bragg limit:
     # the invalid row gets NaN and flags.predicted=False, and is excluded from RMSDs.
@@ -420,7 +425,14 @@ def test_two_theta_target_auxiliary_predictions():
     ext_preds = target.predict_for_reflection_table(table)
     assert not ext_preds.get_flags(ext_preds.flags.predicted)[0]
     assert math.isnan(ext_preds["2theta_cal.rad"][0])
-    assert approx_equal(target.rmsds_for_reflection_table(ext_preds)[0], 0.0, eps=1e-7)
+    assert target.rmsds_for_reflection_table(ext_preds)[0] == pytest.approx(
+        0.0, abs=1e-7
+    )
+
+    # Table with zero predicted rows returns NaN rather than raising ZeroDivisionError
+    unpred = ext_preds.copy()
+    unpred.unset_flags(flex.bool(len(unpred), True), unpred.flags.predicted)
+    assert math.isnan(target.rmsds_for_reflection_table(unpred)[0])
 
 
 def test_two_theta_gradients_callback_for_lbfgs():
@@ -430,6 +442,6 @@ def test_two_theta_gradients_callback_for_lbfgs():
     _, _, pred_param, _, target = _build_synthetic_two_theta_target()
 
     L, dL_dp, curvs = target.compute_functional_gradients_and_curvatures()
-    assert approx_equal(L, 0.0, eps=1e-12)
+    assert L == pytest.approx(0.0, abs=1e-12)
     assert len(dL_dp) == len(pred_param)
     assert len(curvs) == len(pred_param)
