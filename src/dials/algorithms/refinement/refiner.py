@@ -521,8 +521,8 @@ class RefinerFactory:
     def config_sparse(params, experiments):
         """Configure whether to use sparse datatypes"""
         if (
-            len(experiments) > 0
-            and hasattr(experiments, "all_tof")
+            isinstance(experiments, ExperimentList)
+            and len(experiments) > 0
             and (experiments.all_tof() or experiments.all_laue())
         ):
             if params.refinement.refinery.engine == "SparseLevMar":

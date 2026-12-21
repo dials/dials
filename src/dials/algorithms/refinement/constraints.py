@@ -20,19 +20,19 @@ constraints
   .multiple = True
 {
   id = None
-    .help = "Select only the specified experiments when looking up which"
-            "parameterisations to apply the constraint to. If an identified"
-            "parameterisation affects multiple experiments then the index"
-            "of any one of those experiments suffices to identify that"
-            "parameterisation. If None (the default) then constraints will be"
+    .help = "Select only the specified experiments when looking up which "
+            "parameterisations to apply the constraint to. If an identified "
+            "parameterisation affects multiple experiments then the index "
+            "of any one of those experiments suffices to identify that "
+            "parameterisation. If None (the default) then constraints will be "
             "applied to all parameterisations of this type."
     .type = ints(value_min=0)
 
   parameter = None
     .type = str
-    .help = "Identify which parameter of each parameterisation to constrain by"
-            "a (partial) parameter name to match. Model name prefixes such as"
-            "'Detector1' will be ignored as parameterisations are already"
+    .help = "Identify which parameter of each parameterisation to constrain by "
+            "a (partial) parameter name to match. Model name prefixes such as "
+            "'Detector1' will be ignored as parameterisations are already "
             "identified by experiment id"
 }
 """
@@ -58,7 +58,7 @@ class EqualShiftConstraint:
 
 
 class ConstraintManager:
-    def __init__(self, constraints, n_full_params):
+    def __init__(self, constraints, n_full_params, param_names=None):
         self._constraints = [e for e in constraints if e is not None]
 
         # constraints should be a list of EqualShiftConstraint objects
@@ -70,9 +70,19 @@ class ConstraintManager:
         self._constrained_idx = flex.size_t(
             [i for c in self._constrained_gps for i in c]
         )
-        if len(set(self._constrained_idx)) != len(self._constrained_idx):
+        seen = set()
+        dup_indices = []
+        for idx in self._constrained_idx:
+            if idx in seen and idx not in dup_indices:
+                dup_indices.append(idx)
+            seen.add(idx)
+        if dup_indices:
+            if param_names is not None:
+                dup_desc = ", ".join(param_names[i] for i in dup_indices)
+            else:
+                dup_desc = ", ".join(str(i) for i in dup_indices)
             raise DialsRefineConfigError(
-                "Multiple constraints cannot share the same parameter"
+                f"Multiple constraints cannot share the same parameter ({dup_desc})"
             )
         keep = flex.bool(self._n_full_params, True)
         keep.set_selected(self._constrained_idx, False)
@@ -167,11 +177,10 @@ class ConstraintManager:
 
     def constrain_gradient_vector(self, grad):
         # extract unconstrained gradients into the result
-        result = []
         result = list(flex.double(grad).select(self._unconstrained_idx))
 
         # append constrained gradients
-        for i, gp in enumerate(self._constrained_gps):
+        for gp in self._constrained_gps:
             vals = [grad[j] for j in gp]
             result.append(sum(vals))
 
@@ -185,8 +194,8 @@ class ConstraintManager:
         return result
 
 
-class SparseConstraintManager(ConstraintManager):
-    pass
+# Retained for backwards compatibility; ConstraintManager handles both matrix types
+SparseConstraintManager = ConstraintManager
 
 
 class ConstraintManagerFactory:
@@ -224,7 +233,12 @@ class ConstraintManagerFactory:
                     prefixes.append(p.model_identifier)
                     break
         if not prefixes:
-            logger.warning("No pair of parameters to link by constraint")
+            logger.warning(
+                "Constraint on %s: no free %s parameterisation matches experiment id(s) %s",
+                constraint_scope.parameter,
+                model_type,
+                exp_ids,
+            )
             return None
         logger.debug(
             "\nSelection of experiments by id has identified the following "
@@ -247,7 +261,14 @@ class ConstraintManagerFactory:
         )
         indices = [j for j, s in enumerate(self._all_names) if patt2.match(s)]
         if len(indices) < 2:
-            logger.warning("No pair of parameters to link by constraint")
+            logger.warning(
+                "Constraint on %s (%s, experiment id(s) %s) matched %d free parameter(s); "
+                "at least two are required",
+                constraint_scope.parameter,
+                model_type,
+                exp_ids,
+                len(indices),
+            )
             return None
         logger.debug(
             "The following parameters will be constrained "
@@ -308,7 +329,6 @@ class ConstraintManagerFactory:
             return None
 
         # return constraints manager
-        if options.sparse:
-            return SparseConstraintManager(constraints, len(self._all_vals))
-        else:
-            return ConstraintManager(constraints, len(self._all_vals))
+        return ConstraintManager(
+            constraints, len(self._all_vals), param_names=self._all_names
+        )

@@ -745,14 +745,23 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
                 )
 
             else:
+                keep_jacobian = any(
+                    k in self.history
+                    for k in (
+                        "parameter_correlation",
+                        "jacobian_structure",
+                        "condition_number",
+                    )
+                )
                 for block in blocks:
                     (
                         residuals,
                         jacobian,
                         weights,
                     ) = self._target.compute_residuals_and_gradients(block)
-                    # Keep reference to the unconstrained Jacobian in case required by the Journal
-                    self._jacobian = jacobian
+                    if keep_jacobian:
+                        # Keep reference to the unconstrained Jacobian when required by the Journal
+                        self._jacobian = jacobian
                     if self._constr_manager is not None:
                         jacobian = self._constr_manager.constrain_jacobian(jacobian)
 

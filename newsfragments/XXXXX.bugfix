@@ -1,1 +1,0 @@
-``dials.refine``: Fix equal-shift constraint model matching when earlier models are fixed, support ``goniometer.constraints``, handle dense/sparse Jacobian combinations, and fix correlation-matrix tracking with active constraints.
