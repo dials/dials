@@ -259,6 +259,8 @@ class TwoThetaPredictionParameterisation(PredictionParameterisation):
 
         # loop over the crystal unit cell parameterisations
         for xlucp in self._xl_unit_cell_parameterisations:
+            if xlucp.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in xlucp.get_experiment_ids():

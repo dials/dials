@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from libtbx.phil import parse
 from scitbx.array_family import flex
@@ -69,6 +70,33 @@ def id_associated_refs(result):
 def count_associated_refs(result):
     refs = id_associated_refs(result)
     return refs.count(True)
+
+
+def _format_auto_reduce_warning(
+    param_names: list[str], remove_refs: bool = False
+) -> str:
+    joined = ", ".join(param_names)
+    msg = f"Too few reflections to parameterise {joined}.\n"
+    sv_sets = list(
+        dict.fromkeys(
+            m.group(1)
+            for name in param_names
+            if (m := re.match(r"^(.+)_sample\d+$", name))
+        )
+    )
+    if sv_sets:
+        set_names = ", ".join(sv_sets)
+        msg += (
+            f"For scan-varying parameterisations, the entire parameter set(s) "
+            f"({set_names}) will be fixed across the scan"
+        )
+    else:
+        msg += "These parameters will be fixed for refinement"
+    if remove_refs:
+        msg += " and the associated reflections will be removed."
+    else:
+        msg += "."
+    return msg
 
 
 class AutoReduce:
@@ -172,10 +200,8 @@ class AutoReduce:
         sel = self._nref_per_param() < self._options.min_nref_per_parameter
         isel = sel.iselection()
         if len(isel) > 0:
-            names = ", ".join([self.param_names[i] for i in isel])
-            msg = f"Too few reflections to parameterise {names}.\n"
-            msg += "These parameters will be fixed for refinement."
-            logger.warning(msg)
+            flagged_names = [self.param_names[i] for i in isel]
+            logger.warning(_format_auto_reduce_warning(flagged_names))
         self.pred_param.fix_params(sel)
         self.param_names = self.pred_param.get_param_names()
         if self.constraints_manager is not None:
@@ -234,13 +260,8 @@ class AutoReduce:
             if sel.count(True) == 0:
                 break
 
-            names = ", ".join([self.param_names[i] for i in sel.iselection()])
-            msg = f"Too few reflections to parameterise {names}.\n"
-            msg += (
-                "These parameters will be fixed for refinement and "
-                "the associated reflections will be removed."
-            )
-            logger.warning(msg)
+            flagged_names = [self.param_names[i] for i in sel.iselection()]
+            logger.warning(_format_auto_reduce_warning(flagged_names, remove_refs=True))
 
             self.pred_param.fix_params(sel)
             self.param_names = self.pred_param.get_param_names()
@@ -248,6 +269,9 @@ class AutoReduce:
             if self.constraints_manager is not None:
                 self.constraints_manager = self.constraints_manager_factory()
 
+            # Note: for scan-varying models, fix_params fixes the whole parameter set
+            # across the scan, while only reflections associated with the under-determined
+            # sample(s) in `sel` are removed (mirroring static per-parameter removal).
             refs_to_filter = flex.bool(len(obs), True)
             for remove, refs in zip(sel, refs_by_parameters):
                 if remove:

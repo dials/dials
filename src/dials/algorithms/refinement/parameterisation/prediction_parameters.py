@@ -255,12 +255,7 @@ class PredictionParameterisation:
                 current_fixes = model.get_fixed()
                 free_indices = [i for i, e in enumerate(current_fixes) if not e]
                 n_samples = getattr(model, "num_samples", lambda: 1)()
-                if len(free_indices) * n_samples != model.num_free():
-                    logger.warning(
-                        "Unable to fix parameters for parameterisation with prefix %s",
-                        model.model_identifier,
-                    )
-                    continue
+                assert len(free_indices) * n_samples == model.num_free()
                 for j, i in enumerate(free_indices):
                     if any(tmp[j * n_samples : (j + 1) * n_samples]):
                         current_fixes[i] = True
@@ -1207,6 +1202,8 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
 
         iparam = iparam_start
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])

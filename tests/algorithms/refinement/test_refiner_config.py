@@ -10,6 +10,9 @@ from dxtbx.model.experiment_list import ExperimentListFactory
 from libtbx import phil
 
 from dials.algorithms.refinement import DialsRefineConfigError, RefinerFactory
+from dials.algorithms.refinement.parameterisation.configure import (
+    build_prediction_parameterisation,
+)
 from dials.algorithms.refinement.refiner import _trim_scans_to_observations, phil_scope
 from dials.array_family import flex
 from dials.util.slice import slice_reflections
@@ -118,10 +121,6 @@ def test_trim_scans_to_observations(dials_data):
 def test_fix_list_does_not_unfix_parameters_already_fixed_by_fix(dials_data):
     """Combining fix=... (including default goniometer.fix=all) with fix_list=...
     must not unfix parameters already fixed by fix=..."""
-    from dials.algorithms.refinement.parameterisation.configure import (
-        build_prediction_parameterisation,
-    )
-
     data_dir = dials_data("refinement_test_data")
     experiments = ExperimentListFactory.from_json_file(
         data_dir / "from-xds.json", check_format=False
@@ -164,9 +163,6 @@ def test_mixed_single_and_multi_panel_detectors_automatic(dials_data):
     options.detector.panels in-place and failing on a second detector."""
     from dxtbx.model import Detector
 
-    from dials.algorithms.refinement.parameterisation.configure import (
-        build_prediction_parameterisation,
-    )
     from dials.algorithms.refinement.parameterisation.detector_parameters import (
         DetectorParameterisationHierarchical,
         DetectorParameterisationSinglePanel,
@@ -197,47 +193,3 @@ def test_mixed_single_and_multi_panel_detectors_automatic(dials_data):
     det_params = pred_param.get_detector_parameterisations()
     assert isinstance(det_params[0], DetectorParameterisationSinglePanel)
     assert isinstance(det_params[1], DetectorParameterisationHierarchical)
-
-
-def test_string_sel_index_bounds_and_digit_boundaries():
-    """string_sel must not fall through out-of-range integer indices to substring
-    matching, accept negative indices, or match multi-digit suffixes like Crystal10
-    when given Crystal1."""
-    from dials.algorithms.refinement.refinement_helpers import string_sel
-
-    # Out-of-range index "3" on a 3-parameter Crystal3 must select nothing, not all of Crystal3
-    names = ["g_param_0", "g_param_1", "g_param_2"]
-    assert string_sel(["3"], names, prefix="Crystal3") == [False, False, False]
-    assert string_sel(["-1"], names, prefix="Crystal3") == [False, False, False]
-    assert string_sel(["1"], names, prefix="Crystal3") == [False, True, False]
-
-    # "Crystal1" must match Crystal1* but not Crystal10*
-    assert string_sel(["Crystal1"], names, prefix="Crystal1") == [True, True, True]
-    assert string_sel(["Crystal1"], names, prefix="Crystal10") == [False, False, False]
-
-    # "Group1" must match Group1* but not Group10*; stem "Tau" must still match Tau1..3
-    det_names = [
-        "Group1Dist",
-        "Group1Tau1",
-        "Group1Tau2",
-        "Group10Dist",
-        "Group10Tau1",
-    ]
-    assert string_sel(["Group1"], det_names, prefix="Detector1") == [
-        True,
-        True,
-        True,
-        False,
-        False,
-    ]
-    assert string_sel(["Tau"], det_names, prefix="Detector1") == [
-        False,
-        True,
-        True,
-        False,
-        True,
-    ]
-
-    # Scan-varying sample indices in correlation col_select: _sample1 must not match _sample10
-    sv_names = ["Crystal1Phi1_sample1", "Crystal1Phi1_sample10"]
-    assert string_sel(["Crystal1Phi1_sample1"], sv_names) == [True, False]

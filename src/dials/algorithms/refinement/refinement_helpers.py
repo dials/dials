@@ -10,6 +10,7 @@ import re
 import scitbx.matrix
 from scitbx.array_family import flex
 
+from dials.algorithms.refinement import DialsRefineConfigError
 from dials_refinement_helpers_ext import CrystalOrientationCompose as xloc_cpp
 from dials_refinement_helpers_ext import PanelGroupCompose as pgc_cpp
 from dials_refinement_helpers_ext import dR_from_axis_and_angle as dR_cpp
@@ -256,8 +257,11 @@ def string_sel(l, full_names, prefix=""):
         except ValueError:
             pass
         else:
-            if 0 <= i < len(sel):
-                sel[i] = True
+            if not 0 <= i < len(sel):
+                raise DialsRefineConfigError(
+                    f"Parameter index {i} out of range for {len(sel)} parameters"
+                )
+            sel[i] = True
             continue
         pattern = re.compile(re.escape(e) + (r"(?![0-9])" if e[-1].isdigit() else ""))
         sel = [
