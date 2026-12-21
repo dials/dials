@@ -488,9 +488,8 @@ class Refinery:
         """Calculate the structure of the Jacobian matrix and output as a table for
         display"""
         result = []
-        # Note: when constraints are active without #3410, self._jacobian holds the
-        # constrained Jacobian (fewer columns than get_param_names()). #3410 keeps
-        # the unconstrained Jacobian here so columns match get_param_names() 1:1.
+        # Note: if self._jacobian holds a constrained Jacobian, nc < len(p_names)
+        # and labels can be misaligned.
         p_names = self._parameters.get_param_names()
         if isinstance(self._jacobian, sparse.matrix):
             for name, col in zip(p_names, self._jacobian.cols()):

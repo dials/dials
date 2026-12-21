@@ -244,6 +244,40 @@ def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
     assert actual_sd == pytest.approx(expected_sd, rel=1e-10)
 
 
+def test_levmar_max_trial_iterations_with_no_accepted_step(dials_data, monkeypatch):
+    experiments, reflections = _single_sweep_inputs(dials_data)
+    base = RefinerFactory.from_parameters_data_experiments(
+        _make_params("LevMar"), reflections.copy(), copy.deepcopy(experiments)
+    )
+    base._refinery._max_iterations = 0
+    base.run()
+    expected_sd = list(base.get_experiments()[0].crystal.get_cell_parameter_sd())
+
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        _make_params("LevMar"), reflections.copy(), copy.deepcopy(experiments)
+    )
+    engine = refiner._refinery
+    orig_build_up, orig_objective = engine.build_up, engine.objective
+    state = {"trial": False}
+
+    def wrapped_build_up(objective_only=False):
+        orig_build_up(objective_only=objective_only)
+        state["trial"] = objective_only
+
+    monkeypatch.setattr(engine, "build_up", wrapped_build_up)
+    monkeypatch.setattr(
+        engine,
+        "objective",
+        lambda: orig_objective() + (1.0e9 if state["trial"] else 0.0),
+    )
+    history = refiner.run()
+    assert history.reason_for_termination == MAX_TRIAL_ITERATIONS
+    assert history.get_nrows() == 1
+    assert list(
+        refiner.get_experiments()[0].crystal.get_cell_parameter_sd()
+    ) == pytest.approx(expected_sd, rel=1e-10)
+
+
 def test_levmar_max_iterations_counts_only_accepted_steps(dials_data, monkeypatch):
     experiments, reflections = _single_sweep_inputs(dials_data)
     params = _make_params("LevMar", max_iterations=2)
