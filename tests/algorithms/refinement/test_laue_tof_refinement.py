@@ -1,20 +1,38 @@
 from __future__ import annotations
 
 import copy
+import logging
 from os.path import join
 
+import pytest
+
 from dxtbx.format.FormatISISSXD import FormatISISSXD
-from dxtbx.model import CrystalFactory
+from dxtbx.model import Beam, CrystalFactory
 from dxtbx.model.experiment_list import Experiment, ExperimentList
 
+from dials.algorithms.refinement import DialsRefineConfigError
+from dials.algorithms.refinement.engine import TARGET_ACHIEVED
+from dials.algorithms.refinement.parameterisation.beam_parameters import (
+    LaueBeamParameterisation,
+)
 from dials.algorithms.refinement.prediction.managed_predictors import (
     LaueExperimentsPredictor,
     TOFExperimentsPredictor,
 )
+from dials.algorithms.refinement.refinement_helpers import (
+    compute_radial_and_transverse_residuals,
+    set_obs_s1,
+)
 from dials.algorithms.refinement.refiner import RefinerFactory
+from dials.algorithms.refinement.reflection_manager import (
+    ReflectionManagerFactory,
+)
+from dials.algorithms.refinement.reflection_manager import (
+    phil_scope as refman_phil_scope,
+)
 from dials.algorithms.spot_prediction import LaueReflectionPredictor
 from dials.array_family import flex
-from dials.command_line.refine import working_phil
+from dials.command_line.refine import run_dials_refine, working_phil
 
 
 def _make_laue_or_tof_inputs(dials_data, tof=False):
@@ -78,19 +96,33 @@ def _make_laue_or_tof_inputs(dials_data, tof=False):
     return experiments, obs_refs
 
 
-def test_polychromatic_without_s0_unindexed_spots_and_empty_subset_prediction(
-    dials_data,
-):
-    experiments, obs_refs = _make_laue_or_tof_inputs(dials_data, tof=False)
+@pytest.fixture(scope="module")
+def laue_inputs(dials_data):
+    return _make_laue_or_tof_inputs(dials_data, tof=False)
 
-    # Remove optional "s0" column and zero out "s1", and append an unindexed (id == -1) spot
+
+@pytest.fixture(scope="module")
+def tof_inputs(dials_data):
+    return _make_laue_or_tof_inputs(dials_data, tof=True)
+
+
+def test_polychromatic_without_s0_and_with_unindexed_spots(laue_inputs):
+    base_expts, base_refs = laue_inputs
+    experiments = copy.deepcopy(base_expts)
+    obs_refs = base_refs.copy()
+
+    # Remove optional "s0" and "s0_cal" columns, zero out "s1", clear predicted
+    # flags, and append an unindexed (id == -1) spot
     assert "s0" not in obs_refs
     del obs_refs["s0_cal"]
     obs_refs["s1"] = flex.vec3_double(len(obs_refs), (0.0, 0.0, 0.0))
+    obs_refs.unset_flags(flex.bool(len(obs_refs), True), obs_refs.flags.predicted)
+    n_indexed = len(obs_refs)
     unindexed = obs_refs[0:1].copy()
     unindexed["id"] = flex.int([-1])
     unindexed["miller_index"] = flex.miller_index([(0, 0, 0)])
     unindexed["wavelength"] = flex.double([0.0])
+    unindexed.unset_flags(flex.bool([True]), unindexed.flags.indexed)
     obs_refs.extend(unindexed)
 
     params = working_phil.extract()
@@ -99,65 +131,91 @@ def test_polychromatic_without_s0_unindexed_spots_and_empty_subset_prediction(
     params.refinement.refinery.max_iterations = 1
 
     refiner = RefinerFactory.from_parameters_data_experiments(
-        params, obs_refs, copy.deepcopy(experiments)
+        params, obs_refs, experiments
     )
     refiner.run()
     predicted = refiner.predict_for_indexed()
-    assert len(predicted) == len(obs_refs)
+    indexed_sel = predicted["id"] == 0
+    assert indexed_sel.count(True) == n_indexed
+    pred_flags = predicted.get_flags(predicted.flags.predicted)
+    assert pred_flags.select(indexed_sel).all_eq(True)
+    assert not pred_flags[-1]
+    diff = (
+        predicted["xyzcal.mm"].select(indexed_sel)
+        - predicted["xyzobs.mm.value"].select(indexed_sel)
+    ).norms()
+    assert flex.max(diff) < 1e-5
 
-    # Multi-experiment Laue & ToF predictors handle 0 reflections for one experiment
+    # Missing "wavelength" column raises a clear DialsRefineConfigError in set_obs_s1
+    no_wl = obs_refs[0:5].copy()
+    no_wl["s1"] = flex.vec3_double(len(no_wl), (0.0, 0.0, 0.0))
+    del no_wl["wavelength"]
+    with pytest.raises(DialsRefineConfigError, match="wavelength"):
+        set_obs_s1(no_wl, experiments)
+
+    # Radial/transverse coordinates reject PolychromaticBeam clearly
+    with pytest.raises(DialsRefineConfigError, match="polychromatic"):
+        compute_radial_and_transverse_residuals(experiments, base_refs[0:5].copy())
+
+
+def test_laue_and_tof_predictors_handle_empty_first_experiment(laue_inputs, tof_inputs):
+    laue_expts, laue_refs = laue_inputs
     two_laue = ExperimentList(
-        [copy.deepcopy(experiments[0]), copy.deepcopy(experiments[0])]
+        [copy.deepcopy(laue_expts[0]), copy.deepcopy(laue_expts[0])]
     )
-    only_exp0 = obs_refs.select(obs_refs["id"] == 0)[0:10]
-    LaueExperimentsPredictor(two_laue)(only_exp0)
+    # Put all reflections in experiment 1 (so experiment 0 has an empty subset)
+    # and strip pre-existing prediction columns so empty-first-experiment setup is tested.
+    only_exp1_laue = laue_refs[0:10].copy()
+    only_exp1_laue["id"] = flex.int(len(only_exp1_laue), 1)
+    del only_exp1_laue["wavelength_cal"]
+    del only_exp1_laue["xyzcal.mm"]
+    del only_exp1_laue["xyzcal.px"]
+    only_exp1_laue.unset_flags(
+        flex.bool(len(only_exp1_laue), True), only_exp1_laue.flags.predicted
+    )
+    LaueExperimentsPredictor(two_laue)(only_exp1_laue)
+    assert only_exp1_laue.get_flags(only_exp1_laue.flags.predicted).all_eq(True)
 
-    tof_expts, tof_refs = _make_laue_or_tof_inputs(dials_data, tof=True)
+    tof_expts, tof_refs = tof_inputs
     two_tof = ExperimentList([copy.deepcopy(tof_expts[0]), copy.deepcopy(tof_expts[0])])
-    TOFExperimentsPredictor(two_tof)(tof_refs[0:10])
-
-
-def test_laue_beam_derivatives_achieved_cutoff_and_rmsd_tables(dials_data, caplog):
-    import logging
-
-    from dials.algorithms.refinement.engine import TARGET_ACHIEVED
-    from dials.algorithms.refinement.parameterisation.beam_parameters import (
-        LaueBeamParameterisation,
+    only_exp1_tof = tof_refs[0:10].copy()
+    only_exp1_tof["id"] = flex.int(len(only_exp1_tof), 1)
+    del only_exp1_tof["wavelength_cal"]
+    del only_exp1_tof["xyzcal.mm"]
+    del only_exp1_tof["xyzcal.px"]
+    only_exp1_tof.unset_flags(
+        flex.bool(len(only_exp1_tof), True), only_exp1_tof.flags.predicted
     )
+    TOFExperimentsPredictor(two_tof)(only_exp1_tof)
+    assert only_exp1_tof.get_flags(only_exp1_tof.flags.predicted).all_eq(True)
 
-    experiments, obs_refs = _make_laue_or_tof_inputs(dials_data, tof=False)
 
-    # 1. LaueBeamParameterisation has 2 parameters (Mu1, Mu2) and 2 derivatives
+def test_laue_beam_parameterisation_returns_two_derivatives(laue_inputs):
+    laue_expts, _ = laue_inputs
     bp = LaueBeamParameterisation(
-        copy.deepcopy(experiments[0].beam), experiments[0].goniometer
+        copy.deepcopy(laue_expts[0].beam), laue_expts[0].goniometer
     )
     assert len(bp.get_param_names(only_free=False)) == 2
     assert len(bp.get_ds_dp(only_free=False)) == 2
 
-    # 2. Default fraction_of_bin_size cutoff can achieve target on exact synthetic data,
-    # and out-of-sample + per-experiment RMSD tables include RMSD_wavelength (A)
+
+def test_laue_rmsd_cutoff_fraction_and_absolute(laue_inputs):
+    experiments, obs_refs = laue_inputs
+
+    # Default fraction_of_bin_size cutoff can achieve target on exact synthetic data
     params = working_phil.extract()
     params.refinement.parameterisation.scan_varying = False
     params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.reflections.minimum_sample_size = 10
-    params.refinement.reflections.maximum_sample_size = 12
     params.refinement.target.bin_size_fraction = 0.01
-    params.refinement.refinery.journal.track_out_of_sample_rmsd = True
 
     refiner = RefinerFactory.from_parameters_data_experiments(
         params, obs_refs.copy(), copy.deepcopy(experiments)
     )
-    with caplog.at_level(logging.INFO, logger="dials.algorithms.refinement.refiner"):
-        history = refiner.run()
-
+    history = refiner.run()
     assert history.reason_for_termination == TARGET_ACHIEVED
-    header, rows = refiner.calc_exp_rmsd_table()
-    assert "RMSD_wavelength\n(A)" in header
-    assert len(rows[0]) == len(header)
-    assert "RMSDs for out-of-sample (free) reflections:" in caplog.text
-    assert "RMSD_wavelength" in caplog.text
 
-    # 3. Explicit absolute_cutoffs still enforces the 3rd (wavelength) cutoff
+    # Explicit absolute_cutoffs still enforces the 3rd (wavelength) cutoff.
+    # Evaluate Target.predict()/achieved() directly to verify the cutoff check before any step.
     abs_params = working_phil.extract()
     abs_params.refinement.parameterisation.scan_varying = False
     abs_params.refinement.reflections.outlier.algorithm = "null"
@@ -172,24 +230,43 @@ def test_laue_beam_derivatives_achieved_cutoff_and_rmsd_tables(dials_data, caplo
     assert abs_refiner._target.achieved() is False
 
 
-def test_mixed_tof_laue_rejection_and_shared_tof_crystal_preserved(dials_data):
-    import pytest
+def test_laue_out_of_sample_and_exp_rmsd_tables_include_wavelength(laue_inputs, caplog):
+    experiments, obs_refs = laue_inputs
 
-    from dxtbx.model import Beam
+    params = working_phil.extract()
+    params.refinement.parameterisation.scan_varying = True
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.reflections.minimum_sample_size = 10
+    params.refinement.reflections.maximum_sample_size = 12
+    params.refinement.target.bin_size_fraction = 0.01
+    params.refinement.refinery.journal.track_out_of_sample_rmsd = True
 
-    from dials.algorithms.refinement import DialsRefineConfigError
-    from dials.algorithms.refinement.reflection_manager import (
-        ReflectionManagerFactory,
-    )
-    from dials.algorithms.refinement.reflection_manager import (
-        phil_scope as refman_phil_scope,
-    )
-    from dials.command_line.refine import run_dials_refine
+    with caplog.at_level(logging.INFO, logger="dials.algorithms.refinement.refiner"):
+        refiner = RefinerFactory.from_parameters_data_experiments(
+            params, obs_refs.copy(), copy.deepcopy(experiments)
+        )
+        refiner.run()
 
-    laue_expts, laue_refs = _make_laue_or_tof_inputs(dials_data, tof=False)
-    tof_expts, tof_refs = _make_laue_or_tof_inputs(dials_data, tof=True)
+    assert "Scan-varying refinement is not supported for Laue or ToF" in caplog.text
 
-    # 1. Both [ToF, non-ToF] and [non-ToF, ToF] orderings are rejected consistently
+    exp_header, exp_rows = refiner.calc_exp_rmsd_table()
+    assert "RMSD_wavelength\n(A)" in exp_header
+    assert len(exp_header) == 5
+    assert all(len(row) == len(exp_header) for row in exp_rows)
+
+    oos_table = refiner.calc_out_of_sample_rmsd_table()
+    assert oos_table is not None
+    oos_header, oos_rows = oos_table
+    assert "RMSD_wavelength\n(A)" in oos_header
+    assert len(oos_header) == 5
+    assert all(len(row) == len(oos_header) for row in oos_rows)
+
+
+def test_mixed_tof_laue_and_monochromatic_rejection(laue_inputs, tof_inputs):
+    laue_expts, laue_refs = laue_inputs
+    tof_expts, tof_refs = tof_inputs
+
+    # Both [ToF, non-ToF] and [non-ToF, ToF] orderings are rejected consistently
     for mixed in (
         ExperimentList([copy.deepcopy(tof_expts[0]), copy.deepcopy(laue_expts[0])]),
         ExperimentList([copy.deepcopy(laue_expts[0]), copy.deepcopy(tof_expts[0])]),
@@ -203,7 +280,7 @@ def test_mixed_tof_laue_rejection_and_shared_tof_crystal_preserved(dials_data):
                 working_phil.extract(), tof_refs.copy(), mixed
             )
 
-    # 2. Mixed polychromatic and monochromatic experiments are rejected in any order
+    # Mixed polychromatic and monochromatic experiments are rejected in any order
     mono_expt = copy.deepcopy(laue_expts[0])
     mono_expt.beam = Beam((0, 0, 1), 1.0)
     for mixed_beam in (
@@ -217,7 +294,10 @@ def test_mixed_tof_laue_rejection_and_shared_tof_crystal_preserved(dials_data):
                 working_phil.extract(), laue_refs.copy(), mixed_beam
             )
 
-    # 3. Multi-run ToF dataset sharing a single Crystal keeps its shared Crystal under default scan_varying=Auto
+
+def test_shared_tof_crystal_preserved_under_scan_varying_auto(tof_inputs):
+    tof_expts, tof_refs = tof_inputs
+
     run0 = copy.deepcopy(tof_expts[0])
     run1 = Experiment(
         beam=copy.deepcopy(run0.beam),
@@ -239,6 +319,7 @@ def test_mixed_tof_laue_rejection_and_shared_tof_crystal_preserved(dials_data):
 
     params = working_phil.extract()
     params.refinement.reflections.outlier.algorithm = "null"
+    # Multi-experiment ToF requires dense Jacobian (until #3410 disables Auto sparse for ToF)
     params.refinement.parameterisation.sparse = False
     params.refinement.refinery.engine = "LevMar"
     params.refinement.refinery.max_iterations = 1

@@ -428,18 +428,7 @@ class PredictionParameterisation:
         if "s0" in reflections:
             s0 = reflections["s0"].select(isel)
         else:
-            from dxtbx.model import PolychromaticBeam
-
-            if isinstance(experiment.beam, PolychromaticBeam):
-                if "s0_cal" in reflections:
-                    s0 = reflections["s0_cal"].select(isel)
-                elif "wavelength" in reflections:
-                    unit_s0 = flex.vec3_double(len(isel), experiment.beam.get_unit_s0())
-                    s0 = unit_s0 / reflections["wavelength"].select(isel)
-                else:
-                    s0 = flex.vec3_double(len(isel), experiment.beam.get_unit_s0())
-            else:
-                s0 = experiment.beam.get_s0()
+            s0 = experiment.beam.get_s0()
 
         result = {
             "s0": s0,
@@ -914,6 +903,24 @@ class LauePredictionParameterisation(PredictionParameterisation):
         self._s0 = reflections["s0_cal"]
         self._unit_s0 = self._s0.each_normalize()
         return
+
+    def _get_model_data_for_experiment(self, experiment, reflections, isel):
+        # s0 is per-reflection for Laue; _local_setup reads it from "s0_cal"
+        D = flex.mat3_double(len(isel))
+        panels = reflections["panel"].select(isel)
+        for ipanel, D_mat in enumerate([p.get_D_matrix() for p in experiment.detector]):
+            sel = panels == ipanel
+            D.set_selected(sel, D_mat)
+
+        result = {
+            "s0": reflections["s0_cal"].select(isel),
+            "U": matrix.sqr(experiment.crystal.get_U()),
+            "B": matrix.sqr(experiment.crystal.get_B()),
+            "D": D,
+        }
+        if experiment.goniometer:
+            result["S"] = matrix.sqr(experiment.goniometer.get_setting_rotation())
+        return result
 
     def get_gradients(self, reflections, callback=None):
         """Calculate gradients of the prediction formula with respect to each
