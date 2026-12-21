@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
 from math import floor, sqrt
 
 import numpy as np
@@ -238,25 +237,30 @@ Summary of input data:
         and then compute the CC 1/2 of the remaining data
         """
 
-        # Create a lookup table for each reflection by dataset i.e. group of images
-        dataset_lookup = defaultdict(list)
-        for i, b in enumerate(self.reflection_table["group"]):
-            dataset_lookup[b].append(i)
+        group_id, first, group_index = np.unique(
+            self.reflection_table["group"].as_numpy_array(),
+            return_index=True,
+            return_inverse=True,
+        )
+        # rows sorted by group: rows[bounds[g] : bounds[g + 1]] are the rows of group g
+        rows = np.argsort(group_index, kind="stable")
+        bounds = np.searchsorted(group_index[rows], np.arange(len(first) + 1))
 
-        # Compute CC1/2 minus each dataset
+        # Compute CC1/2 minus each group, in order of first appearance
         cchalf_i = {}
-        for dataset in dataset_lookup:
+        for g in np.argsort(first):
             # Remove the contribution of the observations from the current group
-            rows = np.array(dataset_lookup[dataset])
             sum_x, sum_x2, n = (
                 total - part
-                for total, part in zip(self._sums, self._sums_per_unique(rows))
+                for total, part in zip(
+                    self._sums, self._sums_per_unique(rows[bounds[g] : bounds[g + 1]])
+                )
             )
             cchalf = compute_cchalf_from_reflection_sums(
                 sum_x, sum_x2, n, self._bin_index, self.binner.nbins()
             )
-            cchalf_i[dataset] = cchalf
-            logger.info("CC 1/2 excluding group %d: %.3f", dataset, 100 * cchalf)
+            cchalf_i[int(group_id[g])] = cchalf
+            logger.info("CC 1/2 excluding group %d: %.3f", group_id[g], 100 * cchalf)
 
         return cchalf_i
 
