@@ -4,6 +4,8 @@ import logging
 from collections import defaultdict
 from math import floor, sqrt
 
+import numpy as np
+
 from cctbx import crystal, miller
 
 from dials.array_family import flex
@@ -81,53 +83,19 @@ class ReflectionSum:
         self.n = n
 
 
-class BinData:
-    """
-    A helper class to store mean and variance
-    """
-
-    def __init__(self):
-        self.mean = []
-        self.var = []
-
-
 def compute_cchalf(mean, var):
     """
     Compute the CC 1/2 using the formular from Assmann, Brehm and Diederichs 2016
 
-    :param mean: The list of mean intensities
-    :param var: The list of variances on the half set of mean intensities
+    :param mean: The array of mean intensities
+    :param var: The array of variances on the half set of mean intensities
     :returns: The CC 1/2
     """
     assert len(mean) == len(var)
     n = len(mean)
-    mean_of_means = sum(mean) / n
-    sigma_e = sum(var) / n
-    sigma_y = sum((m - mean_of_means) ** 2 for m in mean) / (n - 1)
-    cchalf = (sigma_y - sigma_e) / (sigma_y + sigma_e)
-    return cchalf
-
-
-def compute_mean_cchalf_in_bins(bin_data):
-    """
-    Compute the mean cchalf averaged across resolution bins
-
-    :param bin_data: The mean and variance in each bin
-    :returns: The mean CC 1/2
-    """
-    mean_cchalf = 0
-    count = 0
-    for bin_i in bin_data:
-        mean = bin_i.mean
-        var = bin_i.var
-        n = len(mean)
-        if n > 1:
-            cchalf = compute_cchalf(mean, var)
-            mean_cchalf += n * cchalf
-            count += n
-    if count:
-        mean_cchalf /= count
-    return mean_cchalf
+    sigma_e = float(var.sum()) / n
+    sigma_y = float(((mean - mean.sum() / n) ** 2).sum()) / (n - 1)
+    return (sigma_y - sigma_e) / (sigma_y + sigma_e)
 
 
 def compute_cchalf_from_reflection_sums(reflection_sums, binner):
@@ -135,23 +103,28 @@ def compute_cchalf_from_reflection_sums(reflection_sums, binner):
     Compute the CC 1/2 by computing the CC 1/2 in resolution bins and then
     computing the weighted mean of the binned CC 1/2 values
     """
-    # Compute Mean and variance of reflection intensities
-    bin_data = [BinData() for _ in range(binner.nbins())]
-    for h in reflection_sums:
-        sum_x = reflection_sums[h].sum_x
-        sum_x2 = reflection_sums[h].sum_x2
-        n = reflection_sums[h].n
-
-        if n > 1:
-            mean = sum_x / n
-            var = (sum_x2 - (sum_x) ** 2 / n) / (n - 1)
-            var = var / n
-            index = binner.index(h)
-            bin_data[index].mean.append(mean)
-            bin_data[index].var.append(var)
+    sum_x = np.array([s.sum_x for s in reflection_sums.values()])
+    sum_x2 = np.array([s.sum_x2 for s in reflection_sums.values()])
+    n = np.array([s.n for s in reflection_sums.values()])
+    bin_index = np.array([binner.index(h) for h in reflection_sums])
+    nbins = binner.nbins()
+    sel = n > 1
+    n, sum_x, sum_x2, bin_index = n[sel], sum_x[sel], sum_x2[sel], bin_index[sel]
+    mean = sum_x / n
+    var = (sum_x2 - sum_x**2 / n) / (n - 1) / n
 
     # Compute the mean cchalf in resolution bins
-    return compute_mean_cchalf_in_bins(bin_data)
+    mean_cchalf = 0
+    count = 0
+    for i in range(nbins):
+        in_bin = bin_index == i
+        n_bin = np.count_nonzero(in_bin)
+        if n_bin > 1:
+            mean_cchalf += n_bin * compute_cchalf(mean[in_bin], var[in_bin])
+            count += n_bin
+    if count:
+        mean_cchalf /= count
+    return mean_cchalf
 
 
 class PerGroupCChalfStatistics:
