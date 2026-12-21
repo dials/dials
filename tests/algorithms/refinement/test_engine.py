@@ -5,13 +5,21 @@ import copy
 import pytest
 
 from dxtbx.model.experiment_list import ExperimentListFactory
+from scitbx import lbfgs
 
 from dials.algorithms.refinement.engine import (
     DOF_TOO_LOW,
+    MAX_ITERATIONS,
     MAX_TRIAL_ITERATIONS,
     OBJECTIVE_INCREASE,
+    STEP_TOO_SMALL,
+    GaussNewtonIterations,
+    Journal,
 )
 from dials.algorithms.refinement.refiner import RefinerFactory
+from dials.algorithms.refinement.sparse_engine import (
+    GaussNewtonIterations as SparseGaussNewtonIterations,
+)
 from dials.array_family import flex
 from dials.command_line.refine import working_phil
 
@@ -26,19 +34,35 @@ def _single_sweep_inputs(dials_data):
     return experiments, reflections
 
 
+def _make_params(
+    engine: str,
+    sparse: bool | None = False,
+    fix_beam_detector: bool = True,
+    max_iterations: int | None = None,
+):
+    params = working_phil.extract()
+    params.refinement.parameterisation.scan_varying = False
+    if sparse is not None:
+        params.refinement.parameterisation.sparse = sparse
+    if fix_beam_detector:
+        params.refinement.parameterisation.beam.fix = "all"
+        params.refinement.parameterisation.detector.fix = "all"
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.refinery.engine = engine
+    if max_iterations is not None:
+        params.refinement.refinery.max_iterations = max_iterations
+    return params
+
+
 def test_sparse_and_dense_dof_and_reduced_chi_squared(dials_data):
     experiments, reflections = _single_sweep_inputs(dials_data)
 
-    dense_params = working_phil.extract()
-    dense_params.refinement.parameterisation.scan_varying = False
-    dense_params.refinement.parameterisation.sparse = False
-    dense_params.refinement.reflections.outlier.algorithm = "null"
-    dense_params.refinement.refinery.engine = "LevMar"
-    dense_params.refinement.refinery.max_iterations = 2
-
-    sparse_params = copy.deepcopy(dense_params)
-    sparse_params.refinement.parameterisation.sparse = True
-    sparse_params.refinement.refinery.engine = "SparseLevMar"
+    dense_params = _make_params(
+        "LevMar", sparse=False, fix_beam_detector=False, max_iterations=1
+    )
+    sparse_params = _make_params(
+        "SparseLevMar", sparse=True, fix_beam_detector=False, max_iterations=1
+    )
 
     dense_refiner = RefinerFactory.from_parameters_data_experiments(
         dense_params, reflections.copy(), copy.deepcopy(experiments)
@@ -54,8 +78,9 @@ def test_sparse_and_dense_dof_and_reduced_chi_squared(dials_data):
     assert sparse_refiner._refinery.dof == (
         sparse_refiner._refinery.n_equations - len(sparse_refiner._refinery.x)
     )
-    assert sparse_history["reduced_chi_squared"] == pytest.approx(
-        dense_history["reduced_chi_squared"], rel=1e-10
+    # Compare step 0 reduced_chi_squared (depends only on x_0 and dof, independent of solver)
+    assert sparse_history["reduced_chi_squared"][0] == pytest.approx(
+        dense_history["reduced_chi_squared"][0], rel=1e-12
     )
 
 
@@ -65,21 +90,17 @@ def test_signed_dof_too_low_when_equations_fewer_than_parameters(
 ):
     experiments, reflections = _single_sweep_inputs(dials_data)
 
-    params = working_phil.extract()
-    params.refinement.parameterisation.scan_varying = False
+    params = _make_params(engine_name, sparse=None, fix_beam_detector=True)
     params.refinement.parameterisation.auto_reduction.action = "none"
-    params.refinement.parameterisation.beam.fix = "all"
-    params.refinement.parameterisation.detector.fix = "all"
-    params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.refinery.engine = engine_name
 
-    # Build refiner with enough reflections, then keep 1 matched reflection (3 equations < 6 crystal params)
+    # Build refiner with enough reflections to pass ReflectionManager minimum-count
+    # checks, then shrink _refman._reflections directly to 1 matched reflection
+    # (3 equations < 9 free crystal parameters) to test the engine dof guard.
     refiner = RefinerFactory.from_parameters_data_experiments(
         params, reflections.copy(), copy.deepcopy(experiments)
     )
     matches = refiner._refman.get_obs()
-    keep_one = flex.size_t([0])
-    refiner._refman._reflections = matches.select(keep_one)
+    refiner._refman._reflections = matches.select(flex.size_t([0]))
 
     history = refiner.run()
     assert refiner._refinery.dof == 3 - len(refiner._refinery.x)
@@ -89,15 +110,8 @@ def test_signed_dof_too_low_when_equations_fewer_than_parameters(
 
 
 def test_lbfgs_rollback_restores_models_after_rejected_trial(dials_data, monkeypatch):
-    from scitbx import lbfgs
-
     experiments, reflections = _single_sweep_inputs(dials_data)
-    params = working_phil.extract()
-    params.refinement.parameterisation.scan_varying = False
-    params.refinement.parameterisation.beam.fix = "all"
-    params.refinement.parameterisation.detector.fix = "all"
-    params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.refinery.engine = "SimpleLBFGS"
+    params = _make_params("SimpleLBFGS")
 
     refiner = RefinerFactory.from_parameters_data_experiments(
         params, reflections.copy(), copy.deepcopy(experiments)
@@ -126,22 +140,12 @@ def test_lbfgs_rollback_restores_models_after_rejected_trial(dials_data, monkeyp
 
 def test_gauss_newton_rollback_restores_history_and_esds(dials_data, monkeypatch):
     experiments, reflections = _single_sweep_inputs(dials_data)
-    params = working_phil.extract()
-    params.refinement.parameterisation.scan_varying = False
-    params.refinement.parameterisation.sparse = False
-    params.refinement.parameterisation.beam.fix = "all"
-    params.refinement.parameterisation.detector.fix = "all"
-    params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.refinery.engine = "GaussNewton"
-    params.refinement.refinery.max_iterations = 5
+    params = _make_params("GaussNewton", max_iterations=5)
 
-    # Baseline 1-step (max_iterations=0 -> step 0 solve & ESDs at x_0)
-    base_params = copy.deepcopy(params)
-    base_params.refinement.refinery.max_iterations = 1
+    # Baseline step-0 solve & ESDs at x_0 (_max_iterations = 0 stops before step 1)
     base_refiner = RefinerFactory.from_parameters_data_experiments(
-        base_params, reflections.copy(), copy.deepcopy(experiments)
+        copy.deepcopy(params), reflections.copy(), copy.deepcopy(experiments)
     )
-    # Run step 0 only by setting _max_iterations = 0 on engine
     base_refiner._refinery._max_iterations = 0
     base_history = base_refiner.run()
     expected_esds = list(
@@ -153,7 +157,6 @@ def test_gauss_newton_rollback_restores_history_and_esds(dials_data, monkeypatch
         params, reflections.copy(), copy.deepcopy(experiments)
     )
     div_engine = div_refiner._refinery
-    orig_step_forward = div_engine.step_forward
 
     def exploding_step_forward():
         div_engine.old_x = div_engine.x.deep_copy()
@@ -171,24 +174,31 @@ def test_gauss_newton_rollback_restores_history_and_esds(dials_data, monkeypatch
     assert list(
         div_refiner.get_experiments()[0].crystal.get_cell_parameter_sd()
     ) == pytest.approx(expected_esds, rel=1e-10)
-    _ = orig_step_forward
+
+
+def test_gauss_newton_step_threshold_terminates_cleanly(dials_data):
+    experiments, reflections = _single_sweep_inputs(dials_data)
+    params = _make_params("GaussNewton")
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    gn = GaussNewtonIterations(
+        target=refiner._target,
+        prediction_parameterisation=refiner._pred_param,
+        step_threshold=1.0,
+    )
+    gn.run()
+    assert gn.history.reason_for_termination == STEP_TOO_SMALL
 
 
 def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
     dials_data, monkeypatch
 ):
     experiments, reflections = _single_sweep_inputs(dials_data)
-    params = working_phil.extract()
-    params.refinement.parameterisation.scan_varying = False
-    params.refinement.parameterisation.sparse = False
-    params.refinement.parameterisation.beam.fix = "all"
-    params.refinement.parameterisation.detector.fix = "all"
-    params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.refinery.engine = "LevMar"
+    params = _make_params("LevMar")
 
     # Reference 1-accepted-step LevMar run (terminating cleanly at step 1)
-    ref_params = copy.deepcopy(params)
-    ref_params.refinement.refinery.max_iterations = 1
+    ref_params = _make_params("LevMar", max_iterations=1)
     ref_refiner = RefinerFactory.from_parameters_data_experiments(
         ref_params, reflections.copy(), copy.deepcopy(experiments)
     )
@@ -196,21 +206,23 @@ def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
     expected_x1 = ref_history["parameter_vector"][-1]
     expected_sd = list(ref_refiner.get_experiments()[0].crystal.get_cell_parameter_sd())
 
-    # Now let step 0 -> step 1 succeed, then force all trial evaluations from step 1
-    # to have worse objective so MAX_TRIAL_ITERATIONS triggers at accepted_steps == 1.
+    # Let the first trial evaluation succeed (step 0 -> step 1), then reject every
+    # subsequent trial evaluation independent of n_iterations so MAX_TRIAL_ITERATIONS
+    # triggers after one accepted step.
     trial_refiner = RefinerFactory.from_parameters_data_experiments(
         params, reflections.copy(), copy.deepcopy(experiments)
     )
     trial_engine = trial_refiner._refinery
     orig_build_up = trial_engine.build_up
     orig_objective = trial_engine.objective
+    n_trials = {"n": 0}
     in_trial_eval = {"reject": False}
 
     def wrapped_build_up(objective_only=False):
         orig_build_up(objective_only=objective_only)
-        in_trial_eval["reject"] = bool(
-            objective_only and trial_engine.n_iterations >= 1
-        )
+        if objective_only:
+            n_trials["n"] += 1
+        in_trial_eval["reject"] = objective_only and n_trials["n"] > 1
 
     def wrapped_objective():
         val = orig_objective()
@@ -225,8 +237,46 @@ def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
     assert trial_history.reason_for_termination == MAX_TRIAL_ITERATIONS
     assert trial_history.get_nrows() == 2
     assert trial_history["parameter_vector"][-1] == pytest.approx(expected_x1)
+    assert trial_history["solution_norm"][-1] == pytest.approx(
+        ref_history["solution_norm"][-1]
+    )
     actual_sd = list(trial_refiner.get_experiments()[0].crystal.get_cell_parameter_sd())
     assert actual_sd == pytest.approx(expected_sd, rel=1e-10)
+
+
+def test_levmar_max_iterations_counts_only_accepted_steps(dials_data, monkeypatch):
+    experiments, reflections = _single_sweep_inputs(dials_data)
+    params = _make_params("LevMar", max_iterations=2)
+
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    engine = refiner._refinery
+    orig_build_up = engine.build_up
+    orig_objective = engine.objective
+    n_trials = {"n": 0}
+    in_trial_eval = {"reject": False}
+
+    def wrapped_build_up(objective_only=False):
+        orig_build_up(objective_only=objective_only)
+        if objective_only:
+            n_trials["n"] += 1
+        # Reject every odd trial (trials 1 and 3), accept trials 2 and 4
+        in_trial_eval["reject"] = objective_only and (n_trials["n"] % 2 == 1)
+
+    def wrapped_objective():
+        val = orig_objective()
+        if in_trial_eval["reject"]:
+            return val + 1.0e9
+        return val
+
+    monkeypatch.setattr(engine, "build_up", wrapped_build_up)
+    monkeypatch.setattr(engine, "objective", wrapped_objective)
+
+    history = refiner.run()
+    assert history.reason_for_termination == MAX_ITERATIONS
+    assert n_trials["n"] == 4
+    assert history.get_nrows() == 3
 
 
 @pytest.mark.parametrize(
@@ -240,15 +290,10 @@ def test_levmar_max_trial_iterations_preserves_accepted_history_and_esds(
 def test_journaling_track_step_gradient_and_jacobian_structure(
     dials_data, tmp_path, engine_name, sparse
 ):
-    from dials.algorithms.refinement.engine import Journal
-
     experiments, reflections = _single_sweep_inputs(dials_data)
-    params = working_phil.extract()
-    params.refinement.parameterisation.scan_varying = False
-    params.refinement.parameterisation.sparse = sparse
-    params.refinement.reflections.outlier.algorithm = "null"
-    params.refinement.refinery.engine = engine_name
-    params.refinement.refinery.max_iterations = 1
+    params = _make_params(
+        engine_name, sparse=sparse, fix_beam_detector=False, max_iterations=1
+    )
     params.refinement.refinery.journal.track_step = True
     params.refinement.refinery.journal.track_gradient = True
     params.refinement.refinery.journal.track_jacobian_structure = True
@@ -273,35 +318,23 @@ def test_journaling_track_step_gradient_and_jacobian_structure(
     assert reloaded["solution"] == history["solution"]
 
 
-def test_lbfgs_zero_matches_and_sparse_gauss_newton(dials_data):
-    from dials.algorithms.refinement.sparse_engine import (
-        GaussNewtonIterations as SparseGaussNewtonIterations,
-    )
-
+def test_lbfgs_curvs_zero_matches(dials_data):
     experiments, reflections = _single_sweep_inputs(dials_data)
-
-    # 1. Target & LBFGScurvs handle nref == 0 trial points without tuple-unpack ValueError
-    lbfgs_params = working_phil.extract()
-    lbfgs_params.refinement.parameterisation.scan_varying = False
-    lbfgs_params.refinement.reflections.outlier.algorithm = "null"
-    lbfgs_params.refinement.refinery.engine = "LBFGScurvs"
+    lbfgs_params = _make_params("LBFGScurvs", fix_beam_detector=False)
     lbfgs_refiner = RefinerFactory.from_parameters_data_experiments(
         lbfgs_params, reflections.copy(), copy.deepcopy(experiments)
     )
-    empty_block = flex.reflection_table()
     f, g, c = lbfgs_refiner._target.compute_functional_gradients_and_curvatures(
-        empty_block
+        flex.reflection_table()
     )
     assert f == 1.0e12
     assert len(g) == len(lbfgs_refiner._pred_param)
     assert len(c) == len(lbfgs_refiner._pred_param)
 
-    # 2. sparse_engine.GaussNewtonIterations runs without set_cholesky_factor AttributeError
-    sparse_params = working_phil.extract()
-    sparse_params.refinement.parameterisation.scan_varying = False
-    sparse_params.refinement.parameterisation.sparse = True
-    sparse_params.refinement.reflections.outlier.algorithm = "null"
-    sparse_params.refinement.refinery.engine = "SparseLevMar"
+
+def test_sparse_gauss_newton_runs_cleanly(dials_data):
+    experiments, reflections = _single_sweep_inputs(dials_data)
+    sparse_params = _make_params("SparseLevMar", sparse=True, fix_beam_detector=False)
     sparse_refiner = RefinerFactory.from_parameters_data_experiments(
         sparse_params, reflections.copy(), copy.deepcopy(experiments)
     )

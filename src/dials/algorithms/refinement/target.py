@@ -324,9 +324,9 @@ class Target:
         # unreasonable regions of parameter space where no predictions exist.
         # Unfortunately the L-BFGS line search does make such extreme trials.
         if nref == 0:
-            curvs = [1.0] * len(self._prediction_parameterisation)
-            self._curv = curvs
-            return 1.0e12, [1.0] * len(self._prediction_parameterisation), curvs
+            n = len(self._prediction_parameterisation)
+            self._curv = [1.0] * n
+            return 1.0e12, [1.0] * n, [1.0] * n
 
         residuals, weights = self._extract_residuals_and_weights(matches)
         w_resid = weights * residuals

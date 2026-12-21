@@ -44,8 +44,8 @@ refinery
     .type = choice
 
   max_iterations = None
-    .help = "Maximum number of iterations in refinement before termination."
-            "None implies the engine supplies its own default."
+    .help = "Maximum number of accepted iterations in refinement before"
+            "termination. None implies the engine supplies its own default."
     .type = int(value_min=1)
 
   log = None
@@ -488,6 +488,9 @@ class Refinery:
         """Calculate the structure of the Jacobian matrix and output as a table for
         display"""
         result = []
+        # Note: when constraints are active without #3410, self._jacobian holds the
+        # constrained Jacobian (fewer columns than get_param_names()). #3410 keeps
+        # the unconstrained Jacobian here so columns match get_param_names() 1:1.
         p_names = self._parameters.get_param_names()
         if isinstance(self._jacobian, sparse.matrix):
             for name, col in zip(p_names, self._jacobian.cols()):
@@ -712,7 +715,8 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
         return int(self.n_equations) - len(self.x)
 
     def chi_sq(self) -> float:
-        return 2.0 * self.objective() / self.dof
+        dof = self.dof
+        return 2.0 * self.objective() / dof if dof > 0 else float("inf")
 
     def build_up(self, objective_only=False):
         """Build the normal equations from the current predictions. These are
@@ -819,10 +823,9 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def calculate_esds(self):
         """Calculate ESDs of parameters"""
 
-        # it is possible to get here with zero steps taken by the minimiser. For
-        # example by failing for the MAX_TRIAL_ITERATIONS reason before any forward
-        # steps are taken with the LevMar engine. If so the below is invalid,
-        # so return early
+        # it is possible to get here with zero steps recorded in the journal (for
+        # example when refinement terminates early for DOF_TOO_LOW). If so the
+        # below is invalid, so return early
         if self.history.get_nrows() == 0:
             return None
 
@@ -998,7 +1001,7 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
     def add_constant_to_diagonal(self, mu):
         """Add the constant value mu to the diagonal of the normal matrix"""
         a = self.normal_matrix_packed_u()
-        a.matrix_packed_u_diagonal_add_in_place(self.mu)
+        a.matrix_packed_u_diagonal_add_in_place(mu)
 
     def report_progress(self, objective):
         """Callback within the refinement main loop that can be overridden to
@@ -1036,9 +1039,10 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             return
 
         self.setup_mu()
-        accepted_steps = 0
         accepted_cf = None
         accepted_mu = None
+        accepted_step_norm = 0.0
+        accepted_step = None
 
         while True:
             # set functional and gradients for the step
@@ -1063,6 +1067,10 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             if nu == 2:
                 accepted_cf = self.cf
                 accepted_mu = self.mu
+                accepted_step_norm = self.step().norm()
+                accepted_step = (
+                    list(self.step()) if "solution" in self.history else None
+                )
 
             # standard journalling
             self.update_journal()
@@ -1108,23 +1116,18 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             actual_decrease = self._f - objective_new
             rho = actual_decrease / expected_decrease
             if rho > 0:
-                accepted_steps += 1
                 self.n_iterations += 1
                 self.mu *= max(1 / 3, 1 - (2 * rho - 1) ** 3)
                 nu = 2
             else:
                 self.step_backward()
                 if nu >= 8192:
-                    if accepted_steps == 0:
-                        self.history.del_last_row()
-                        self.cf = None
-                    else:
-                        self.cf = accepted_cf
-                        self.history.set_last_cell("mu", accepted_mu)
-                        self.history.set_last_cell("nu", 2)
-                        self.history.set_last_cell("solution_norm", 0.0)
-                        if "solution" in self.history:
-                            self.history.set_last_cell("solution", [0.0] * len(self.x))
+                    self.cf = accepted_cf
+                    self.history.set_last_cell("mu", accepted_mu)
+                    self.history.set_last_cell("nu", 2)
+                    self.history.set_last_cell("solution_norm", accepted_step_norm)
+                    if "solution" in self.history:
+                        self.history.set_last_cell("solution", accepted_step)
                     self.history.reason_for_termination = MAX_TRIAL_ITERATIONS
                     break
                 self.history.del_last_row()
