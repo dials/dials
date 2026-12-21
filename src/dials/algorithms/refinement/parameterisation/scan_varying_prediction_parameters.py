@@ -123,6 +123,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if self._varying_goniometers:
             to_cache.extend(goniometer_parameterisations)
         self._derivative_cache = StateDerivativeCache(to_cache)
+        self._current_frame = {}
 
         # set up base class
         super().__init__(
@@ -137,6 +138,14 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # Avoid calculation in calculate_model_state_uncertainties unless this
         # is set to True
         self.set_scan_varying_errors = False
+
+    def set_param_vals(self, vals):
+        self._current_frame = {}
+        super().set_param_vals(vals)
+
+    def fix_params(self, fix):
+        self._current_frame = {}
+        super().fix_params(fix)
 
     def _get_xl_orientation_parameterisation(self, experiment_id):
         """Return the crystal orientation parameterisation for the requested
@@ -235,10 +244,12 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if "S_matrix" not in reflections:
             reflections["S_matrix"] = flex.mat3_double(nref)
 
-        # Clear the state derivative cache and record the number of composed
-        # reflections, which the cached iselections index
-        self._derivative_cache.clear()
-        self._derivative_cache.nref = nref
+        if not skip_derivatives:
+            # Clear the state derivative cache and record the row indices of the
+            # composed reflections, which the cached iselections refer to
+            self._derivative_cache.clear()
+            self._derivative_cache.nref = nref
+            reflections["imatch"] = flex.size_t_range(nref)
 
     def compose(self, reflections, skip_derivatives=False):
         """Compose scan-varying crystal parameterisations at the specified image
@@ -264,9 +275,6 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             bp = self._get_beam_parameterisation(iexp)
             dp = self._get_detector_parameterisation(iexp)
             gp = self._get_goniometer_parameterisation(iexp)
-
-            # reset current frame cache for scan-varying parameterisations
-            self._current_frame = {}
 
             # order the reflections by block, keeping table order within a block
             order = flex.sort_permutation(blocks, stable=True)
@@ -328,9 +336,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                             dmat = self._get_state_from_parameterisation(
                                 dp, frame, multi_state_elt=panel_id
                             )
-                            if dmat is None:
-                                dmat = exp.detector[panel_id].get_d_matrix()
-                            Dmat = exp.detector[panel_id].get_D_matrix()
+                            Dmat = dmat.inverse()
                             reflections["d_matrix"].set_selected(subsel2, dmat)
                             reflections["D_matrix"].set_selected(subsel2, Dmat)
 
@@ -342,13 +348,11 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                                 ):
                                     if dd is None:
                                         continue
-                                    self._derivative_cache.append(dp, j, dd, subsel)
+                                    self._derivative_cache.append(dp, j, dd, subsel2)
 
                     else:  # parameterised detector is single panel
                         dmat = self._get_state_from_parameterisation(dp, frame)
-                        if dmat is None:
-                            dmat = exp.detector[0].get_d_matrix()
-                        Dmat = exp.detector[0].get_D_matrix()
+                        Dmat = dmat.inverse()
                         reflections["d_matrix"].set_selected(subsel, dmat)
                         reflections["D_matrix"].set_selected(subsel, Dmat)
 
@@ -409,6 +413,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # identify which crystal parameterisations to use for this experiment
         xl_op = self._get_xl_orientation_parameterisation(experiment_id)
         xl_ucp = self._get_xl_unit_cell_parameterisation(experiment_id)
+        if not (hasattr(xl_op, "num_sets") or hasattr(xl_ucp, "num_sets")):
+            return None
 
         # pre-calculated matrices for fixed parameterisations
         fixed_B = None
@@ -442,6 +448,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which beam parameterisation to use for this experiment
         bp = self._get_beam_parameterisation(experiment_id)
+        if not hasattr(bp, "num_sets"):
+            return None
 
         s0_list = []
         for i in obs_image_numbers:
@@ -460,6 +468,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which goniometer parameterisation to use for this experiment
         gp = self._get_goniometer_parameterisation(experiment_id)
+        if not hasattr(gp, "num_sets"):
+            return None
 
         S_list = []
         for i in obs_image_numbers:
@@ -489,10 +499,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         calculate is the gradient calculator method for the scan-varying model"""
 
         # The rows of the composed reflections that isel refers to
-        if "imatch" in reflections:
-            sel = reflections["imatch"].select(isel)
-        else:
-            sel = isel
+        sel = reflections["imatch"].select(isel)
 
         # Map rows of the composed reflections to rows of these reflections. Any
         # row not in sel maps past the end of these reflections.
@@ -618,6 +625,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_op is not None:
             try:
                 xl_op.compose(obs_image_number)
+                self._current_frame[xl_op] = obs_image_number
                 result["U_cov"] = xl_op.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass
@@ -625,6 +633,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_ucp is not None:
             try:
                 xl_ucp.compose(obs_image_number)
+                self._current_frame[xl_ucp] = obs_image_number
                 result["B_cov"] = xl_ucp.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass

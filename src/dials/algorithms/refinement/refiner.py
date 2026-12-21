@@ -1145,15 +1145,13 @@ class Refiner:
         compose the derivatives of states of the model as this is expensive and
         they are not needed outside of a refinement run"""
 
-        reflections = self.predict_for_reflection_table(
-            self._refman.get_indexed(), skip_derivatives=True
-        )
+        reflections = self.predict_for_reflection_table(self._refman.get_indexed())
         reflections.sort("iobs")
         mask = self.selection_used_for_refinement()
         reflections.set_flags(mask, reflections.flags.used_in_refinement)
         return reflections
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         # delegate to the target object, which has access to the predictor
@@ -1173,6 +1171,8 @@ class ScanVaryingRefiner(Refiner):
             s0_list = self._pred_param.get_varying_s0(obs_image_numbers, iexp)
             if s0_list is not None:
                 exp.beam.set_s0_at_scan_points(s0_list)
+            elif exp.beam is not None:
+                exp.beam.reset_scan_points()
 
             # write scan-varying setting rotation matrices back to goniometer models
             S_list = self._pred_param.get_varying_setting_rotation(
@@ -1180,11 +1180,15 @@ class ScanVaryingRefiner(Refiner):
             )
             if S_list is not None:
                 exp.goniometer.set_setting_rotation_at_scan_points(S_list)
+            elif exp.goniometer is not None:
+                exp.goniometer.reset_scan_points()
 
             # write scan-varying crystal setting matrices back to crystal models
             A_list = self._pred_param.get_varying_UB(obs_image_numbers, iexp)
             if A_list is not None:
                 exp.crystal.set_A_at_scan_points(A_list)
+            elif exp.crystal is not None:
+                exp.crystal.reset_scan_points()
 
             # Calculate scan-varying errors if requested
             if self._pred_param.set_scan_varying_errors:
