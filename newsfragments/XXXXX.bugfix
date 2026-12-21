@@ -1,1 +1,0 @@
-``dials.refine``: Fix unit-cell group restraints for shared multi-sweep crystals, prevent in-place mutation of ``sigmas`` across crystals, and handle all-symmetry-zeroed restraint sigmas without crashing.

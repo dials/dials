@@ -6,7 +6,6 @@ from math import pi
 from scitbx import sparse
 from scitbx.array_family import flex
 
-from dials.algorithms.refinement import DialsRefineConfigError
 from dials_refinement_helpers_ext import CalculateCellGradients
 
 logger = logging.getLogger(__name__)
@@ -223,7 +222,7 @@ class MeanUnitCellTie:
         self._xlucp = model_parameterisations
         self._nxls = len(model_parameterisations)
         if self._nxls < 2:
-            raise DialsRefineConfigError(
+            raise ValueError(
                 "At least two crystals are required for group unit cell restraints"
             )
         sigma = list(sigma)
