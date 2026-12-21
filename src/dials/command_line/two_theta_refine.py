@@ -105,7 +105,7 @@ phil_scope = parse(
 
     triclinic = False
       .type = bool
-      .help = "If true remove rotational symmetry constraints and refine a"
+      .help = "If true remove rotational symmetry constraints and refine a "
               "triclinic cell"
   }
 """,
@@ -195,16 +195,17 @@ class Script:
         return reflections
 
     @staticmethod
-    def convert_to_P1(reflections, experiments):
+    def remove_rotational_symmetry(experiments):
         """Remove rotational symmetry constraints from the input crystals while
         keeping their existing lattice basis and centring translations"""
         for crystal in experiments.crystals():
             sg = crystal.get_space_group()
+            # Keep centring translations only, giving e.g. I 1, C 1, or R 1 (hexagonal axes)
             triclinic_sg = sgtbx.space_group()
             for ltr in sg.ltr():
                 triclinic_sg.expand_ltr(ltr)
             crystal.set_space_group(triclinic_sg)
-        return reflections, experiments
+        return experiments
 
     @staticmethod
     def create_refiner(params, reflections, experiments):
@@ -436,9 +437,9 @@ class Script:
             logger.info("The following parameters have been modified:\n")
             logger.info(diff_phil)
 
-        # Convert to P 1?
+        # Remove rotational symmetry constraints?
         if params.refinement.triclinic:
-            reflections, experiments = self.convert_to_P1(reflections, experiments)
+            experiments = self.remove_rotational_symmetry(experiments)
 
         # Combine crystals?
         if params.refinement.combine_crystal_models and len(experiments) > 1:

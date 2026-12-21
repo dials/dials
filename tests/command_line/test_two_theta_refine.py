@@ -141,11 +141,28 @@ def test_two_theta_refine_triclinic_centred_lattice(dials_data, tmp_path):
         orig_xl.get_unit_cell().volume(), rel=0.01
     )
     # All 6 lengths and angles were refined freely without cubic constraints
-    assert len(set(recalc_uc.parameters()[:3])) == 3
+    a, b, c, alpha, beta, gamma = recalc_uc.parameters()
+    assert max(a, b, c) - min(a, b, c) > 1e-3
+    assert any(abs(angle - 90.0) > 1e-3 for angle in (alpha, beta, gamma))
     assert all(sd > 0 for sd in recalc_sd)
     assert ref_xl.get_recalculated_cell_volume_sd() > 0
+
+    cif_block = gemmi.cif.read_file(str(tmp_path / "refined_cell.cif")).sole_block()
+    assert float(cif_block.find_value("_cell_length_a").split("(")[0]) == pytest.approx(
+        a, abs=1e-3
+    )
+    assert float(cif_block.find_value("_cell_volume").split("(")[0]) == pytest.approx(
+        recalc_uc.volume(), abs=1.0
+    )
 
     mmcif_block = gemmi.cif.read_file(str(tmp_path / "refined_cell.mmcif")).sole_block()
     assert float(mmcif_block.find_value("_cell.volume")) == pytest.approx(
         recalc_uc.volume(), abs=1e-3
+    )
+
+    p4p_lines = (tmp_path / "refined_cell.p4p").read_text().splitlines()
+    cell_line = next(line for line in p4p_lines if line.startswith("CELL "))
+    p4p_vals = [float(tok) for tok in cell_line.split()[1:]]
+    assert p4p_vals == pytest.approx(
+        [a, b, c, alpha, beta, gamma, recalc_uc.volume()], abs=1e-3
     )
