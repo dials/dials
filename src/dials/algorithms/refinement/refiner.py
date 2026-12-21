@@ -29,6 +29,7 @@ from dials.algorithms.refinement.prediction.managed_predictors import (
     ExperimentsPredictorFactory,
 )
 from dials.algorithms.refinement.refinement_helpers import (
+    compute_delpsidstar,
     compute_radial_and_transverse_residuals,
     ordinal_number,
     string_sel,
@@ -277,17 +278,18 @@ class RefinerFactory:
 
     @classmethod
     def reflections_after_outlier_rejection(cls, params, reflections, experiments):
-        # copy the experiments and refinement parameters
+        # copy the experiments
         experiments = _copy_experiments_for_refining(experiments)
-        params_copy = copy.copy(params)
-        params_copy.refinement = copy.deepcopy(params.refinement)
 
-        _, refman, _, _ = cls._build_reflection_manager_and_predictor(
-            params_copy, reflections, experiments
+        experiments, refman, _, _ = cls._build_reflection_manager_and_predictor(
+            params, reflections, experiments
         )
 
+        # the managed reflections carry no shoeboxes: return the input ones
         obs = refman.get_obs()
-        return reflections.select(obs["iobs"])
+        if "shoebox" in reflections:
+            obs["shoebox"] = reflections["shoebox"].select(obs["iobs"])
+        return obs
 
     @classmethod
     def flag_outliers(cls, params, reflections, experiments):
@@ -404,21 +406,22 @@ class RefinerFactory:
             rot_coords = (
                 params.refinement.reflections.outlier.mcd.rotational_coordinates
             )
+            # get_col_names rejects deltapsi/delpsidstar for scans, so this catches
+            # Laue/ToF runs (which pass do_stills=True to get_col_names).
             if rot_coords in ("deltapsi", "delpsidstar") and "delpsical.rad" not in obs:
                 raise DialsRefineConfigError(
                     f"outlier.mcd.rotational_coordinates={rot_coords} requires "
                     '"delpsical.rad" in the reflection table'
                 )
-            if (
-                pos_coords in ("radial_transverse", "deltatt_transverse")
-                or rot_coords == "delpsidstar"
-            ):
+            if pos_coords in ("radial_transverse", "deltatt_transverse"):
                 compute_radial_and_transverse_residuals(
                     experiments,
                     obs,
                     two_theta=pos_coords == "deltatt_transverse",
                     delpsidstar=rot_coords == "delpsidstar",
                 )
+            elif rot_coords == "delpsidstar":
+                compute_delpsidstar(experiments, obs)
 
         # determine whether to do basic centroid analysis to automatically
         # determine outlier rejection block

@@ -39,6 +39,12 @@ from dials.util.version import dials_version
 
 logger = logging.getLogger("dials.command_line.refine")
 
+
+def _clear_experiment_identifiers(table: flex.reflection_table) -> None:
+    for k in list(table.experiment_identifiers().keys()):
+        del table.experiment_identifiers()[k]
+
+
 # The phil scope
 phil_scope = libtbx.phil.parse(
     """
@@ -462,8 +468,7 @@ def run_dials_refine(experiments, reflections, params):
             for new_id, i in enumerate(ids):
                 sel_i = reflections["id"] == i
                 refl_one_experiment = reflections.select(sel_i)
-                for k in list(refl_one_experiment.experiment_identifiers().keys()):
-                    del refl_one_experiment.experiment_identifiers()[k]
+                _clear_experiment_identifiers(refl_one_experiment)
                 refl_one_experiment["id"] = flex.int(len(refl_one_experiment), new_id)
                 if i in orig_experiment_identifiers:
                     refl_one_experiment.experiment_identifiers()[new_id] = (
@@ -478,8 +483,11 @@ def run_dials_refine(experiments, reflections, params):
 
             orig_to_new = {orig_id: new_id for new_id, orig_id in enumerate(ids)}
             group_params = copy.deepcopy(params)
+            group_cell_restraints = (
+                group_params.refinement.parameterisation.crystal.unit_cell.restraints
+            )
             remapped_ties = []
-            for tie in group_params.refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target:
+            for tie in group_cell_restraints.tie_to_target:
                 if tie.id is None:
                     remapped_ties.append(tie)
                 else:
@@ -487,7 +495,7 @@ def run_dials_refine(experiments, reflections, params):
                     if new_tie_ids:
                         tie.id = new_tie_ids
                         remapped_ties.append(tie)
-            group_params.refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target = remapped_ties
+            group_cell_restraints.tie_to_target = remapped_ties
 
             refinement_sets.append(
                 RefinementSet(el, refl, group_params, ids, group_outliers)
@@ -561,8 +569,7 @@ def run_dials_refine(experiments, reflections, params):
         table_headers = []
         table_rows = {}
         for (el, refl, (header, rows)), ids in zip(refinement_results, disjoint_sets):
-            for k in list(refl.experiment_identifiers().keys()):
-                del refl.experiment_identifiers()[k]
+            _clear_experiment_identifiers(refl)
             id_col = flex.int(len(refl))
             rows_by_id = {int(row[0]): row for row in rows}
             for new_id, orig_id in enumerate(ids):
@@ -577,8 +584,7 @@ def run_dials_refine(experiments, reflections, params):
             table_headers.append(header)
 
         if len(unindexed_reflections) > 0:
-            for k in list(unindexed_reflections.experiment_identifiers().keys()):
-                del unindexed_reflections.experiment_identifiers()[k]
+            _clear_experiment_identifiers(unindexed_reflections)
             unindexed_reflections.unset_flags(
                 flex.size_t_range(len(unindexed_reflections)),
                 unindexed_reflections.flags.excluded_for_refinement

@@ -59,7 +59,10 @@ phil_str = """
 
     random_seed = 42
       .help = "Random seed to use when sampling to create a working set of"
-              "reflections. May be int or None."
+              "reflections and when running stochastic outlier rejection"
+              "algorithms (such as mcd). May be int or None; setting None"
+              "disables reseeding (including per-job reseeding in parallel"
+              "outlier rejection)."
       .type = int
       .expert_level = 1
 
@@ -517,17 +520,8 @@ class ReflectionManagerFactory:
             return weighting_strategies.ExternalDelPsiWeightingStrategy()
 
         elif params.weighting_strategy.override == "constant":
-            if do_stills:
-                return weighting_strategies.ConstantStillsWeightingStrategy(
-                    *params.weighting_strategy.constants
-                )
             return weighting_strategies.ConstantWeightingStrategy(
-                *params.weighting_strategy.constants
-            )
-
-        elif params.weighting_strategy.override == "constant_stills":
-            return weighting_strategies.ConstantStillsWeightingStrategy(
-                *params.weighting_strategy.constants
+                *params.weighting_strategy.constants, stills=do_stills
             )
 
         elif params.weighting_strategy.override == "statistical_laue":

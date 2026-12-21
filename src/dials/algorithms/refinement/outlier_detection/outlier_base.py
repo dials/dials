@@ -205,21 +205,19 @@ class CentroidOutlier:
                 if len(images) == 0:  # detect no data in the job
                     jobs3.append(job)
                     continue
-                phi_job = reflections["xyzobs.mm.value"].select(indices).parts()[2]
                 images_low = flex.min(images)
                 images_high = flex.max(images)
                 for iblock in range(images_low, images_high + 1):
                     sel = images == iblock
-                    phi = phi_job.select(sel)
-                    subjob = {
-                        "id": iexp,
-                        "panel": ipanel,
-                        "indices": indices.select(sel),
-                    }
-                    if len(phi) > 0:
-                        subjob["phi_start"] = flex.min(phi)
-                        subjob["phi_end"] = flex.max(phi)
-                    jobs3.append(subjob)
+                    if not sel.count(True):
+                        continue
+                    jobs3.append(
+                        {
+                            "id": iexp,
+                            "panel": ipanel,
+                            "indices": indices.select(sel),
+                        }
+                    )
         else:
             # keep the splits as they are
             jobs3 = jobs2
@@ -422,9 +420,9 @@ outlier
                "vector, or a mix of delta two theta and transverse coordinates."
        .type = choice
      rotational_coordinates = *auto null phi deltapsi delpsidstar
-       .help = "Whether to use phi rotation, delta psi angle, or deltapsi"
-               "normalized by resolution as coordinates. Null means only use"
-               "positional_coordinates."
+       .help = "Whether to use phi rotation (for scans), or delta psi angle or"
+               "deltapsi normalized by resolution (stills only) as coordinates."
+               "Null means only use positional_coordinates."
        .type = choice
      alpha = 0.5
        .help = "Decimal fraction controlling the size of subsets over which the"
