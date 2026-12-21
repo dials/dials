@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from functools import reduce
 
 from libtbx.phil import parse
@@ -70,12 +71,9 @@ class ConstraintManager:
         self._constrained_idx = flex.size_t(
             [i for c in self._constrained_gps for i in c]
         )
-        seen = set()
-        dup_indices = []
-        for idx in self._constrained_idx:
-            if idx in seen and idx not in dup_indices:
-                dup_indices.append(idx)
-            seen.add(idx)
+        dup_indices = sorted(
+            i for i, n in Counter(self._constrained_idx).items() if n > 1
+        )
         if dup_indices:
             if param_names is not None:
                 dup_desc = ", ".join(param_names[i] for i in dup_indices)
@@ -203,10 +201,10 @@ class ConstraintManagerFactory:
     a constraints manager to be linked to the Refinery"""
 
     def __init__(self, refinement_phil, pred_param, sparse=False):
+        # Note: `sparse` is ignored (retained for API compatibility); dense/sparse
+        # dispatch happens automatically in ConstraintManager.constrain_jacobian.
         self._params = refinement_phil
         self._pred_param = pred_param
-
-        return
 
     def build_constraint(self, constraint_scope, parameterisation, model_type):
         """Create a constraint for a single parameter specified by
