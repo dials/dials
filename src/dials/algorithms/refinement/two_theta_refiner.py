@@ -107,10 +107,8 @@ class TwoThetaExperimentsPredictor(ExperimentsPredictor):
         # 2theta = 2 * arcsin( |r0| / (2 * |s0| ) )
         sin_theta = 0.5 * r0len * wl
         valid = sin_theta <= 1.0
-        reflections.unset_flags(
-            flex.size_t_range(len(reflections)), reflections.flags.predicted
-        )
-        reflections["2theta_cal.rad"] = flex.double(len(reflections), 0.0)
+        reflections.unset_flags(~valid, reflections.flags.predicted)
+        reflections["2theta_cal.rad"] = flex.double(len(reflections), float("nan"))
         reflections["2theta_cal.rad"].set_selected(
             valid, 2.0 * flex.asin(sin_theta.select(valid))
         )
@@ -177,8 +175,13 @@ class TwoThetaTarget(Target):
     def _rmsds_core(self, reflections):
         """calculate unweighted RMSDs for the specified reflections"""
 
-        resid_2theta = flex.sum(reflections["2theta_resid2"])
+        predicted = reflections.get_flags(reflections.flags.predicted)
+        if not predicted.all_eq(True):
+            reflections = reflections.select(predicted)
         n = len(reflections)
+        if n == 0:
+            return (float("nan"),)
+        resid_2theta = flex.sum(reflections["2theta_resid2"])
 
         rmsds = (sqrt(resid_2theta / n),)
         return rmsds
