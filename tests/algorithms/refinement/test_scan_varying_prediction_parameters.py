@@ -512,6 +512,7 @@ def test_get_varying_states_when_one_experiment_models_are_fixed():
     exp2.crystal.set_A_at_scan_points([exp2.crystal.get_A()] * len(frames))
     assert exp2.crystal.num_scan_points == len(frames)
 
+    # _update_models() only reads self._experiments and self._pred_param
     dummy_sv_refiner = ScanVaryingRefiner.__new__(ScanVaryingRefiner)
     dummy_sv_refiner._experiments = tc.experiments
     dummy_sv_refiner._pred_param = pred_param
