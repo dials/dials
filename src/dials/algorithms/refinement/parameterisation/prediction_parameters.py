@@ -411,6 +411,12 @@ class PredictionParameterisation:
 
         return results
 
+    @staticmethod
+    def _get_s0_for_experiment(experiment, reflections, isel):
+        if "s0" in reflections:
+            return reflections["s0"].select(isel)
+        return experiment.beam.get_s0()
+
     def _get_model_data_for_experiment(self, experiment, reflections, isel):
         """Helper function to return model data s0, U, B, D and S for a particular
         experiment, whose reflections are the rows isel of the table. D is always
@@ -425,10 +431,7 @@ class PredictionParameterisation:
             sel = panels == ipanel
             D.set_selected(sel, D_mat)
 
-        if "s0" in reflections:
-            s0 = reflections["s0"].select(isel)
-        else:
-            s0 = experiment.beam.get_s0()
+        s0 = self._get_s0_for_experiment(experiment, reflections, isel)
 
         result = {
             "s0": s0,
@@ -904,23 +907,10 @@ class LauePredictionParameterisation(PredictionParameterisation):
         self._unit_s0 = self._s0.each_normalize()
         return
 
-    def _get_model_data_for_experiment(self, experiment, reflections, isel):
+    @staticmethod
+    def _get_s0_for_experiment(experiment, reflections, isel):
         # s0 is per-reflection for Laue; _local_setup reads it from "s0_cal"
-        D = flex.mat3_double(len(isel))
-        panels = reflections["panel"].select(isel)
-        for ipanel, D_mat in enumerate([p.get_D_matrix() for p in experiment.detector]):
-            sel = panels == ipanel
-            D.set_selected(sel, D_mat)
-
-        result = {
-            "s0": reflections["s0_cal"].select(isel),
-            "U": matrix.sqr(experiment.crystal.get_U()),
-            "B": matrix.sqr(experiment.crystal.get_B()),
-            "D": D,
-        }
-        if experiment.goniometer:
-            result["S"] = matrix.sqr(experiment.goniometer.get_setting_rotation())
-        return result
+        return reflections["s0_cal"].select(isel)
 
     def get_gradients(self, reflections, callback=None):
         """Calculate gradients of the prediction formula with respect to each

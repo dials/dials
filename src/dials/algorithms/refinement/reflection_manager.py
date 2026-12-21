@@ -401,6 +401,7 @@ class ReflectionManagerFactory:
         reflections: flex.reflection_table,
         params: libtbx.phil.scope_extract,
     ) -> LaueReflectionManager:
+        # Validate here as well in case laue_manager() is called directly
         check_polychromatic_consistency(experiments)
         all_tof_experiments = experiments.all_tof()
 

@@ -319,7 +319,7 @@ def test_shared_tof_crystal_preserved_under_scan_varying_auto(tof_inputs):
 
     params = working_phil.extract()
     params.refinement.reflections.outlier.algorithm = "null"
-    # Multi-experiment ToF requires dense Jacobian (until #3410 disables Auto sparse for ToF)
+    # Multi-experiment ToF refinement requires a dense Jacobian
     params.refinement.parameterisation.sparse = False
     params.refinement.refinery.engine = "LevMar"
     params.refinement.refinery.max_iterations = 1
