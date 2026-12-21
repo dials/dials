@@ -314,7 +314,11 @@ def set_obs_s1(reflections, experiments):
 
 
 def compute_delpsidstar(experiments, reflections, all_s0=None, ttc=None):
-    """Compute resolution-weighted deltapsi residual (delpsidstar) using Bragg's law."""
+    """Compute resolution-weighted deltapsi residual (delpsidstar) using Bragg's law.
+
+    Note: scaling delpsical.rad by sqrt(4 / d) = 2 * sqrt(d*) follows the original
+    cctbx.xfel stills MCD outlier-rejection definition.
+    """
     if all_s0 is None:
         all_s0 = flex.vec3_double(len(reflections))
         for expt_id, expt in enumerate(experiments):

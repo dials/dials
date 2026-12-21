@@ -28,7 +28,7 @@ from dials.array_family import flex
 from dials.command_line.refine import working_phil
 
 
-def _make_still_from_l_cysteine(dials_data):
+def _l_cysteine_scan_and_still(dials_data):
     data_dir = dials_data("l_cysteine_dials_output")
     experiments = ExperimentListFactory.from_json_file(
         data_dir / "indexed.expt", check_format=False
@@ -206,7 +206,7 @@ def test_centroid_outlier_nreject_reset_and_random_seed(dials_data, monkeypatch)
 
 
 def test_radial_transverse_bragg_law_delpsidstar(dials_data):
-    _, still_expts, reflections = _make_still_from_l_cysteine(dials_data)
+    _, still_expts, reflections = _l_cysteine_scan_and_still(dials_data)
     still_beam = still_expts[0].beam
     # Verify non-unit wavelength (lambda = 0.5 A -> |s0| = 2 A^-1 distinguishes 1/|s0| from |s0|)
     assert math.isclose(
@@ -237,7 +237,7 @@ def test_radial_transverse_bragg_law_delpsidstar(dials_data):
 
 
 def test_scan_mcd_deltatt_transverse(dials_data):
-    scan_expts, _, reflections = _make_still_from_l_cysteine(dials_data)
+    scan_expts, _, reflections = _l_cysteine_scan_and_still(dials_data)
     scan_params = working_phil.extract()
     scan_params.refinement.reflections.outlier.algorithm = "mcd"
     scan_params.refinement.reflections.outlier.mcd.n_trials = 50
@@ -250,7 +250,7 @@ def test_scan_mcd_deltatt_transverse(dials_data):
 
 
 def test_scan_rejects_stills_only_delpsidstar(dials_data):
-    scan_expts, _, reflections = _make_still_from_l_cysteine(dials_data)
+    scan_expts, _, reflections = _l_cysteine_scan_and_still(dials_data)
     bad_params = working_phil.extract()
     bad_params.refinement.reflections.outlier.algorithm = "mcd"
     bad_params.refinement.reflections.outlier.mcd.rotational_coordinates = "delpsidstar"
@@ -264,7 +264,7 @@ def test_scan_rejects_stills_only_delpsidstar(dials_data):
     "pos_coords", ["xy", "radial_transverse", "deltatt_transverse"]
 )
 def test_stills_mcd_with_delpsidstar(dials_data, pos_coords):
-    _, still_expts, reflections = _make_still_from_l_cysteine(dials_data)
+    _, still_expts, reflections = _l_cysteine_scan_and_still(dials_data)
     stills_params = working_phil.extract()
     stills_params.refinement.reflections.outlier.algorithm = "mcd"
     stills_params.refinement.reflections.outlier.mcd.n_trials = 50

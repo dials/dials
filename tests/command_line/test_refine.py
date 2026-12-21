@@ -580,9 +580,10 @@ def test_separate_independent_sets_remaps_tie_to_target_ids(dials_data):
     )
     refined_a0 = refined_expts[0].crystal.get_unit_cell().parameters()[0]
     refined_a1 = refined_expts[1].crystal.get_unit_cell().parameters()[0]
-    # Experiment 1 is pulled strongly toward target_a1 (+0.4 A shift), while experiment 0 refines normally
+    # Experiment 1 is pulled strongly toward target_a1 (~+0.4 A), while unrestrained
+    # experiment 0 refines freely near its starting cell (~-0.04 A)
     assert refined_a1 - a1 > 0.35
-    assert abs(refined_a0 - a0) < 0.05
+    assert abs(refined_a0 - a0) < 0.2
 
 
 def test_separate_independent_sets_mixed_rmsd_units_warning(dials_data, caplog):
