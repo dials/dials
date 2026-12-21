@@ -7,6 +7,7 @@ from math import floor, sqrt
 import numpy as np
 
 from cctbx import crystal, miller
+from dxtbx import flumpy
 
 from dials.array_family import flex
 
@@ -72,17 +73,6 @@ class ResolutionBinner:
         return bin_index
 
 
-class ReflectionSum:
-    """
-    A helper class to store sums of X and X**2
-    """
-
-    def __init__(self, sum_x=0, sum_x2=0, n=0):
-        self.sum_x = sum_x
-        self.sum_x2 = sum_x2
-        self.n = n
-
-
 def compute_cchalf(mean, var):
     """
     Compute the CC 1/2 using the formular from Assmann, Brehm and Diederichs 2016
@@ -98,16 +88,17 @@ def compute_cchalf(mean, var):
     return (sigma_y - sigma_e) / (sigma_y + sigma_e)
 
 
-def compute_cchalf_from_reflection_sums(reflection_sums, binner):
+def compute_cchalf_from_reflection_sums(sum_x, sum_x2, n, bin_index, nbins):
     """
     Compute the CC 1/2 by computing the CC 1/2 in resolution bins and then
     computing the weighted mean of the binned CC 1/2 values
+
+    :param sum_x: The sum of intensities for each unique reflection
+    :param sum_x2: The sum of squared intensities for each unique reflection
+    :param n: The number of observations of each unique reflection
+    :param bin_index: The resolution bin of each unique reflection
+    :param nbins: The number of resolution bins
     """
-    sum_x = np.array([s.sum_x for s in reflection_sums.values()])
-    sum_x2 = np.array([s.sum_x2 for s in reflection_sums.values()])
-    n = np.array([s.n for s in reflection_sums.values()])
-    bin_index = np.array([binner.index(h) for h in reflection_sums])
-    nbins = binner.nbins()
     sel = n > 1
     n, sum_x, sum_x2, bin_index = n[sel], sum_x[sel], sum_x2[sel], bin_index[sel]
     mean = sum_x / n
@@ -166,30 +157,26 @@ class PerGroupCChalfStatistics:
             self.d_max = flex.max(self.reflection_table["d"])
         self.binner = ResolutionBinner(mean_unit_cell, self.d_min, self.d_max, n_bins)
 
-        self.reflection_sums = defaultdict(ReflectionSum)
         self.compute_overall_stats()
 
     def compute_overall_stats(self):
-        # Create lookups for elements by miller index
-        index_lookup = defaultdict(list)
-        for i, h in enumerate(self.reflection_table["miller_index"]):
-            index_lookup[h].append(i)
+        # Index every observation by its unique miller index
+        hkl = flumpy.to_numpy(self.reflection_table["miller_index"])
+        unique_key, first, self._unique_index = np.unique(
+            hkl @ np.array([2**42, 2**21, 1]), return_index=True, return_inverse=True
+        )
+        self._num_unique = len(unique_key)
+        self._intensity = flumpy.to_numpy(self.reflection_table["intensity"])
+        unique_hkl = self.reflection_table["miller_index"].select(flex.size_t(first))
+        self._bin_index = np.array([self.binner.index(h) for h in unique_hkl])
 
         # Compute the Overall Sum(X) and Sum(X^2) for each unique reflection
-
-        for h in index_lookup:
-            sel = flex.size_t(index_lookup[h])
-            intensities = self.reflection_table["intensity"].select(sel)
-            n = intensities.size()
-            sum_x = flex.sum(intensities)
-            sum_x2 = flex.sum(flex.pow2(intensities))
-            self.reflection_sums[h] = ReflectionSum(sum_x, sum_x2, n)
+        self._sums = self._sums_per_unique(slice(None))
 
         # Compute some numbers
         self._num_datasets = len(set(self.reflection_table["dataset"]))
         self._num_groups = len(set(self.reflection_table["group"]))
         self._num_reflections = self.reflection_table.size()
-        self._num_unique = len(self.reflection_sums)
 
         logger.info(
             """
@@ -202,6 +189,16 @@ Summary of input data:
             self._num_groups,
             self._num_reflections,
             self._num_unique,
+        )
+
+    def _sums_per_unique(self, rows):
+        """Sum(X), Sum(X^2) and the count of the selected observations, per unique reflection"""
+        index = self._unique_index[rows]
+        x = self._intensity[rows]
+        return (
+            np.bincount(index, x, self._num_unique),
+            np.bincount(index, x * x, self._num_unique),
+            np.bincount(index, minlength=self._num_unique),
         )
 
     def map_to_asu(self):
@@ -228,14 +225,12 @@ Summary of input data:
     def run(self):
         """Compute the ΔCC½ for all the data"""
         self._cchalf_mean = compute_cchalf_from_reflection_sums(
-            self.reflection_sums, self.binner
+            *self._sums, self._bin_index, self.binner.nbins()
         )
         logger.info("CC 1/2 mean: %.3f", (100 * self._cchalf_mean))
         self._cchalf = self._compute_cchalf_excluding_each_group()
 
     def _compute_cchalf_excluding_each_group(self):
-        #   self, reflection_sums, binner, miller_index, dataset, intensity
-        # ):
         """
         Compute the CC 1/2 with an image excluded.
 
@@ -251,28 +246,14 @@ Summary of input data:
         # Compute CC1/2 minus each dataset
         cchalf_i = {}
         for dataset in dataset_lookup:
-            # Find all observations from this dataset and create a lookup based on
-            # miller index
-            index_lookup = defaultdict(list)
-            for i in dataset_lookup[dataset]:
-                index_lookup[self.reflection_table["miller_index"][i]].append(i)
-
-            # Loop through all the reflections and remove the contribution of
-            # reflections from the current dataset
-            dataset_reflection_sums = defaultdict(ReflectionSum)
-            for h in self.reflection_sums:
-                sum_x = self.reflection_sums[h].sum_x
-                sum_x2 = self.reflection_sums[h].sum_x2
-                n = self.reflection_sums[h].n
-                for i in index_lookup[h]:
-                    sum_x -= self.reflection_table["intensity"][i]
-                    sum_x2 -= self.reflection_table["intensity"][i] ** 2
-                    n -= 1
-                dataset_reflection_sums[h] = ReflectionSum(sum_x, sum_x2, n)
-
-            # Compute the CC 1/2 without the reflections from the current dataset
+            # Remove the contribution of the observations from the current group
+            rows = np.array(dataset_lookup[dataset])
+            sum_x, sum_x2, n = (
+                total - part
+                for total, part in zip(self._sums, self._sums_per_unique(rows))
+            )
             cchalf = compute_cchalf_from_reflection_sums(
-                dataset_reflection_sums, self.binner
+                sum_x, sum_x2, n, self._bin_index, self.binner.nbins()
             )
             cchalf_i[dataset] = cchalf
             logger.info("CC 1/2 excluding group %d: %.3f", dataset, 100 * cchalf)
