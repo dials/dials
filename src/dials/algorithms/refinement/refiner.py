@@ -809,7 +809,11 @@ class Refiner:
 
         if col_select is None:
             col_select = list(range(len(all_labels)))
-        sel = string_sel(col_select, all_labels)
+        try:
+            sel = string_sel(col_select, all_labels)
+        except DialsRefineConfigError as e:
+            logger.warning("Invalid parameter correlation col_select: %s", e)
+            return None, None
         labels = [e for e, s in zip(all_labels, sel) if s]
         num_cols = len(labels)
         if num_cols == 0:

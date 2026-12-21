@@ -77,23 +77,38 @@ def _format_auto_reduce_warning(
 ) -> str:
     joined = ", ".join(param_names)
     msg = f"Too few reflections to parameterise {joined}.\n"
-    sv_sets = list(
-        dict.fromkeys(
-            m.group(1)
-            for name in param_names
-            if (m := re.match(r"^(.+)_sample\d+$", name))
-        )
-    )
+    sv_sets: list[str] = []
+    static_names: list[str] = []
+    for name in param_names:
+        if m := re.match(r"^(.+)_sample\d+$", name):
+            if m.group(1) not in sv_sets:
+                sv_sets.append(m.group(1))
+        else:
+            static_names.append(name)
+
+    parts = []
+    if static_names:
+        if sv_sets:
+            parts.append(
+                f"Static parameter(s) ({', '.join(static_names)}) will be fixed for refinement"
+            )
+        else:
+            parts.append("These parameters will be fixed for refinement")
     if sv_sets:
         set_names = ", ".join(sv_sets)
-        msg += (
+        parts.append(
             f"For scan-varying parameterisations, the entire parameter set(s) "
             f"({set_names}) will be fixed across the scan"
         )
-    else:
-        msg += "These parameters will be fixed for refinement"
+    msg += ". ".join(parts)
     if remove_refs:
-        msg += " and the associated reflections will be removed."
+        if sv_sets:
+            msg += (
+                " and reflections associated with the under-determined "
+                "parameter(s) will be removed."
+            )
+        else:
+            msg += " and the associated reflections will be removed."
     else:
         msg += "."
     return msg

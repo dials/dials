@@ -258,8 +258,10 @@ def string_sel(l, full_names, prefix=""):
             pass
         else:
             if not 0 <= i < len(sel):
+                target = f" for {prefix}" if prefix else ""
                 raise DialsRefineConfigError(
-                    f"Parameter index {i} out of range for {len(sel)} parameters"
+                    f"Parameter index {i} out of range{target} "
+                    f"({len(sel)} parameters: {', '.join(full_names)})"
                 )
             sel[i] = True
             continue
