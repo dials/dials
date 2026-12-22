@@ -745,19 +745,27 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
                 )
 
             else:
+                keep_jacobian = any(
+                    k in self.history
+                    for k in (
+                        "parameter_correlation",
+                        "jacobian_structure",
+                        "condition_number",
+                    )
+                )
                 for block in blocks:
                     (
                         residuals,
                         jacobian,
                         weights,
                     ) = self._target.compute_residuals_and_gradients(block)
+                    if keep_jacobian:
+                        # Keep reference to the unconstrained Jacobian when required by the Journal
+                        self._jacobian = jacobian
                     if self._constr_manager is not None:
                         jacobian = self._constr_manager.constrain_jacobian(jacobian)
 
                     self.add_equations(residuals, jacobian, weights)
-
-                # Keep reference to the Jacobian in case required by the Journal
-                self._jacobian = jacobian
 
         # restraints terms
         restraints = self._target.compute_restraints_residuals_and_gradients()
@@ -985,9 +993,12 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
         # early test for linear independence, require all right hand side elements to be non-zero
         RHS = self.step_equations().right_hand_side()
         if RHS.count(0.0) > 0:
-            p_names = [
-                b for a, b in zip(RHS, self._parameters.get_param_names()) if a == 0.0
-            ]
+            param_names = self._parameters.get_param_names()
+            if self._constr_manager is not None:
+                param_names = self._constr_manager.constrain_parameter_names(
+                    param_names
+                )
+            p_names = [b for a, b in zip(RHS, param_names) if a == 0.0]
             raise DialsRefineRuntimeError(
                 f"The normal equations have an indeterminate solution. The problematic parameters are {', '.join(p_names)}."
             )

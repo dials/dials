@@ -179,3 +179,28 @@ def test_scan_margin_negative_oscillation(dials_data):
     assert len(phi_rev) == len(phi_fwd)
     assert min(phi_rev) == pytest.approx(min(phi_fwd))
     assert max(phi_rev) == pytest.approx(max(phi_fwd))
+
+
+def test_exclusion_flags_are_recalculated(dials_data):
+    # A table refined before (e.g. by a static macrocycle) may carry
+    # excluded_for_refinement flags. They must not survive into a new manager,
+    # or a reflection can end up both excluded and used in refinement.
+    data_dir = dials_data("l_cysteine_dials_output")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    reflections = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    reflections.set_flags(
+        flex.bool(len(reflections), True), reflections.flags.predicted
+    )
+    reflections.set_flags(
+        flex.bool(len(reflections), True),
+        reflections.flags.excluded_for_refinement,
+    )
+
+    refman = ReflectionManager(reflections, experiments)
+    refman.finalise()
+
+    indexed = refman.get_indexed()
+    excluded = indexed.get_flags(indexed.flags.excluded_for_refinement)
+    assert excluded.count(True) == len(indexed) - refman.get_accepted_refs_size()

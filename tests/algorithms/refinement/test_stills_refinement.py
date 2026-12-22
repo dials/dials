@@ -217,3 +217,55 @@ def test(args=[]):
             len(history["parameter_correlation"]) - 1
         )
         plt.show()
+
+
+def test_stills_track_out_of_sample_rmsd(dials_data):
+    from dxtbx.model.experiment_list import (
+        Experiment,
+        ExperimentList,
+        ExperimentListFactory,
+    )
+
+    from dials.algorithms.refinement.prediction.managed_predictors import (
+        StillsExperimentsPredictor,
+    )
+    from dials.algorithms.refinement.refiner import RefinerFactory
+    from dials.array_family import flex
+    from dials.command_line.refine import working_phil
+
+    data_dir = dials_data("l_cysteine_dials_output")
+    expts = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    beam = expts[0].beam
+    beam.set_wavelength(0.5)
+    still_expts = ExperimentList(
+        [
+            Experiment(
+                beam=beam,
+                detector=expts[0].detector,
+                crystal=expts[0].crystal,
+            )
+        ]
+    )
+    refls = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    refls = refls.select((refls["id"] == 0) & (refls["miller_index"] != (0, 0, 0)))
+    StillsExperimentsPredictor(still_expts)(refls)
+    refls["xyzobs.mm.value"] = refls["xyzcal.mm"]
+
+    params = working_phil.extract()
+    params.refinement.reflections.outlier.algorithm = "null"
+    params.refinement.reflections.minimum_sample_size = 20
+    params.refinement.reflections.maximum_sample_size = 50
+    params.refinement.refinery.max_iterations = 1
+    params.refinement.refinery.journal.track_out_of_sample_rmsd = True
+    params.refinement.parameterisation.beam.fix = "all"
+    params.refinement.parameterisation.detector.fix = "all"
+
+    refiner = RefinerFactory.from_parameters_data_experiments(
+        params, refls, still_expts
+    )
+    assert len(refiner.get_free_reflections()) > 0
+    history = refiner.run()
+    assert len(history["out_of_sample_rmsd"]) == history.get_nrows()
+    assert all(r is not None for r in history["out_of_sample_rmsd"])
