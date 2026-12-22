@@ -33,8 +33,8 @@ namespace dials { namespace refinement { namespace boost_python {
       object chunks = located[p];
       std::size_t nchunk = len(chunks);
       matrix_t::column_type& column = jacobian.col(p);
-      // Fill the block for each type of residual in turn, so that elements
-      // are appended in order of row when each chunk's indices are sorted
+      // Fill each residual block in order; column.compact() then sorts the row
+      // indices and deduplicates (last assignment wins, matching set_selected)
       for (std::size_t d = 0; d < ndim; ++d) {
         std::size_t offset = d * nref;
         for (std::size_t c = 0; c < nchunk; ++c) {

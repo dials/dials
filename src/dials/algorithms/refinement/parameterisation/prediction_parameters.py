@@ -90,7 +90,7 @@ class PredictionParameterisation:
         self._xl_orientation_parameterisations = xl_orientation_parameterisations
         self._xl_unit_cell_parameterisations = xl_unit_cell_parameterisations
         self._goniometer_parameterisations = goniometer_parameterisations
-        self._located = False
+        self._collect_located = False
 
         self._update()
 
@@ -319,95 +319,77 @@ class PredictionParameterisation:
         refinement and then loops over the parameterisations of each type extending
         a results list each time."""
 
-        return self._get_gradients(reflections, callback=callback)
+        # Set up arrays of quantities of interest for each reflection
+        self._nref = len(reflections)
+        self._D = flex.mat3_double(self._nref)
+        self._s0 = flex.vec3_double(self._nref)
+        self._U = flex.mat3_double(self._nref)
+        self._B = flex.mat3_double(self._nref)
+        self._axis = flex.vec3_double(self._nref)
+        self._fixed_rotation = flex.mat3_double(self._nref)
+        self._setting_rotation = flex.mat3_double(self._nref)
 
-    def _get_gradients(self, reflections, callback=None, located=False):
-        """Implementation of get_gradients and get_located_gradients. When
-        located is True, return per-parameter lists of (indices, values) chunks
-        directly instead of populating gradient vectors."""
+        # Set up experiment to index mapping
+        self._experiment_to_idx = []
 
-        assert not (located and callback is not None)
-        self._located = located
-        try:
-            # Set up arrays of quantities of interest for each reflection
-            self._nref = len(reflections)
-            self._D = flex.mat3_double(self._nref)
-            self._s0 = flex.vec3_double(self._nref)
-            self._U = flex.mat3_double(self._nref)
-            self._B = flex.mat3_double(self._nref)
-            self._axis = flex.vec3_double(self._nref)
-            self._fixed_rotation = flex.mat3_double(self._nref)
-            self._setting_rotation = flex.mat3_double(self._nref)
+        # Populate values in these arrays
+        for iexp, exp in enumerate(self._experiments):
+            sel = reflections["id"] == iexp
+            isel = sel.iselection()
+            self._experiment_to_idx.append(isel)
+            states = self._get_model_data_for_experiment(exp, reflections, isel)
 
-            # Set up experiment to index mapping
-            self._experiment_to_idx = []
+            self._D.set_selected(sel, states["D"])
+            self._s0.set_selected(sel, states["s0"])
+            self._U.set_selected(sel, states["U"])
+            self._B.set_selected(sel, states["B"])
+            if exp.goniometer:
+                self._setting_rotation.set_selected(sel, states["S"])
+                self._axis.set_selected(sel, exp.goniometer.get_rotation_axis_datum())
+                self._fixed_rotation.set_selected(
+                    sel, exp.goniometer.get_fixed_rotation()
+                )
 
-            # Populate values in these arrays
-            for iexp, exp in enumerate(self._experiments):
-                sel = reflections["id"] == iexp
-                isel = sel.iselection()
-                self._experiment_to_idx.append(isel)
-                states = self._get_model_data_for_experiment(exp, reflections, isel)
+        # Other derived values
+        self._h = reflections["miller_index"].as_vec3_double()
+        self._UB = self._U * self._B
+        self._s1 = reflections["s1"]
+        self._pv = self._D * self._s1  # 'projection vector' for the ray along s1.
 
-                self._D.set_selected(sel, states["D"])
-                self._s0.set_selected(sel, states["s0"])
-                self._U.set_selected(sel, states["U"])
-                self._B.set_selected(sel, states["B"])
-                if exp.goniometer:
-                    self._setting_rotation.set_selected(sel, states["S"])
-                    self._axis.set_selected(
-                        sel, exp.goniometer.get_rotation_axis_datum()
-                    )
-                    self._fixed_rotation.set_selected(
-                        sel, exp.goniometer.get_fixed_rotation()
-                    )
+        # Quantities derived from pv, precalculated for efficiency
+        u, v, w = self._pv.parts()
+        assert w.all_ne(0)
+        self._w_inv = 1.0 / w
+        self._u_w_inv = u * self._w_inv
+        self._v_w_inv = v * self._w_inv
 
-            # Other derived values
-            self._h = reflections["miller_index"].as_vec3_double()
-            self._UB = self._U * self._B
-            self._s1 = reflections["s1"]
-            self._pv = self._D * self._s1  # 'projection vector' for the ray along s1.
+        # Reset a pointer to the parameter number
+        self._iparam = 0
 
-            # Quantities derived from pv, precalculated for efficiency
-            u, v, w = self._pv.parts()
-            assert w.all_ne(0)
-            self._w_inv = 1.0 / w
-            self._u_w_inv = u * self._w_inv
-            self._v_w_inv = v * self._w_inv
+        # Do additional setup specified by derived classes
+        self._local_setup(reflections)
 
-            # Reset a pointer to the parameter number
-            self._iparam = 0
+        # Set up empty list in which to store gradients
+        results = []
 
-            # Do additional setup specified by derived classes
-            self._local_setup(reflections)
+        # loop over detector parameterisations and extend results
+        results = self._grads_detector_loop(reflections, results, callback=callback)
 
-            # Set up empty list in which to store gradients
-            results = []
+        # loop over the beam parameterisations and extend results
+        results = self._grads_beam_loop(reflections, results, callback=callback)
 
-            # loop over detector parameterisations and extend results
-            results = self._grads_detector_loop(reflections, results, callback=callback)
+        # loop over the crystal orientation parameterisations and extend results
+        results = self._grads_xl_orientation_loop(
+            reflections, results, callback=callback
+        )
 
-            # loop over the beam parameterisations and extend results
-            results = self._grads_beam_loop(reflections, results, callback=callback)
+        # loop over the crystal unit cell parameterisations and extend results
+        results = self._grads_xl_unit_cell_loop(reflections, results, callback=callback)
 
-            # loop over the crystal orientation parameterisations and extend results
-            results = self._grads_xl_orientation_loop(
-                reflections, results, callback=callback
-            )
+        # loop over the goniometer parameterisations and extend results
+        results = self._grads_goniometer_loop(reflections, results, callback=callback)
 
-            # loop over the crystal unit cell parameterisations and extend results
-            results = self._grads_xl_unit_cell_loop(
-                reflections, results, callback=callback
-            )
-
-            # loop over the goniometer parameterisations and extend results
-            results = self._grads_goniometer_loop(
-                reflections, results, callback=callback
-            )
-
-            return results
-        finally:
-            self._located = False
+        return results
 
     @staticmethod
     def _extend_gradient_vectors(results, m, n, keys=("dX_dp", "dY_dp", "dZ_dp")):
@@ -574,11 +556,12 @@ class PredictionParameterisation:
 
     def _set_gradients(self, result, grads):
         """Set the gradients of one parameter, as given by _located_gradients,
-        in its results dictionary (or append them directly when _located is True)"""
+        in its results dictionary (or append them directly when
+        _collect_located is True)"""
 
         if grads is None:
             return
-        if self._located:
+        if self._collect_located:
             result.append(grads)
             return
         for key, g in zip(self._grad_names, grads):
@@ -605,7 +588,7 @@ class PredictionParameterisation:
             panel = reflections["panel"].select(isel)
 
             # Extend derivative vectors for this detector parameterisation
-            if self._located:
+            if self._collect_located:
                 results.extend([] for _ in range(dp.num_free()))
             else:
                 results = self._extend_gradient_vectors(
@@ -661,7 +644,7 @@ class PredictionParameterisation:
                 isel.extend(self._experiment_to_idx[exp_id])
 
             # Extend derivative vectors for this parameterisation
-            if self._located:
+            if self._collect_located:
                 results.extend([] for _ in range(p.num_free()))
             else:
                 results = self._extend_gradient_vectors(
@@ -760,9 +743,17 @@ class SparseGradientVectorMixin:
         """As get_gradients, but return for each parameter the list of chunks of
         gradients in the form given by _located_gradients, without storing them
         in sparse vectors. build_sparse_jacobian assembles the Jacobian from
-        these directly."""
+        these directly.
 
-        return self._get_gradients(reflections, located=True)
+        Any subclass overriding _grads_*_loop that mixes in
+        SparseGradientVectorMixin must honour self._collect_located.
+        """
+
+        self._collect_located = True
+        try:
+            return self.get_gradients(reflections)
+        finally:
+            self._collect_located = False
 
 
 class XYPhiPredictionParameterisation(PredictionParameterisation):
@@ -1233,6 +1224,8 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
         each parameter's gradients as soon as they are complete. The ToF
         gradients are filled in here and the callback is applied afterwards."""
 
+        # NB: writes directly into dict entries; update if a sparse ToF
+        # parameterisation is ever introduced (self._collect_located).
         iparam_start = self._iparam
         results = super()._grads_detector_loop(reflections, results, callback=None)
 
