@@ -9,6 +9,8 @@ have not changed format and so on.
 
 from __future__ import annotations
 
+import copy
+import logging
 import math
 import random
 import shutil
@@ -20,10 +22,17 @@ from annlib_ext import AnnAdaptor
 
 from dxtbx.model import Beam, Crystal, Detector, Experiment, Goniometer
 from dxtbx.model.experiment_list import ExperimentList, ExperimentListFactory
+from libtbx.phil import parse
 
 from dials.algorithms.refinement.engine import Journal
+from dials.algorithms.refinement.refiner import RefinerFactory
 from dials.array_family import flex
-from dials.command_line.refine import _find_disjoint_sets
+from dials.command_line.refine import (
+    _clear_experiment_identifiers,
+    _find_disjoint_sets,
+    run_dials_refine,
+    working_phil,
+)
 
 
 def test_i04_weak_data(dials_data, tmp_path):
@@ -474,4 +483,129 @@ def test_refinement_of_disjoint_sets(dials_data, tmp_path):
             flex.max(flex.abs(flex.double(separate_rmsd_z) - flex.double(joint_rmsd_z)))
         )
         < 0.01
+    )
+
+
+def _make_independent_two_sweep_inputs(dials_data):
+    data_dir = dials_data("l_cysteine_dials_output")
+    raw_expts = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    raw_refls = flex.reflection_table.from_file(data_dir / "indexed.refl")
+
+    expt0 = copy.deepcopy(raw_expts[0])
+    expt1 = copy.deepcopy(raw_expts[1])
+    expt0.identifier = "indep-0"
+    expt1.identifier = "indep-1"
+    indep_expts = ExperimentList([expt0, expt1])
+
+    sel = (raw_refls["id"] == 0) | (raw_refls["id"] == 1) | (raw_refls["id"] == -1)
+    indep_refls = raw_refls.select(sel)
+    _clear_experiment_identifiers(indep_refls)
+    indep_refls.experiment_identifiers()[0] = "indep-0"
+    indep_refls.experiment_identifiers()[1] = "indep-1"
+    return raw_expts, raw_refls, indep_expts, indep_refls
+
+
+def test_separate_independent_sets_global_outliers_and_extra_columns(dials_data):
+    _, _, indep_expts, indep_refls = _make_independent_two_sweep_inputs(dials_data)
+    indep_refls["custom_extra_col"] = flex.double(len(indep_refls), 42.5)
+    indep_refls["orig_idx"] = flex.size_t_range(len(indep_refls))
+    n_unindexed = (indep_refls["id"] == -1).count(True)
+    assert n_unindexed > 0
+
+    params = working_phil.fetch(
+        parse(
+            """
+            separate_independent_sets = True
+            refinement.parameterisation.scan_varying = False
+            refinement.reflections.outlier.algorithm = tukey
+            refinement.reflections.outlier.separate_experiments = False
+            """
+        )
+    ).extract()
+
+    # Compute expected global outlier row identities across the full input table
+    expected_outlier_mask = RefinerFactory.flag_outliers(
+        copy.deepcopy(params), indep_refls.copy(), copy.deepcopy(indep_expts)
+    )
+    expected_outlier_orig_idx = set(
+        indep_refls["orig_idx"].select(expected_outlier_mask)
+    )
+    assert len(expected_outlier_orig_idx) > 0
+
+    refined_expts, refined_refls, _, _ = run_dials_refine(
+        copy.deepcopy(indep_expts), indep_refls.copy(), params
+    )
+    assert len(refined_expts) == 2
+    assert len(refined_refls) == len(indep_refls)
+    assert (refined_refls["id"] == -1).count(True) == n_unindexed
+    assert "custom_extra_col" in refined_refls
+    assert refined_refls["custom_extra_col"].all_eq(42.5)
+    assert dict(refined_refls.experiment_identifiers()) == {
+        0: "indep-0",
+        1: "indep-1",
+    }
+
+    outliers = refined_refls.get_flags(refined_refls.flags.centroid_outlier)
+    used = refined_refls.get_flags(refined_refls.flags.used_in_refinement)
+    assert (outliers & used).count(True) == 0
+    actual_outlier_orig_idx = set(refined_refls["orig_idx"].select(outliers))
+    assert actual_outlier_orig_idx == expected_outlier_orig_idx
+
+
+def test_separate_independent_sets_remaps_tie_to_target_ids(dials_data):
+    _, _, indep_expts, indep_refls = _make_independent_two_sweep_inputs(dials_data)
+    a0, _, _, _, _, _ = indep_expts[0].crystal.get_unit_cell().parameters()
+    a1, b1, c1, al1, be1, ga1 = indep_expts[1].crystal.get_unit_cell().parameters()
+    target_a1 = a1 + 0.5
+
+    params = working_phil.fetch(
+        parse(
+            f"""
+            separate_independent_sets = True
+            refinement.parameterisation.scan_varying = False
+            refinement.reflections.outlier.algorithm = null
+            refinement.parameterisation.crystal.unit_cell.restraints.tie_to_target {{
+              values = {target_a1} {b1} {c1} {al1} {be1} {ga1}
+              sigmas = 0.0001 0.05 0.05 0 0 0
+              id = 1
+            }}
+            """
+        )
+    ).extract()
+
+    refined_expts, _, _, _ = run_dials_refine(
+        copy.deepcopy(indep_expts), indep_refls.copy(), params
+    )
+    refined_a0 = refined_expts[0].crystal.get_unit_cell().parameters()[0]
+    refined_a1 = refined_expts[1].crystal.get_unit_cell().parameters()[0]
+    # Experiment 1 is pulled strongly toward target_a1 (~+0.4 A), while unrestrained
+    # experiment 0 refines freely near its starting cell (~-0.04 A)
+    assert refined_a1 - a1 > 0.35
+    assert abs(refined_a0 - a0) < 0.2
+
+
+def test_separate_independent_sets_mixed_rmsd_units_warning(dials_data, caplog):
+    raw_expts, raw_refls, _, _ = _make_independent_two_sweep_inputs(dials_data)
+    still_beam = copy.deepcopy(raw_expts[0].beam)
+    still_beam.set_wavelength(0.5)
+    still_expt = Experiment(
+        beam=still_beam,
+        detector=copy.deepcopy(raw_expts[0].detector),
+        crystal=copy.deepcopy(raw_expts[0].crystal),
+    )
+    mixed_expts = ExperimentList([still_expt, copy.deepcopy(raw_expts[1])])
+    mixed_refls = raw_refls.select((raw_refls["id"] == 0) | (raw_refls["id"] == 1))
+    _clear_experiment_identifiers(mixed_refls)
+    mixed_params = working_phil.extract()
+    mixed_params.separate_independent_sets = True
+    mixed_params.refinement.parameterisation.scan_varying = False
+    mixed_params.refinement.reflections.outlier.algorithm = "null"
+    mixed_params.refinement.refinery.max_iterations = 1
+
+    with caplog.at_level(logging.WARNING, logger="dials.command_line.refine"):
+        run_dials_refine(mixed_expts, mixed_refls, mixed_params)
+    assert (
+        "Cannot calculate RMSDs by experiment as units are inconsistent" in caplog.text
     )

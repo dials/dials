@@ -323,8 +323,33 @@ def set_obs_s1(reflections, experiments):
     return nrefs_wo_s1
 
 
-def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=False):
+def compute_delpsidstar(experiments, reflections, all_s0=None, ttc=None):
+    """Compute resolution-weighted deltapsi residual (delpsidstar) using Bragg's law.
+
+    Note: scaling delpsical.rad by sqrt(4 / d) = 2 * sqrt(d*) follows the original
+    cctbx.xfel stills MCD outlier-rejection definition.
+    """
+    if all_s0 is None:
+        all_s0 = flex.vec3_double(len(reflections))
+        for expt_id, expt in enumerate(experiments):
+            all_s0.set_selected(reflections["id"] == expt_id, expt.beam.get_s0())
+    if ttc is None:
+        ttc = reflections["s1"].angle(all_s0)
+    # Bragg's law: 1/d = 2 * |s0| * sin(ttc / 2), so sqrt(4 / d) = sqrt(8 * |s0| * sin(ttc / 2))
+    reflections["delpsidstar"] = reflections["delpsical.rad"] * flex.sqrt(
+        8.0 * all_s0.norms() * flex.sin(ttc / 2.0)
+    )
+
+
+def compute_radial_and_transverse_residuals(
+    experiments, reflections, two_theta=False, delpsidstar=None
+):
     """Compute radial and transverse residuals, relative to the beam center"""
+    if delpsidstar is None:
+        compute_delpsidstar_flag = two_theta and "delpsical.rad" in reflections
+    else:
+        compute_delpsidstar_flag = bool(delpsidstar)
+
     beam_centre_lab = flex.vec3_double(len(reflections))
     obs_lab_coords = flex.vec3_double(len(reflections))
     calc_lab_coords = flex.vec3_double(len(reflections))
@@ -358,12 +383,14 @@ def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=
     # subtract off the panel origin to center the deltas relative to the lab origin
     delta_lab_coords = delta_lab_coords - panel_ori
 
-    if two_theta:
-        tto = obs_lab_coords.angle(all_s0)
+    if two_theta or compute_delpsidstar_flag:
         ttc = calc_lab_coords.angle(all_s0)
 
-        d = all_s0.norms() / 2 / flex.sin(ttc / 2)
-        reflections["delpsidstar"] = reflections["delpsical.rad"] * flex.sqrt(4.0 / d)
+    if two_theta:
+        tto = obs_lab_coords.angle(all_s0)
+
+    if compute_delpsidstar_flag:
+        compute_delpsidstar(experiments, reflections, all_s0=all_s0, ttc=ttc)
 
     # The radial vector points from the center of the reflection to the beam center
     radial_vectors = (obs_lab_coords - beam_centre_lab).each_normalize()

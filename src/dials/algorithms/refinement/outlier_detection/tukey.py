@@ -19,6 +19,7 @@ class Tukey(CentroidOutlier):
         block_width=None,
         nproc=1,
         iqr_multiplier=1.5,
+        random_seed=42,
     ):
         if cols is None:
             cols = ["x_resid", "y_resid", "phi_resid"]
@@ -31,6 +32,7 @@ class Tukey(CentroidOutlier):
             nproc=nproc,
             separate_panels=separate_panels,
             separate_images=separate_images,
+            random_seed=random_seed,
         )
 
         self._iqr_multiplier = iqr_multiplier

@@ -29,6 +29,7 @@ class MCD(CentroidOutlier):
         threshold_probability=0.975,
         positional_coordinates="xy",
         rotational_coordinates=None,
+        random_seed=42,
     ):
         if cols is None:
             cols = ["x_resid", "y_resid", "phi_resid"]
@@ -41,6 +42,7 @@ class MCD(CentroidOutlier):
             separate_images=separate_images,
             block_width=block_width,
             nproc=nproc,
+            random_seed=random_seed,
         )
 
         # Keep the FastMCD options here

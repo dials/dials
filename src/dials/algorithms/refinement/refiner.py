@@ -29,6 +29,7 @@ from dials.algorithms.refinement.prediction.managed_predictors import (
     ExperimentsPredictorFactory,
 )
 from dials.algorithms.refinement.refinement_helpers import (
+    compute_delpsidstar,
     compute_radial_and_transverse_residuals,
     ordinal_number,
     string_sel,
@@ -291,6 +292,19 @@ class RefinerFactory:
         return obs
 
     @classmethod
+    def flag_outliers(cls, params, reflections, experiments):
+        experiments = _copy_experiments_for_refining(experiments)
+        params_copy = copy.copy(params)
+        params_copy.refinement = copy.deepcopy(params.refinement)
+
+        _, refman, _, _ = cls._build_reflection_manager_and_predictor(
+            params_copy, reflections, experiments
+        )
+
+        indexed = refman.get_indexed()
+        return indexed.get_flags(indexed.flags.centroid_outlier)
+
+    @classmethod
     def _build_reflection_manager_and_predictor(cls, params, reflections, experiments):
         # Currently a refinement job can only have one parameterisation of the
         # prediction equation. This can either be of the XYDelPsi (stills) type, the
@@ -385,19 +399,29 @@ class RefinerFactory:
         obs["phi_resid"] = phi_calc - phi_obs
         refman.update_residuals()
 
-        if (
-            params.refinement.reflections.outlier.algorithm == "mcd"
-            and params.refinement.reflections.outlier.mcd.positional_coordinates
-            in ("radial_transverse", "deltatt_transverse")
-        ):
-            compute_radial_and_transverse_residuals(
-                experiments,
-                obs,
-                two_theta=params.refinement.reflections.outlier.mcd.positional_coordinates
-                == "deltatt_transverse"
-                or params.refinement.reflections.outlier.mcd.positional_coordinates
-                == "delpsidstar",
+        if params.refinement.reflections.outlier.algorithm == "mcd":
+            pos_coords = (
+                params.refinement.reflections.outlier.mcd.positional_coordinates
             )
+            rot_coords = (
+                params.refinement.reflections.outlier.mcd.rotational_coordinates
+            )
+            # get_col_names rejects deltapsi/delpsidstar for scans, so this catches
+            # Laue/ToF runs (which pass do_stills=True to get_col_names).
+            if rot_coords in ("deltapsi", "delpsidstar") and "delpsical.rad" not in obs:
+                raise DialsRefineConfigError(
+                    f"outlier.mcd.rotational_coordinates={rot_coords} requires "
+                    '"delpsical.rad" in the reflection table'
+                )
+            if pos_coords in ("radial_transverse", "deltatt_transverse"):
+                compute_radial_and_transverse_residuals(
+                    experiments,
+                    obs,
+                    two_theta=pos_coords == "deltatt_transverse",
+                    delpsidstar=rot_coords == "delpsidstar",
+                )
+            elif rot_coords == "delpsidstar":
+                compute_delpsidstar(experiments, obs)
 
         # determine whether to do basic centroid analysis to automatically
         # determine outlier rejection block

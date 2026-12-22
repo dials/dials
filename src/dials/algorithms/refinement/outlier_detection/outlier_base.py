@@ -26,6 +26,7 @@ class CentroidOutlier:
         separate_images=False,
         block_width=None,
         nproc=1,
+        random_seed=42,
     ):
         # column names of the data in which to look for outliers
         if cols is None:
@@ -49,18 +50,23 @@ class CentroidOutlier:
         self.nreject = 0
 
         self.nproc = nproc
+        self._random_seed = random_seed
 
         return
 
     def get_block_width(self, exp_id=None):
         if exp_id is None:
             return self._block_width
-        else:
-            try:
-                bw = self._block_width[exp_id]
-            except TypeError:
-                bw = self._block_width
-            return bw
+        if isinstance(self._block_width, (list, tuple)):
+            if exp_id == "all":
+                valid = [w for w in self._block_width if w is not None]
+                return max(valid) if valid else None
+            return (
+                self._block_width[exp_id]
+                if 0 <= exp_id < len(self._block_width)
+                else None
+            )
+        return self._block_width
 
     def set_block_width(self, block_width):
         """Set the block width for outlier detection in degrees. This can be either
@@ -83,6 +89,7 @@ class CentroidOutlier:
         logger.info(
             "Detecting centroid outliers using the %s algorithm", type(self).__name__
         )
+        self.nreject = 0
 
         # check the columns are present
         for col in self._cols:
@@ -92,6 +99,8 @@ class CentroidOutlier:
         all_data_indices = reflections.get_flags(
             reflections.flags.predicted
         ).iselection()
+        if len(all_data_indices) == 0:
+            return False
         nexp = flex.max(reflections["id"].select(all_data_indices)) + 1
 
         jobs = []
@@ -121,6 +130,9 @@ class CentroidOutlier:
             for job in jobs:
                 iexp = job["id"]
                 indices = job["indices"]
+                if len(indices) == 0:
+                    jobs2.append(job)
+                    continue
                 panels = reflections["panel"].select(indices)
                 for ipanel in range(flex.max(panels) + 1):
                     sel = panels == ipanel
@@ -193,20 +205,19 @@ class CentroidOutlier:
                 if len(images) == 0:  # detect no data in the job
                     jobs3.append(job)
                     continue
-                phi_job = reflections["xyzobs.mm.value"].select(indices).parts()[2]
                 images_low = flex.min(images)
                 images_high = flex.max(images)
                 for iblock in range(images_low, images_high + 1):
                     sel = images == iblock
-                    phi = phi_job.select(sel)
-                    job = {
-                        "id": iexp,
-                        "panel": ipanel,
-                        "indices": indices.select(sel),
-                        "phi_start": flex.min(phi),
-                        "phi_end": flex.max(phi),
-                    }
-                    jobs3.append(job)
+                    if not sel.count(True):
+                        continue
+                    jobs3.append(
+                        {
+                            "id": iexp,
+                            "panel": ipanel,
+                            "indices": indices.select(sel),
+                        }
+                    )
         else:
             # keep the splits as they are
             jobs3 = jobs2
@@ -298,7 +309,8 @@ class CentroidOutlier:
 
         # Set the flex random seed in the ProcessPoolExecutor function to ensure reproducibility
         # (https://github.com/dials/dials/issues/3214)
-        flex.set_random_seed(42)
+        if self._random_seed is not None:
+            flex.set_random_seed(self._random_seed)
 
         msg = None
         if nref >= self._min_num_obs:
@@ -408,9 +420,9 @@ outlier
                "vector, or a mix of delta two theta and transverse coordinates."
        .type = choice
      rotational_coordinates = *auto null phi deltapsi delpsidstar
-       .help = "Whether to use phi rotation, delta psi angle, or deltapsi"
-               "normalized by resolution as coordinates. Null means only use"
-               "positional_coordinates."
+       .help = "Whether to use phi rotation (for scans), or delta psi angle or"
+               "deltapsi normalized by resolution (stills only) as coordinates."
+               "Null means only use positional_coordinates."
        .type = choice
      alpha = 0.5
        .help = "Decimal fraction controlling the size of subsets over which the"
@@ -542,6 +554,7 @@ class CentroidOutlierFactory:
             separate_images=params.outlier.separate_images,
             block_width=params.outlier.block_width,
             nproc=params.outlier.nproc,
+            random_seed=getattr(params, "random_seed", 42),
             **kwargs,
         )
         return od

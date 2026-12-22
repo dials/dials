@@ -4,9 +4,17 @@ import math
 
 import pytest
 
-from dxtbx.model.experiment_list import ExperimentListFactory
+from dxtbx.model.experiment_list import (
+    Experiment,
+    ExperimentList,
+    ExperimentListFactory,
+)
 
-from dials.algorithms.refinement.reflection_manager import ReflectionManager
+from dials.algorithms.refinement.reflection_manager import (
+    ReflectionManager,
+    ReflectionManagerFactory,
+    phil_scope,
+)
 from dials.array_family import flex
 
 
@@ -70,3 +78,44 @@ def test_exclusion_flags_are_recalculated(dials_data):
     indexed = refman.get_indexed()
     excluded = indexed.get_flags(indexed.flags.excluded_for_refinement)
     assert excluded.count(True) == len(indexed) - refman.get_accepted_refs_size()
+
+
+def test_constant_weighting_strategy_override_for_stills(dials_data):
+    data_dir = dials_data("l_cysteine_dials_output")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "indexed.expt", check_format=False
+    )
+    still_expts = ExperimentList(
+        [
+            Experiment(
+                beam=experiments[0].beam,
+                detector=experiments[0].detector,
+                crystal=experiments[0].crystal,
+            )
+        ]
+    )
+    reflections = flex.reflection_table.from_file(data_dir / "indexed.refl")
+    reflections = reflections.select(reflections["id"] == 0)
+    reflections.set_flags(
+        flex.bool(len(reflections), True), reflections.flags.predicted
+    )
+
+    params = phil_scope.extract()
+    params.outlier.algorithm = "null"
+    params.weighting_strategy.override = "constant"
+    params.weighting_strategy.constants = [2.0, 3.0, 5.0]
+
+    refman = ReflectionManagerFactory.from_parameters_reflections_experiments(
+        params, reflections, still_expts, do_stills=True
+    )
+    assert params.weighting_strategy.override == "constant"
+    # Verify extracted params can still be formatted cleanly back into PHIL
+    phil_scope.format(python_object=params)
+
+    refman.finalise()
+    matches = refman.get_matches()
+    wx, wy, wz = matches["xyzobs.mm.weights"].parts()
+    assert wx.all_eq(2.0)
+    assert wy.all_eq(3.0)
+    assert wz.all_eq(0.0)
+    assert matches["delpsical.weights"].all_eq(5.0)
