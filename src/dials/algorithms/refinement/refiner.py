@@ -544,6 +544,23 @@ class RefinerFactory:
     @staticmethod
     def config_sparse(params, experiments):
         """Configure whether to use sparse datatypes"""
+        if (
+            isinstance(experiments, ExperimentList)
+            and len(experiments) > 0
+            and (experiments.all_tof() or experiments.all_laue())
+        ):
+            if params.refinement.refinery.engine == "SparseLevMar":
+                raise DialsRefineConfigError(
+                    "SparseLevMar engine is not supported for Laue or ToF refinement"
+                )
+            if params.refinement.parameterisation.sparse is True:
+                logger.warning(
+                    "Sparse gradients are not implemented for Laue or ToF refinement; "
+                    "resetting sparse=False"
+                )
+            params.refinement.parameterisation.sparse = False
+            return params
+
         # Automatic selection for sparse parameter
         if params.refinement.parameterisation.sparse == libtbx.Auto:
             if len(experiments) > 1 or params.refinement.parameterisation.scan_varying:
@@ -610,26 +627,45 @@ class RefinerFactory:
 
         # Shorten params path
         cell_r = params.crystal.unit_cell.restraints
+        exp_to_uc = {
+            iexp: uc_param
+            for uc_param in xl_uc_params
+            for iexp in uc_param.get_experiment_ids()
+        }
 
         for tie in cell_r.tie_to_target:
-            if len(tie.values) != 6:
+            if not tie.values or len(tie.values) != 6:
                 raise DialsRefineConfigError(
                     "6 cell parameters must be provided as the tie_to_target.values."
                 )
-            if len(tie.sigmas) != 6:
+            if not tie.sigmas or len(tie.sigmas) != 6:
                 raise DialsRefineConfigError(
                     "6 sigmas must be provided as the tie_to_target.sigmas. "
                     "Note that individual sigmas of 0.0 will remove "
                     "the restraint for the corresponding cell parameter."
                 )
-            if tie.id is None:
+            exp_ids = tie.id
+            if exp_ids is None:
                 # get one experiment id for each parameterisation to apply to all
-                tie.id = [e.get_experiment_ids()[0] for e in xl_uc_params]
-            for exp_id in tie.id:
+                exp_ids = [e.get_experiment_ids()[0] for e in xl_uc_params]
+            else:
+                # Deduplicate experiment IDs within the same tie_to_target block
+                # that share a single crystal unit cell parameterisation
+                dedup_ids = []
+                seen_uc = set()
+                for exp_id in exp_ids:
+                    uc_param = exp_to_uc.get(exp_id)
+                    if uc_param is not None:
+                        if uc_param in seen_uc:
+                            continue
+                        seen_uc.add(uc_param)
+                    dedup_ids.append(exp_id)
+                exp_ids = dedup_ids
+            for exp_id in exp_ids:
                 rp.add_restraints_to_target_xl_unit_cell(exp_id, tie.values, tie.sigmas)
 
         for tie in cell_r.tie_to_group:
-            if len(tie.sigmas) != 6:
+            if not tie.sigmas or len(tie.sigmas) != 6:
                 raise DialsRefineConfigError(
                     "6 sigmas must be provided as the tie_to_group.sigmas. "
                     "Note that individual sigmas of 0.0 will remove "
@@ -639,6 +675,14 @@ class RefinerFactory:
                 rp.add_restraints_to_group_xl_unit_cell(tie.target, "all", tie.sigmas)
             else:
                 rp.add_restraints_to_group_xl_unit_cell(tie.target, tie.id, tie.sigmas)
+
+        if rp.num_residuals == 0:
+            logger.warning(
+                "All requested unit cell restraints resulted in zero active "
+                "restraints (e.g. fixed by crystal symmetry or zero sigmas); "
+                "refining without restraints"
+            )
+            return None
 
         return rp
 
@@ -833,7 +877,11 @@ class Refiner:
 
         if col_select is None:
             col_select = list(range(len(all_labels)))
-        sel = string_sel(col_select, all_labels)
+        try:
+            sel = string_sel(col_select, all_labels)
+        except DialsRefineConfigError as e:
+            logger.warning("Invalid parameter correlation col_select: %s", e)
+            return None, None
         labels = [e for e, s in zip(all_labels, sel) if s]
         num_cols = len(labels)
         if num_cols == 0:
@@ -1169,15 +1217,13 @@ class Refiner:
         compose the derivatives of states of the model as this is expensive and
         they are not needed outside of a refinement run"""
 
-        reflections = self.predict_for_reflection_table(
-            self._refman.get_indexed(), skip_derivatives=True
-        )
+        reflections = self.predict_for_reflection_table(self._refman.get_indexed())
         reflections.sort("iobs")
         mask = self.selection_used_for_refinement()
         reflections.set_flags(mask, reflections.flags.used_in_refinement)
         return reflections
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         # delegate to the target object, which has access to the predictor
@@ -1197,6 +1243,8 @@ class ScanVaryingRefiner(Refiner):
             s0_list = self._pred_param.get_varying_s0(obs_image_numbers, iexp)
             if s0_list is not None:
                 exp.beam.set_s0_at_scan_points(s0_list)
+            elif exp.beam is not None:
+                exp.beam.reset_scan_points()
 
             # write scan-varying setting rotation matrices back to goniometer models
             S_list = self._pred_param.get_varying_setting_rotation(
@@ -1204,11 +1252,15 @@ class ScanVaryingRefiner(Refiner):
             )
             if S_list is not None:
                 exp.goniometer.set_setting_rotation_at_scan_points(S_list)
+            elif exp.goniometer is not None:
+                exp.goniometer.reset_scan_points()
 
             # write scan-varying crystal setting matrices back to crystal models
             A_list = self._pred_param.get_varying_UB(obs_image_numbers, iexp)
             if A_list is not None:
                 exp.crystal.set_A_at_scan_points(A_list)
+            elif exp.crystal is not None:
+                exp.crystal.reset_scan_points()
 
             # Calculate scan-varying errors if requested
             if self._pred_param.set_scan_varying_errors:

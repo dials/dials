@@ -572,10 +572,12 @@ class ReflectionManager:
         ]
         self._s0vecs = [matrix.col(e.beam.get_s0()) for e in self._experiments]
 
-        # unset the refinement flags (creates flags field if needed)
+        # unset the refinement flags (creates flags field if needed). Exclusion is
+        # recalculated below, so clear any left over from an earlier macrocycle.
         reflections.unset_flags(
             flex.size_t_range(len(reflections)),
-            flex.reflection_table.flags.used_in_refinement,
+            flex.reflection_table.flags.used_in_refinement
+            | flex.reflection_table.flags.excluded_for_refinement,
         )
 
         # check that the observed beam vectors are stored: if not, compute them
@@ -1059,10 +1061,12 @@ class LaueReflectionManager(ReflectionManager):
             matrix.col(g.get_rotation_axis()) if g else None for g in goniometers
         ]
 
-        # unset the refinement flags (creates flags field if needed)
+        # unset the refinement flags (creates flags field if needed). Exclusion is
+        # recalculated below, so clear any left over from an earlier macrocycle.
         reflections.unset_flags(
             flex.size_t_range(len(reflections)),
-            flex.reflection_table.flags.used_in_refinement,
+            flex.reflection_table.flags.used_in_refinement
+            | flex.reflection_table.flags.excluded_for_refinement,
         )
 
         # check that the observed beam vectors are stored: if not, compute them

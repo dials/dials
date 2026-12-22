@@ -105,11 +105,14 @@ class TwoThetaExperimentsPredictor(ExperimentsPredictor):
         wl = experiment.beam.get_wavelength()
 
         # 2theta = 2 * arcsin( |r0| / (2 * |s0| ) )
-        reflections["2theta_cal.rad"] = 2.0 * flex.asin(0.5 * r0len * wl)
-
-        reflections.set_flags(
-            flex.size_t(len(reflections)), reflections.flags.predicted
+        sin_theta = 0.5 * r0len * wl
+        valid = sin_theta <= 1.0
+        reflections.unset_flags(~valid, reflections.flags.predicted)
+        reflections["2theta_cal.rad"] = flex.double(len(reflections), float("nan"))
+        reflections["2theta_cal.rad"].set_selected(
+            valid, 2.0 * flex.asin(sin_theta.select(valid))
         )
+        reflections.set_flags(valid, reflections.flags.predicted)
 
 
 class TwoThetaTarget(Target):
@@ -137,33 +140,22 @@ class TwoThetaTarget(Target):
 
         return
 
-    def predict(self):
-        """perform reflection prediction for the working reflections and update the
-        reflection manager"""
+    def _predict_core(self, reflections, skip_derivatives=False):
+        """perform prediction for the specified reflections"""
 
-        # get the matches
-        reflections = self._reflection_manager.get_obs()
-
-        # reset the 'use' flag for all observations
-        self._reflection_manager.reset_accepted_reflections()
+        if "2theta_obs.rad" not in reflections:
+            reflections["2theta_obs.rad"] = calc_2theta(reflections, self._experiments)
 
         # set twotheta in place
         self._reflection_predictor(reflections)
 
-        # calculate  residuals
+        # calculate residuals
         reflections["2theta_resid"] = (
             reflections["2theta_cal.rad"] - reflections["2theta_obs.rad"]
         )
         reflections["2theta_resid2"] = flex.pow2(reflections["2theta_resid"])
 
-        # set used_in_refinement flag to all those that had predictions
-        mask = reflections.get_flags(reflections.flags.predicted)
-        reflections.set_flags(mask, reflections.flags.used_in_refinement)
-
-        # collect the matches
-        self.update_matches(force=True)
-
-        return
+        return reflections
 
     @staticmethod
     def _extract_residuals_and_weights(matches):
@@ -183,8 +175,13 @@ class TwoThetaTarget(Target):
     def _rmsds_core(self, reflections):
         """calculate unweighted RMSDs for the specified reflections"""
 
-        resid_2theta = flex.sum(reflections["2theta_resid2"])
+        predicted = reflections.get_flags(reflections.flags.predicted)
+        if not predicted.all_eq(True):
+            reflections = reflections.select(predicted)
         n = len(reflections)
+        if n == 0:
+            return (float("nan"),)
+        resid_2theta = flex.sum(reflections["2theta_resid2"])
 
         rmsds = (sqrt(resid_2theta / n),)
         return rmsds
@@ -259,6 +256,8 @@ class TwoThetaPredictionParameterisation(PredictionParameterisation):
 
         # loop over the crystal unit cell parameterisations
         for xlucp in self._xl_unit_cell_parameterisations:
+            if xlucp.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in xlucp.get_experiment_ids():
@@ -289,6 +288,8 @@ class TwoThetaPredictionParameterisation(PredictionParameterisation):
                     results[self._iparam][self._grad_names[0]].set_selected(
                         isel, d2theta
                     )
+                if callback is not None:
+                    results[self._iparam] = callback(results[self._iparam])
 
                 # increment the parameter index pointer
                 self._iparam += 1
