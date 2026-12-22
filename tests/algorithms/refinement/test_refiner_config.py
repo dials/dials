@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from dxtbx.model.experiment_list import ExperimentListFactory
+from dxtbx.model.experiment_list import ExperimentList, ExperimentListFactory
 from libtbx import phil
 
 from dials.algorithms.refinement import DialsRefineConfigError, RefinerFactory
@@ -29,6 +29,9 @@ def test_multi_panel_parameterisations(dials_data, detector_parameterisation_cho
 
     reflections = flex.reflection_table.from_file(ref_file)
     experiments = ExperimentListFactory.from_json_file(exp_file, check_format=False)
+    # Construction does not need all 300 crystals; the first 10 cover every panel
+    experiments = ExperimentList(list(experiments)[:10])
+    reflections = reflections.select(reflections["id"] < 10)
 
     # Set refinement parameters
     params = phil_scope.fetch(source=phil.parse("")).extract()

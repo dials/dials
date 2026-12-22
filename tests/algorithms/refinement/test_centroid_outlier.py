@@ -12,7 +12,6 @@ from dials.array_family import flex
     [
         ("tukey", ("x_resid", "y_resid", "phi_resid"), 34),
         pytest.param("mcd", ("x_resid", "y_resid", "phi_resid"), 35),
-        pytest.param("mcd", ("x_resid", "y_resid", "phi_resid"), 35),
         pytest.param(
             "sauter_poon", ("miller_index", "xyzobs.px.value", "xyzcal.px"), 34
         ),
