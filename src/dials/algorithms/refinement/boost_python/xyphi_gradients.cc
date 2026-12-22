@@ -76,6 +76,18 @@ namespace dials { namespace refinement { namespace boost_python {
     return self.detector_sv(unpack_pairs<mat3<double> >(entry), row_map);
   }
 
+  boost::python::list goniometer(XYPhiGradients const& self,
+                                 object const& ders,
+                                 af::const_ref<std::size_t> const& rows) {
+    return self.goniometer(unpack_derivatives<mat3<double> >(ders), rows);
+  }
+
+  boost::python::list goniometer_sv(XYPhiGradients const& self,
+                                    object const& entry,
+                                    af::const_ref<std::size_t> const& row_map) {
+    return self.goniometer_sv(unpack_pairs<mat3<double> >(entry), row_map);
+  }
+
   void export_xyphi_gradients() {
     class_<XYPhiGradients>("XYPhiGradients", no_init)
       .def(init<af::shared<mat3<double> >,
@@ -89,6 +101,7 @@ namespace dials { namespace refinement { namespace boost_python {
                 af::shared<vec3<double> >,
                 af::shared<vec3<double> >,
                 af::shared<vec3<double> >,
+                af::shared<vec3<double> >,
                 af::shared<double> >((arg("D"),
                                       arg("U"),
                                       arg("B"),
@@ -99,6 +112,7 @@ namespace dials { namespace refinement { namespace boost_python {
                                       arg("phi_calc"),
                                       arg("s1"),
                                       arg("r"),
+                                      arg("r_gonio"),
                                       arg("e_X_r"),
                                       arg("e_r_s0"))))
       .def("crystal", &crystal, (arg("ders"), arg("b_matrix"), arg("rows")))
@@ -106,7 +120,9 @@ namespace dials { namespace refinement { namespace boost_python {
       .def("beam", &beam, (arg("ders"), arg("rows")))
       .def("beam_sv", &beam_sv, (arg("pairs"), arg("row_map")))
       .def("detector", &detector, (arg("ders"), arg("rows")))
-      .def("detector_sv", &detector_sv, (arg("pairs"), arg("row_map")));
+      .def("detector_sv", &detector_sv, (arg("pairs"), arg("row_map")))
+      .def("goniometer", &goniometer, (arg("ders"), arg("rows")))
+      .def("goniometer_sv", &goniometer_sv, (arg("pairs"), arg("row_map")));
   }
 
 }}}  // namespace dials::refinement::boost_python

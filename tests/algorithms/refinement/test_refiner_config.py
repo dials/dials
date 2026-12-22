@@ -10,6 +10,9 @@ from dxtbx.model.experiment_list import ExperimentListFactory
 from libtbx import phil
 
 from dials.algorithms.refinement import DialsRefineConfigError, RefinerFactory
+from dials.algorithms.refinement.parameterisation.configure import (
+    build_prediction_parameterisation,
+)
 from dials.algorithms.refinement.refiner import _trim_scans_to_observations, phil_scope
 from dials.array_family import flex
 from dials.util.slice import slice_reflections
@@ -113,3 +116,94 @@ def test_trim_scans_to_observations(dials_data):
     for exp, r1, r2 in zip(experiments, new_array_ranges, new_osc_ranges):
         assert exp.scan.get_angle_from_array_index(r1[0]) == pytest.approx(r2[0])
         assert exp.scan.get_angle_from_array_index(r1[1]) == pytest.approx(r2[1])
+
+
+def test_fix_list_replaces_fix_all(dials_data):
+    """A fix_list replaces, rather than adds to, the fixing done by fix=all (or
+    crystal.fix=cell etc.), so parameters it does not match are refined. This is
+    long-standing behaviour that user processing relies on (e.g. dials.stills_process
+    defaults to detector.fix=all and is used with detector.fix_list=...), so keep it."""
+    data_dir = dials_data("refinement_test_data")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+
+    user_phil = phil.parse(
+        """
+refinement.parameterisation {
+  scan_varying = False
+  beam {
+    fix = all
+    fix_list = Mu1
+  }
+  crystal {
+    fix = cell
+    unit_cell.fix_list = g_param_0
+    orientation.fix_list = Phi1
+  }
+  detector {
+    fix = all
+    fix_list = Dist
+  }
+  goniometer {
+    fix = all
+    fix_list = Gamma1
+  }
+}
+"""
+    )
+    params = phil_scope.fetch(source=user_phil).extract()
+    pred_param = build_prediction_parameterisation(
+        params.refinement.parameterisation, experiments, None
+    )
+    # Only the parameters named in each fix_list are fixed
+    assert pred_param.get_param_names() == [
+        "Detector1Shift1",
+        "Detector1Shift2",
+        "Detector1Tau1",
+        "Detector1Tau2",
+        "Detector1Tau3",
+        "Beam1Mu2",
+        "Beam1nu",
+        "Crystal1Phi2",
+        "Crystal1Phi3",
+        "Crystal1g_param_1",
+        "Goniometer1Gamma2",
+    ]
+
+
+def test_mixed_single_and_multi_panel_detectors_automatic(dials_data):
+    """detector.panels=automatic must resolve per detector without mutating
+    options.detector.panels in-place and failing on a second detector."""
+    from dxtbx.model import Detector
+
+    from dials.algorithms.refinement.parameterisation.detector_parameters import (
+        DetectorParameterisationHierarchical,
+        DetectorParameterisationSinglePanel,
+    )
+
+    from .test_multi_panel_detector_parameterisation import make_panel_in_array
+
+    data_dir = dials_data("refinement_test_data")
+    experiments = ExperimentListFactory.from_json_file(
+        data_dir / "from-xds.json", check_format=False
+    )
+    e2 = deepcopy(experiments[0])
+    multi_det = Detector()
+    for x in range(2):
+        multi_det.add_panel(make_panel_in_array((x, 0), experiments[0].detector[0]))
+    e2.detector = multi_det
+    experiments.append(e2)
+
+    params = phil_scope.fetch(
+        source=phil.parse("refinement.parameterisation.scan_varying=False")
+    ).extract()
+    assert params.refinement.parameterisation.detector.panels == "automatic"
+
+    pred_param = build_prediction_parameterisation(
+        params.refinement.parameterisation, experiments, None
+    )
+    assert params.refinement.parameterisation.detector.panels == "automatic"
+    det_params = pred_param.get_detector_parameterisations()
+    assert isinstance(det_params[0], DetectorParameterisationSinglePanel)
+    assert isinstance(det_params[1], DetectorParameterisationHierarchical)

@@ -24,11 +24,11 @@ namespace dials { namespace refinement {
 
   /**
    * Gradients of the predicted X, Y and phi of rotation-scan reflections with
-   * respect to beam, crystal and detector parameters. For a parameter p with
-   * state derivative dS/dp, each reflection gets dr/dp (r = S F R(phi) U B h,
-   * the reciprocal lattice vector in the lab frame), dphi/dp from
-   * (e x r).s0 dphi/dp = -dr/dp.s1, dpv/dp for pv = D s1, and dX/dp, dY/dp
-   * from pv by the quotient rule.
+   * respect to beam, crystal, detector and goniometer parameters. For a
+   * parameter p, each reflection gets dr/dp from the derivative of the model
+   * state (r = S R(phi) F U B h, the reciprocal lattice vector in the lab
+   * frame), dphi/dp from (e x r).s0 dphi/dp = -dr/dp.s1, dpv/dp for
+   * pv = D s1, and dX/dp, dY/dp from pv by the quotient rule.
    *
    * Gradients are computed either for a list of state derivatives applied to
    * the same rows, or, for a scan-varying model, for all the parameters of a
@@ -36,8 +36,10 @@ namespace dials { namespace refinement {
    * a list of (state derivative, rows) pairs, where the rows are rows of the
    * table that was used to compose the model; row_map translates them into rows
    * of these arrays, and values outside the arrays mark composed rows that are
-   * not wanted. Different rows arrays must not share a composed row, and a
-   * parameter may list each rows array only once.
+   * not wanted. Pairs are grouped by rows array, and two pairs share a rows
+   * array only when they hold the same array object. Different rows arrays
+   * must not share a composed row, and a parameter may list each rows array
+   * only once.
    */
   class XYPhiGradients {
   public:
@@ -57,6 +59,7 @@ namespace dials { namespace refinement {
                    af::const_ref<double> const& phi_calc,
                    af::shared<vec3<double> > s1,
                    af::shared<vec3<double> > r,
+                   af::shared<vec3<double> > r_gonio,
                    af::shared<vec3<double> > e_X_r,
                    af::shared<double> e_r_s0)
         : n_(D.size()),
@@ -75,12 +78,13 @@ namespace dials { namespace refinement {
           sin_phi_(n_),
           s1_(s1),
           r_(r),
+          r_gonio_(r_gonio),
           e_X_r_(e_X_r),
           e_r_s0_(e_r_s0) {
       DIALS_ASSERT(U.size() == n_ && B.size() == n_ && h.size() == n_);
       DIALS_ASSERT(fixed_rotation.size() == n_ && setting_rotation.size() == n_);
       DIALS_ASSERT(axis.size() == n_ && phi_calc.size() == n_);
-      DIALS_ASSERT(s1.size() == n_ && r.size() == n_);
+      DIALS_ASSERT(s1.size() == n_ && r.size() == n_ && r_gonio.size() == n_);
       DIALS_ASSERT(e_X_r.size() == n_ && e_r_s0.size() == n_);
       // Quantities that are the same for every parameter, as calculated in
       // PredictionParameterisation.get_gradients and _local_setup
@@ -142,6 +146,20 @@ namespace dials { namespace refinement {
       return sv_gradients(DetectorElement(*this), pairs, row_map);
     }
 
+    /// (dX/dp, dY/dp, dphi/dp) of the rows for each derivative of the
+    /// goniometer setting rotation
+    boost::python::list goniometer(std::vector<mat3<double> > const& ders,
+                                   af::const_ref<std::size_t> const& rows) const {
+      return gradients(GoniometerElement(*this), ders, rows);
+    }
+
+    /// Scan-varying goniometer gradients, as a list of (rows, dX, dY, dphi)
+    boost::python::list goniometer_sv(
+      std::vector<std::vector<Pair<mat3<double> > > > const& pairs,
+      af::const_ref<std::size_t> const& row_map) const {
+      return sv_gradients(GoniometerElement(*this), pairs, row_map);
+    }
+
   private:
     static bool same_bits(mat3<double> const& a, mat3<double> const& b) {
       for (std::size_t k = 0; k < 9; ++k) {
@@ -161,6 +179,33 @@ namespace dials { namespace refinement {
                                           double* grad) {
       grad[0] = w_inv * (dpv[0] - dpv[2] * u_w_inv);
       grad[1] = w_inv * (dpv[1] - dpv[2] * v_w_inv);
+    }
+
+    // q rotated by phi about the unit axis, as vec3::unit_rotate_around_origin
+    static inline vec3<double> rotate(vec3<double> const& q,
+                                      vec3<double> const& unit,
+                                      double cos_phi,
+                                      double sin_phi) {
+      return q * cos_phi + unit * (unit * q) * (1.0 - cos_phi)
+             + (unit.cross(q)) * sin_phi;
+    }
+
+    // dX, dY and dphi of row i from dr/dp
+    static inline void gradients_from_dr(vec3<double> const& dr,
+                                         vec3<double> const& s1,
+                                         vec3<double> const& e_X_r,
+                                         double e_r_s0,
+                                         mat3<double> const& D,
+                                         double w_inv,
+                                         double u_w_inv,
+                                         double v_w_inv,
+                                         double* grad) {
+      // dphi/dp
+      double dphi = -1.0 * (dr * s1) / e_r_s0;
+      // dpv/dp, with ds1/dp = dr/dp + (e x r) dphi/dp
+      vec3<double> dpv = D * (dr + e_X_r * dphi);
+      position_gradients(w_inv, u_w_inv, v_w_inv, dpv, grad);
+      grad[2] = dphi;
     }
 
     // The gradients of one row for the state derivative last set. Each holds
@@ -205,19 +250,10 @@ namespace dials { namespace refinement {
         }
         // F dU/dp B h or F U dB/dp h
         vec3<double> q = F[i] * (product * h[i]);
-        // rotated by phi about the axis, as vec3::unit_rotate_around_origin
-        vec3<double> const& unit = unit_axis[i];
-        double cosang = cos_phi[i];
-        vec3<double> rotated = q * cosang + unit * (unit * q) * (1.0 - cosang)
-                               + (unit.cross(q)) * sin_phi[i];
         // dr/dp
-        vec3<double> dr = S[i] * rotated;
-        // dphi/dp
-        double dphi = -1.0 * (dr * s1[i]) / e_r_s0[i];
-        // dpv/dp, with ds1/dp = dr/dp + (e x r) dphi/dp
-        vec3<double> dpv = D[i] * (dr + e_X_r[i] * dphi);
-        position_gradients(w_inv[i], u_w_inv[i], v_w_inv[i], dpv, grad);
-        grad[2] = dphi;
+        vec3<double> dr = S[i] * rotate(q, unit_axis[i], cos_phi[i], sin_phi[i]);
+        gradients_from_dr(
+          dr, s1[i], e_X_r[i], e_r_s0[i], D[i], w_inv[i], u_w_inv[i], v_w_inv[i], grad);
       }
 
       const mat3<double>* D;
@@ -319,6 +355,43 @@ namespace dials { namespace refinement {
       bool valid;
     };
 
+    struct GoniometerElement {
+      typedef mat3<double> derivative_type;
+      static const std::size_t ngrad = 3;
+
+      GoniometerElement(XYPhiGradients const& g)
+          : D(g.D_.begin()),
+            w_inv(g.w_inv_.begin()),
+            u_w_inv(g.u_w_inv_.begin()),
+            v_w_inv(g.v_w_inv_.begin()),
+            r_gonio(g.r_gonio_.begin()),
+            s1(g.s1_.begin()),
+            e_X_r(g.e_X_r_.begin()),
+            e_r_s0(g.e_r_s0_.begin()),
+            der(0.0) {}
+
+      void set_derivative(mat3<double> const& d) {
+        der = d;
+      }
+
+      void operator()(std::size_t i, double* grad) const {
+        // dr/dp = dS/dp R(phi) F U B h
+        vec3<double> dr = der * r_gonio[i];
+        gradients_from_dr(
+          dr, s1[i], e_X_r[i], e_r_s0[i], D[i], w_inv[i], u_w_inv[i], v_w_inv[i], grad);
+      }
+
+      const mat3<double>* D;
+      const double* w_inv;
+      const double* u_w_inv;
+      const double* v_w_inv;
+      const vec3<double>* r_gonio;
+      const vec3<double>* s1;
+      const vec3<double>* e_X_r;
+      const double* e_r_s0;
+      mat3<double> der;
+    };
+
     static boost::python::tuple as_tuple(af::shared<double> const (&g)[2]) {
       return boost::python::make_tuple(g[0], g[1]);
     }
@@ -391,7 +464,6 @@ namespace dials { namespace refinement {
       std::map<const std::size_t*, std::size_t> group_of;
       std::vector<af::const_ref<std::size_t> > group_rows;
       std::vector<member_list> members;
-      std::vector<std::size_t> size(nparam, 0);
       for (std::size_t p = 0; p < nparam; ++p) {
         for (std::size_t q = 0; q < pairs[p].size(); ++q) {
           af::const_ref<std::size_t> rows = pairs[p][q].rows.const_ref();
@@ -408,26 +480,14 @@ namespace dials { namespace refinement {
           }
           DIALS_ASSERT(members[grp].empty() || members[grp].back().first != p);
           members[grp].push_back(std::make_pair(p, pairs[p][q].derivative));
-          size[p] += rows.size();
         }
       }
 
-      // Outputs, allocated for every row and trimmed afterwards
-      std::vector<af::shared<std::size_t> > out_rows(nparam);
-      std::vector<af::shared<double> > out(nparam * ngrad);
-      std::vector<std::size_t*> rows_ptr(nparam);
-      std::vector<double*> out_ptr(nparam * ngrad);
-      std::vector<std::size_t> count(nparam, 0);
-      for (std::size_t p = 0; p < nparam; ++p) {
-        out_rows[p].resize(size[p]);
-        rows_ptr[p] = out_rows[p].begin();
-        for (std::size_t c = 0; c < ngrad; ++c) {
-          out[p * ngrad + c].resize(size[p]);
-          out_ptr[p * ngrad + c] = out[p * ngrad + c].begin();
-        }
-      }
-
-      // Rows arrays of different groups must not overlap
+      // Rows of these arrays for the wanted rows of each group. Group grp has
+      // mapped[first[grp]] to mapped[first[grp + 1]]. Rows arrays of different
+      // groups must not overlap.
+      std::vector<std::size_t> mapped;
+      std::vector<std::size_t> first(group_rows.size() + 1, 0);
       {
         std::vector<bool> used(row_map.size(), false);
         for (std::size_t grp = 0; grp < group_rows.size(); ++grp) {
@@ -437,24 +497,38 @@ namespace dials { namespace refinement {
             if (j >= row_map.size()) continue;
             DIALS_ASSERT(!used[j]);
             used[j] = true;
+            std::size_t i = row_map[j];
+            if (i >= n_) continue;
+            mapped.push_back(i);
           }
+          first[grp + 1] = mapped.size();
+        }
+      }
+
+      // Outputs, with one element for each wanted row of the parameter
+      std::vector<std::size_t> size(nparam, 0);
+      for (std::size_t grp = 0; grp < group_rows.size(); ++grp) {
+        for (std::size_t a = 0; a < members[grp].size(); ++a) {
+          size[members[grp][a].first] += first[grp + 1] - first[grp];
+        }
+      }
+      std::vector<af::shared<std::size_t> > out_rows(nparam);
+      std::vector<af::shared<double> > out(nparam * ngrad);
+      std::vector<std::size_t*> rows_ptr(nparam);
+      std::vector<double*> out_ptr(nparam * ngrad);
+      std::vector<std::size_t> count(nparam, 0);
+      for (std::size_t p = 0; p < nparam; ++p) {
+        out_rows[p] = af::shared<std::size_t>(size[p]);
+        rows_ptr[p] = out_rows[p].begin();
+        for (std::size_t c = 0; c < ngrad; ++c) {
+          out[p * ngrad + c] = af::shared<double>(size[p]);
+          out_ptr[p * ngrad + c] = out[p * ngrad + c].begin();
         }
       }
 
       Element e(element);
       double grad[ngrad];
-      std::vector<std::size_t> mapped;
       for (std::size_t grp = 0; grp < group_rows.size(); ++grp) {
-        // rows of these arrays for the wanted rows of the group
-        af::const_ref<std::size_t> const& rows = group_rows[grp];
-        mapped.clear();
-        for (std::size_t k = 0; k < rows.size(); ++k) {
-          std::size_t j = rows[k];
-          if (j >= row_map.size()) continue;
-          std::size_t i = row_map[j];
-          if (i >= n_) continue;
-          mapped.push_back(i);
-        }
         member_list const& m = members[grp];
         for (std::size_t a = 0; a < m.size(); ++a) {
           std::size_t p = m[a].first;
@@ -465,7 +539,7 @@ namespace dials { namespace refinement {
             g[c] = out_ptr[p * ngrad + c];
           }
           std::size_t n = count[p];
-          for (std::size_t k = 0; k < mapped.size(); ++k) {
+          for (std::size_t k = first[grp]; k < first[grp + 1]; ++k) {
             std::size_t i = mapped[k];
             e(i, grad);
             rows_out[n] = i;
@@ -475,12 +549,6 @@ namespace dials { namespace refinement {
             ++n;
           }
           count[p] = n;
-        }
-      }
-      for (std::size_t p = 0; p < nparam; ++p) {
-        out_rows[p].resize(count[p]);
-        for (std::size_t c = 0; c < ngrad; ++c) {
-          out[p * ngrad + c].resize(count[p]);
         }
       }
 
@@ -511,6 +579,8 @@ namespace dials { namespace refinement {
     af::shared<double> sin_phi_;
     af::shared<vec3<double> > s1_;
     af::shared<vec3<double> > r_;
+    // R(phi) F U B h
+    af::shared<vec3<double> > r_gonio_;
     af::shared<vec3<double> > e_X_r_;
     af::shared<double> e_r_s0_;
   };

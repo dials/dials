@@ -3,6 +3,10 @@ from __future__ import annotations
 import shutil
 import subprocess
 
+import pytest
+
+from dxtbx.model.experiment_list import ExperimentListFactory
+
 from dials.array_family import flex
 
 
@@ -25,6 +29,57 @@ def test_import_integrate_hkl(dials_data, tmp_path):
     assert "intensity.cor.value" in table
     assert "intensity.cor.variance" in table
     assert len(table) == 174911
+
+
+def check_imported_positions(table, experiments):
+    """xyzcal.mm is xyzcal.px in mm/rad; unobserved reflections (XDS's zero
+    xyzobs) have xyzobs set to xyzcal; s1, zeta and lp of every reflection
+    are those of the calculated position."""
+    expt = experiments[0]
+    unobserved = table.get_flags(table.flags.not_suitable_for_refinement)
+    assert unobserved.count(True) > 0
+    xyzcal_mm = flex.vec3_double()
+    for (x, y, z), p in zip(table["xyzcal.px"], table["panel"]):
+        mm = expt.detector[p].pixel_to_millimeter((x, y))
+        xyzcal_mm.append((*mm, expt.scan.get_angle_from_array_index(z, deg=False)))
+    assert table["xyzcal.mm"].as_numpy_array() == pytest.approx(
+        xyzcal_mm.as_numpy_array(), abs=1e-6
+    )
+    sel = table.select(unobserved)
+    assert sel["xyzobs.px.value"].as_numpy_array() == pytest.approx(
+        sel["xyzcal.px"].as_numpy_array()
+    )
+    assert sel["xyzobs.mm.value"].as_numpy_array() == pytest.approx(
+        sel["xyzcal.mm"].as_numpy_array()
+    )
+    recomputed = table.copy()
+    recomputed["xyzobs.mm.value"] = xyzcal_mm
+    recomputed.map_centroids_to_reciprocal_space(experiments)
+    recomputed.compute_zeta(expt)
+    recomputed.compute_corrections(experiments)
+    for column in ("s1", "zeta", "lp"):
+        assert table[column].as_numpy_array() == pytest.approx(
+            recomputed[column].as_numpy_array()
+        )
+
+
+def test_import_integrate_hkl_calculated_positions(dials_data, tmp_path):
+    # XDS integrates at, and computes the RLP of INTEGRATE.HKL for, the
+    # calculated position: the s1, zeta and Lorentz-polarisation correction of
+    # the import must be those of the calculated position too, for every
+    # reflection.  For those that XDS did not observe as strong (XOBS = YOBS =
+    # ZOBS = 0) the observed position would be pixel (0,0) on the first image.
+    result = subprocess.run(
+        [shutil.which("dials.import_xds"), dials_data("insulin_processed_xds_1")],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert not result.returncode and not result.stderr
+    table = flex.reflection_table.from_file(tmp_path / "integrate_hkl.refl")
+    experiments = ExperimentListFactory.from_json_file(
+        tmp_path / "xds_models.expt", check_format=False
+    )
+    check_imported_positions(table, experiments)
 
 
 def test_import_spot_xds(dials_data, tmp_path):

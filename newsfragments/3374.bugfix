@@ -1,0 +1,1 @@
+``dials.import_xds``: compute the reciprocal-space position (``s1``), ``zeta`` and the Lorentz-polarisation correction of every reflection from its calculated position, at which XDS integrated it, rather than from the observed one, which for reflections XDS did not observe as strong was pixel (0,0) on the first image; ``xyzcal.mm`` is now converted from ``xyzcal.px``.

@@ -10,139 +10,6 @@ from dials.algorithms.refinement.parameterisation.prediction_parameters import (
     XYPhiPredictionParameterisation,
 )
 from dials.array_family import flex
-from dials_refinement_helpers_ext import (
-    build_reconstitute_derivatives_mat3,
-    build_reconstitute_derivatives_vec3,
-    intersection_i_seqs_unsorted,
-)
-
-
-class SparseFlex:
-    """A wrapper for flex arrays that allows sparse storage by recording the
-    values as a dense array, the length of the sparse array and the indices
-    of the values into the sparse array. This is designed as a simple means
-    to achieve sparse storage of flex mat3 and vec3 arrays and allows some
-    operations to be performed with flex arrays and other SparseFlex arrays.
-
-    The operations that can be performed are purposely limited. For example,
-    addition and subtraction are only performed between two SparseFlex arrays,
-    where it is assumed (not tested) that these have the same pattern of
-    structural zeroes."""
-
-    def __init__(self, dimension, elements, indices):
-        if len(elements) != len(indices):
-            raise ValueError(
-                "The arrays of elements and indices must be of equal length"
-            )
-        self._size = dimension
-        self._data = elements
-        self._indices = indices
-
-    def select(self, indices):
-        try:
-            indices = indices.iselection()
-        except AttributeError:
-            pass
-
-        if self._data is None:
-            return self
-
-        # New object must have the dimension of the selection
-        dimension = len(indices)
-
-        # Calculate the intersection of these indices
-        index_a, index_b = intersection_i_seqs_unsorted(self._indices, indices)
-
-        # The first set of indices select the data, while the second set
-        # provide their new indices
-        elements = self._data.select(index_a)
-        return SparseFlex(dimension, elements, index_b)
-
-    @property
-    def size(self):
-        return self._size
-
-    @property
-    def non_zeroes(self):
-        return len(self._data)
-
-    def as_dense_vector(self):
-        v = self._data.deep_copy()
-        v *= 0.0
-        v.resize(self._size)
-        v.set_selected(self._indices, self._data)
-        return v
-
-    @property
-    def data_and_indices(self):
-        return (self._data, self._indices)
-
-    def _extract_explicit_data(self, other):
-        """Return the flex array of explicit data elements if other is a flex
-        array or a SparseFlex"""
-
-        # Take only the explicit data if other is a SparseFlex
-        if isinstance(other, SparseFlex):
-            return other._data
-
-        # Otherwise select only explicit elements from a flex array
-        try:
-            other = other.select(self._indices)
-        except AttributeError:
-            pass
-
-        return other
-
-    def __mul__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data * other, self._indices)
-
-    def __rmul__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, other * self._data, self._indices)
-
-    def __truediv__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data / other, self._indices)
-
-    def __add__(self, other):
-        if not isinstance(other, SparseFlex):
-            raise TypeError("Addition is only defined between two SparseFlex arrays")
-
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data + other, self._indices)
-
-    def __sub__(self, other):
-        if not isinstance(other, SparseFlex):
-            raise TypeError("Subtraction is only defined between two SparseFlex arrays")
-
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data - other, self._indices)
-
-    def dot(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data.dot(other), self._indices)
-
-    def rotate_around_origin(self, direction, angle):
-        angle = self._extract_explicit_data(angle)
-        direction = self._extract_explicit_data(direction)
-        return SparseFlex(
-            self._size, self._data.rotate_around_origin(direction, angle), self._indices
-        )
-
-    def parts(self):
-        x, y, z = self._data.parts()
-        return (
-            SparseFlex(self._size, x, self._indices),
-            SparseFlex(self._size, y, self._indices),
-            SparseFlex(self._size, z, self._indices),
-        )
 
 
 class StateDerivativeCache:
@@ -161,55 +28,6 @@ class StateDerivativeCache:
         self.clear()
 
         self._nref = 0
-
-    def build_gradients(self, parameterisation, isel=None, imatch=None):
-        """Return an object mimicking a list of flex arrays containing state
-        gradients wrt each parameter of the parameterisation. In fact this is a
-        generator so that iterating over the elements of the list will return
-        control here so that the gradient array for a single parameter can be
-        reconstructed on the fly"""
-
-        # Get the data from the cache
-        entry = self._cache[parameterisation]
-
-        # Figure out the right flex array type from entries in the cache
-        shape = None
-        for e in entry:
-            if e:
-                shape = e[0].derivative.n
-                break
-        if shape is None:
-            raise TypeError("No model state derivatives found")
-        if shape == (3, 1):
-            build = build_reconstitute_derivatives_vec3
-        elif shape == (3, 3):
-            build = build_reconstitute_derivatives_mat3
-        else:
-            raise TypeError("Unrecognised model state derivative type")
-
-        # Select the elements relevant to the current gradient calculation block,
-        # then those reflections from that block that are affected by this
-        # parameterisation
-        if imatch is not None and isel is not None:
-            sel = imatch.select(isel)
-        elif imatch is not None:
-            sel = imatch
-        else:
-            sel = isel
-
-        # Loop over the data for each parameter
-        for p_data in entry:
-            # Reconstitute full array from the cache and pack into a SparseFlex
-            total_nelem = sum(pair.iselection.size() for pair in p_data)
-            recon = build(total_nelem)
-            for pair in p_data:
-                recon.add_data(pair.derivative, pair.iselection)
-            ds_dp = SparseFlex(self._nref, recon.get_data(), recon.get_indices())
-
-            if sel is not None:
-                ds_dp = ds_dp.select(sel)
-
-            yield ds_dp
 
     def get_pairs(self, parameterisation):
         """Return a list with, for each parameter of the parameterisation, the
@@ -305,6 +123,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if self._varying_goniometers:
             to_cache.extend(goniometer_parameterisations)
         self._derivative_cache = StateDerivativeCache(to_cache)
+        self._current_frame = {}
 
         # set up base class
         super().__init__(
@@ -319,6 +138,14 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # Avoid calculation in calculate_model_state_uncertainties unless this
         # is set to True
         self.set_scan_varying_errors = False
+
+    def set_param_vals(self, vals):
+        self._current_frame = {}
+        super().set_param_vals(vals)
+
+    def fix_params(self, fix):
+        self._current_frame = {}
+        super().fix_params(fix)
 
     def _get_xl_orientation_parameterisation(self, experiment_id):
         """Return the crystal orientation parameterisation for the requested
@@ -417,10 +244,12 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if "S_matrix" not in reflections:
             reflections["S_matrix"] = flex.mat3_double(nref)
 
-        # Clear the state derivative cache and set the number of reflections needed
-        # to reconstruct the derivative arrays later
-        self._derivative_cache.clear()
-        self._derivative_cache.nref = nref
+        if not skip_derivatives:
+            # Clear the state derivative cache and record the row indices of the
+            # composed reflections, which the cached iselections refer to
+            self._derivative_cache.clear()
+            self._derivative_cache.nref = nref
+            reflections["imatch"] = flex.size_t_range(nref)
 
     def compose(self, reflections, skip_derivatives=False):
         """Compose scan-varying crystal parameterisations at the specified image
@@ -447,15 +276,16 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             dp = self._get_detector_parameterisation(iexp)
             gp = self._get_goniometer_parameterisation(iexp)
 
-            # reset current frame cache for scan-varying parameterisations
-            self._current_frame = {}
+            # order the reflections by block, keeping table order within a block
+            order = flex.sort_permutation(blocks, stable=True)
+            isel = isel.select(order)
+            blocks = blocks.select(order)
+            starts = list((blocks[1:] != blocks[:-1]).iselection() + 1)
 
             # get state and derivatives for each block
-            for block in range(flex.min(blocks), flex.max(blocks) + 1):
-                # determine the subset of reflections this affects
-                subsel = isel.select(blocks == block)
-                if len(subsel) == 0:
-                    continue
+            for start, end in zip([0] + starts, starts + [len(isel)]):
+                # the subset of reflections this block affects
+                subsel = isel[start:end]
 
                 # get the panels hit by these reflections
                 panels = reflections["panel"].select(subsel)
@@ -506,9 +336,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                             dmat = self._get_state_from_parameterisation(
                                 dp, frame, multi_state_elt=panel_id
                             )
-                            if dmat is None:
-                                dmat = exp.detector[panel_id].get_d_matrix()
-                            Dmat = exp.detector[panel_id].get_D_matrix()
+                            Dmat = dmat.inverse()
                             reflections["d_matrix"].set_selected(subsel2, dmat)
                             reflections["D_matrix"].set_selected(subsel2, Dmat)
 
@@ -520,13 +348,11 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                                 ):
                                     if dd is None:
                                         continue
-                                    self._derivative_cache.append(dp, j, dd, subsel)
+                                    self._derivative_cache.append(dp, j, dd, subsel2)
 
                     else:  # parameterised detector is single panel
                         dmat = self._get_state_from_parameterisation(dp, frame)
-                        if dmat is None:
-                            dmat = exp.detector[0].get_d_matrix()
-                        Dmat = exp.detector[0].get_D_matrix()
+                        Dmat = dmat.inverse()
                         reflections["d_matrix"].set_selected(subsel, dmat)
                         reflections["D_matrix"].set_selected(subsel, Dmat)
 
@@ -587,6 +413,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         # identify which crystal parameterisations to use for this experiment
         xl_op = self._get_xl_orientation_parameterisation(experiment_id)
         xl_ucp = self._get_xl_unit_cell_parameterisation(experiment_id)
+        if not (hasattr(xl_op, "num_sets") or hasattr(xl_ucp, "num_sets")):
+            return None
 
         # pre-calculated matrices for fixed parameterisations
         fixed_B = None
@@ -620,6 +448,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which beam parameterisation to use for this experiment
         bp = self._get_beam_parameterisation(experiment_id)
+        if not hasattr(bp, "num_sets"):
+            return None
 
         s0_list = []
         for i in obs_image_numbers:
@@ -638,6 +468,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
 
         # identify which goniometer parameterisation to use for this experiment
         gp = self._get_goniometer_parameterisation(experiment_id)
+        if not hasattr(gp, "num_sets"):
+            return None
 
         S_list = []
         for i in obs_image_numbers:
@@ -667,10 +499,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         calculate is the gradient calculator method for the scan-varying model"""
 
         # The rows of the composed reflections that isel refers to
-        if "imatch" in reflections:
-            sel = reflections["imatch"].select(isel)
-        else:
-            sel = isel
+        sel = reflections["imatch"].select(isel)
 
         # Map rows of the composed reflections to rows of these reflections. Any
         # row not in sel maps past the end of these reflections.
@@ -707,7 +536,9 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                 isel,
                 parameterisation,
                 reflections,
-                lambda *args: self._gradient_calculator.crystal_sv(*args, True),
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=True
+                ),
             )
 
         return super()._xl_orientation_gradients(isel, parameterisation, reflections)
@@ -721,7 +552,9 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
                 isel,
                 parameterisation,
                 reflections,
-                lambda *args: self._gradient_calculator.crystal_sv(*args, False),
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=False
+                ),
             )
 
         return super()._xl_unit_cell_gradients(isel, parameterisation, reflections)
@@ -742,22 +575,19 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             isel, panel_id, parameterisation, reflections
         )
 
-    def _goniometer_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dS_dp was precalculated then call the base class
-        method"""
+    def _goniometer_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dS_dp if the goniometer is scan-varying, otherwise
+        call the base class method"""
 
         if self._varying_goniometers:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dS_dgon_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                self._gradient_calculator.goniometer_sv,
             )
-        else:
-            dS_dgon_p = None
 
-        return super()._goniometer_derivatives(isel, parameterisation, dS_dgon_p)
+        return super()._goniometer_gradients(isel, parameterisation, reflections)
 
     def calculate_model_state_uncertainties(
         self, var_cov=None, obs_image_number=None, experiment_id=None
@@ -795,6 +625,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_op is not None:
             try:
                 xl_op.compose(obs_image_number)
+                self._current_frame[xl_op] = obs_image_number
                 result["U_cov"] = xl_op.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass
@@ -802,6 +633,7 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if xl_ucp is not None:
             try:
                 xl_ucp.compose(obs_image_number)
+                self._current_frame[xl_ucp] = obs_image_number
                 result["B_cov"] = xl_ucp.calculate_state_uncertainties(var_cov=None)[0]
             except TypeError:
                 pass
