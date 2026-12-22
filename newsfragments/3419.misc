@@ -1,1 +1,1 @@
-Tests: ``test_sacla_h5`` sets ``detector.fix = None`` so its ``detector.fix_list`` refines the detector as intended, now that ``fix_list`` no longer overrides ``stills_process``'s default ``detector.fix = all``.
+``dials.refine``: Document that a ``fix_list`` replaces, rather than adds to, the effect of ``fix=all`` (or ``crystal.fix=cell`` etc.), so parameters it does not match are refined. This long-standing behaviour is kept so that existing processing, such as ``dials.stills_process`` with ``detector.fix_list``, is unchanged.

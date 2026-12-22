@@ -118,9 +118,11 @@ def test_trim_scans_to_observations(dials_data):
         assert exp.scan.get_angle_from_array_index(r1[1]) == pytest.approx(r2[1])
 
 
-def test_fix_list_does_not_unfix_parameters_already_fixed_by_fix(dials_data):
-    """Combining fix=... (including default goniometer.fix=all) with fix_list=...
-    must not unfix parameters already fixed by fix=..."""
+def test_fix_list_replaces_fix_all(dials_data):
+    """A fix_list replaces, rather than adds to, the fixing done by fix=all (or
+    crystal.fix=cell etc.), so parameters it does not match are refined. This is
+    long-standing behaviour that user processing relies on (e.g. dials.stills_process
+    defaults to detector.fix=all and is used with detector.fix_list=...), so keep it."""
     data_dir = dials_data("refinement_test_data")
     experiments = ExperimentListFactory.from_json_file(
         data_dir / "from-xds.json", check_format=False
@@ -154,8 +156,20 @@ refinement.parameterisation {
     pred_param = build_prediction_parameterisation(
         params.refinement.parameterisation, experiments, None
     )
-    # Only Crystal1Phi2 and Crystal1Phi3 should remain free
-    assert pred_param.get_param_names() == ["Crystal1Phi2", "Crystal1Phi3"]
+    # Only the parameters named in each fix_list are fixed
+    assert pred_param.get_param_names() == [
+        "Detector1Shift1",
+        "Detector1Shift2",
+        "Detector1Tau1",
+        "Detector1Tau2",
+        "Detector1Tau3",
+        "Beam1Mu2",
+        "Beam1nu",
+        "Crystal1Phi2",
+        "Crystal1Phi3",
+        "Crystal1g_param_1",
+        "Goniometer1Gamma2",
+    ]
 
 
 def test_mixed_single_and_multi_panel_detectors_automatic(dials_data):

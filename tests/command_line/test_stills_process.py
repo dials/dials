@@ -53,7 +53,6 @@ spotfinder {
 }
 refinement {
   parameterisation {
-    detector.fix = None
     detector.fix_list = Dist,Tau1
   }
 }
