@@ -1,5 +1,5 @@
 """Test that the sparse Jacobian built directly from located gradients is
-identical to the one assembled from sparse gradient vectors"""
+identical to the dense Jacobian built from gradient vectors"""
 
 from __future__ import annotations
 
@@ -12,34 +12,47 @@ from libtbx import phil
 
 from dials.algorithms.refinement import RefinerFactory
 from dials.algorithms.refinement.refiner import phil_scope
-from dials.algorithms.refinement.target import SparseGradientsMixin, Target
+from dials.algorithms.refinement.target import SparseGradientsMixin
 from dials.array_family import flex
+from dials_refinement_helpers_ext import build_sparse_jacobian
 
 
 def _check_jacobians(experiments, reflections, phil_str):
-    params = phil_scope.fetch(source=phil.parse(phil_str)).extract()
-    refiner = RefinerFactory.from_parameters_data_experiments(
-        params, reflections, experiments
+    sparse_params = phil_scope.fetch(
+        source=phil.parse("refinement.parameterisation.sparse=True\n" + phil_str)
+    ).extract()
+    sparse_refiner = RefinerFactory.from_parameters_data_experiments(
+        sparse_params, reflections.copy(), copy.deepcopy(experiments)
     )
-    target = refiner._target
-    assert isinstance(target, SparseGradientsMixin)
-    # Check the Jacobian will be built directly from located gradients
-    assert hasattr(target._prediction_parameterisation, "get_located_gradients")
-    target.predict()
+    sparse_target = sparse_refiner._target
+    assert isinstance(sparse_target, SparseGradientsMixin)
+    sparse_target.predict()
+    residuals, jacobian, weights = sparse_target.compute_residuals_and_gradients()
 
-    residuals, jacobian, weights = target.compute_residuals_and_gradients()
+    # Every column must already be compacted (sorted, deduplicated row indices)
+    # before any mutating call such as non_zeroes or as_dense_matrix
+    for col in jacobian.cols():
+        rows = [row for row, _ in col]
+        assert rows == sorted(rows)
+        assert len(rows) == len(set(rows))
 
-    # The base class method assembles the Jacobian from sparse gradient vectors
-    ref_residuals, ref_jacobian, ref_weights = Target.compute_residuals_and_gradients(
-        target
+    dense_params = phil_scope.fetch(
+        source=phil.parse("refinement.parameterisation.sparse=False\n" + phil_str)
+    ).extract()
+    dense_refiner = RefinerFactory.from_parameters_data_experiments(
+        dense_params, reflections.copy(), copy.deepcopy(experiments)
+    )
+    dense_target = dense_refiner._target
+    assert not isinstance(dense_target, SparseGradientsMixin)
+    dense_target.predict()
+    ref_residuals, ref_jacobian, ref_weights = (
+        dense_target.compute_residuals_and_gradients()
     )
 
     assert (residuals == ref_residuals).all_eq(True)
     assert (weights == ref_weights).all_eq(True)
-    assert jacobian.n_rows == ref_jacobian.n_rows
-    assert jacobian.n_cols == ref_jacobian.n_cols
-    assert jacobian.non_zeroes == ref_jacobian.non_zeroes
-    assert (jacobian.as_dense_matrix() == ref_jacobian.as_dense_matrix()).all_eq(True)
+    assert (jacobian.n_rows, jacobian.n_cols) == ref_jacobian.all()
+    assert (jacobian.as_dense_matrix() == ref_jacobian).all_eq(True)
 
 
 @pytest.mark.parametrize("scan_varying", [False, True])
@@ -57,7 +70,6 @@ def test_sparse_jacobian_scans(dials_data, scan_varying):
     _check_jacobians(
         experiments,
         reflections,
-        f"refinement.parameterisation.sparse=True\n"
         f"refinement.parameterisation.scan_varying={scan_varying}\n"
         "refinement.reflections.outlier.algorithm=null",
     )
@@ -76,8 +88,25 @@ def test_sparse_jacobian_stills(dials_data):
     _check_jacobians(
         experiments,
         reflections,
-        "refinement.parameterisation.sparse=True\n"
         "refinement.parameterisation.detector.panels=hierarchical\n"
         "refinement.parameterisation.detector.hierarchy_level=1\n"
         "refinement.reflections.outlier.algorithm=null",
     )
+
+
+def test_build_sparse_jacobian_releases_located_and_compacts():
+    # Unsorted / multi-chunk entries are compacted and their list slots cleared
+    located = [
+        [
+            [(flex.size_t([2]), flex.double([3.0])), None],
+            [
+                (flex.size_t([0]), flex.double([1.0])),
+                (flex.size_t([1]), flex.double([2.0])),
+            ],
+        ],
+        [],
+    ]
+    jac = build_sparse_jacobian(nref=3, ndim=2, located=located)
+    assert located == [None, None]
+    assert list(jac.col(0)) == [(0, 1.0), (2, 3.0), (4, 2.0)]
+    assert list(jac.col(1)) == []

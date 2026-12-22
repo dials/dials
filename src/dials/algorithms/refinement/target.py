@@ -474,15 +474,12 @@ class Target:
             return None
 
     @staticmethod
-    def _build_jacobian(
-        grads_each_dim, nelem=None, nparam=None
-    ) -> sparse.matrix | flex.double:
+    def _build_jacobian(grads_each_dim, nelem=None, nparam=None) -> flex.double:
         """construct Jacobian from lists of gradient vectors. The elements of
         grads_each_dim refer to the gradients of each dimension of the problem
         (e.g. dX, dY, dZ). The elements for a single dimension give the arrays
         of gradients of the associated residual for each parameter. Each vector
-        is released from grads_each_dim once it is copied. This method may be
-        overridden for the case where these vectors use sparse storage"""
+        is released from grads_each_dim once it is copied."""
 
         # paste each gradient vector as a contiguous row of the transpose
         jacobian_t = flex.double(flex.grid(nparam, nelem))
@@ -667,56 +664,27 @@ class LeastSquaresPositionalResidualWithRmsdCutoff(Target):
 
 
 class SparseGradientsMixin:
-    """Mixin class to build a sparse Jacobian from gradients of the prediction
-    formula stored as sparse vectors, and allow concatenation of gradient vectors
-    that employed sparse storage."""
+    """Mixin class to build a sparse Jacobian directly from located gradients of
+    the prediction formula, and allow concatenation of gradient vectors that
+    employed sparse storage."""
 
     def compute_residuals_and_gradients(self, block=None):
         """return the vector of residuals plus their gradients and weights for
-        non-linear least squares methods. Where the prediction parameterisation
-        can provide them, the Jacobian is built directly from the gradients of
-        each parameter, without first storing them in sparse vectors."""
-
-        get_located = getattr(
-            self._prediction_parameterisation, "get_located_gradients", None
-        )
-        if get_located is None:
-            return super().compute_residuals_and_gradients(block)
+        non-linear least squares methods, building the sparse Jacobian directly
+        from the located gradients of each parameter without first storing them
+        in sparse vectors."""
 
         self.update_matches()
         matches = block if block is not None else self._matches
-        located = get_located(matches)
+        located = self._prediction_parameterisation.get_located_gradients(matches)
         assert len(located) == len(self._prediction_parameterisation)
 
-        residuals, weights = self._extract_residuals_and_weights(matches)
         jacobian = build_sparse_jacobian(
             nref=len(matches), ndim=len(self._grad_names), located=located
         )
+        del located
+        residuals, weights = self._extract_residuals_and_weights(matches)
         return (residuals, jacobian, weights)
-
-    @staticmethod
-    def _build_jacobian(grads_each_dim, nelem=None, nparam=None):
-        """construct Jacobian from lists of sparse gradient vectors."""
-
-        nref = int(nelem / len(grads_each_dim))
-
-        blocks = [sparse.matrix(nref, nparam) for _ in grads_each_dim]
-        jacobian = sparse.matrix(nelem, nparam)
-
-        # loop over parameters, building full width blocks of the full Jacobian
-        for i in range(nparam):
-            for j, block in enumerate(blocks):
-                grad = grads_each_dim[j]
-                block[:, i] = grad[i]
-                # Having copied this block, delete the source data
-                grads_each_dim[j][i] = None
-
-        # set the blocks in the Jacobian
-        for i, block in enumerate(blocks):
-            jacobian.assign_block(block, (i * nref), 0)
-            blocks[i] = None
-
-        return jacobian
 
     @staticmethod
     def _concatenate_gradients(grads):
