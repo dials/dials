@@ -1,0 +1,1 @@
+Tests: ``test_sacla_h5`` sets ``detector.fix = None`` so its ``detector.fix_list`` refines the detector as intended, now that ``fix_list`` no longer overrides ``stills_process``'s default ``detector.fix = all``.
