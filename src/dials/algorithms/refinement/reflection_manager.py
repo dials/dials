@@ -21,6 +21,7 @@ from dials.algorithms.refinement.outlier_detection.outlier_base import (
 )
 from dials.algorithms.refinement.refinement_helpers import (
     calculate_frame_numbers,
+    check_polychromatic_consistency,
     set_obs_s1,
 )
 from dials.array_family import flex
@@ -99,8 +100,10 @@ phil_str = """
 
       constants = 1.0 1.0 1.0
         .help = "constant weights for three parts of the target function,"
-                "whether the case is for stills or scans. The default gives"
-                "unit weighting."
+                "whether the case is for stills, scans or ToF. The default"
+                "gives unit weighting. Not used for Laue data, where"
+                "override=constant uses unit X/Y weights with"
+                "wavelength_weight."
         .type = floats(size = 3, value_min = 0)
       wavelength_weight = 1e4
         .help = "Weight for the wavelength term in the target function for"
@@ -261,7 +264,7 @@ class ReflectionManagerFactory:
             flex.set_random_seed(params.random_seed)
             logger.debug("Random seed set to %d", params.random_seed)
 
-        if experiments.all_laue() or experiments.all_tof():
+        if check_polychromatic_consistency(experiments):
             return ReflectionManagerFactory.laue_manager(
                 experiments, reflections, params
             )
@@ -398,14 +401,9 @@ class ReflectionManagerFactory:
         reflections: flex.reflection_table,
         params: libtbx.phil.scope_extract,
     ) -> LaueReflectionManager:
-        all_tof_experiments = False
-        for expt in experiments:
-            if expt.scan is not None and expt.scan.has_property("time_of_flight"):
-                all_tof_experiments = True
-            elif all_tof_experiments:
-                raise ValueError(
-                    "Cannot refine ToF and non-ToF experiments at the same time"
-                )
+        # Validate here as well in case laue_manager() is called directly
+        check_polychromatic_consistency(experiments)
+        all_tof_experiments = experiments.all_tof()
 
         if all_tof_experiments:
             refman = TOFReflectionManager
@@ -441,23 +439,23 @@ class ReflectionManagerFactory:
                 params, experiments
             )
         else:
-            if params.weighting_strategy.override == "statistical":
-                params.weighting_strategy.override = "statistical_laue"
-            elif params.weighting_strategy.override == "constant":
-                params.weighting_strategy.override = "constant_laue"
-
-            if params.weighting_strategy.override is not None:
-                if params.weighting_strategy.override not in [
-                    "constant_laue",
-                    "statistical_laue",
-                ]:
-                    raise ValueError(
-                        f"{params.weighting_strategy.override} not compatible with Laue data"
+            override = params.weighting_strategy.override
+            if override is None:
+                weighting_strategy = None
+            elif override == "statistical":
+                weighting_strategy = (
+                    weighting_strategies.LaueStatisticalWeightingStrategy(
+                        params.weighting_strategy.wavelength_weight,
                     )
-
-            weighting_strategy = (
-                ReflectionManagerFactory.get_weighting_strategy_override(params)
-            )
+                )
+            elif override == "constant":
+                weighting_strategy = weighting_strategies.LaueMixedWeightingStrategy(
+                    params.weighting_strategy.wavelength_weight,
+                )
+            else:
+                raise DialsRefineConfigError(
+                    f"{override} not compatible with Laue data"
+                )
 
         return refman(
             reflections=reflections,
@@ -516,16 +514,6 @@ class ReflectionManagerFactory:
         elif params.weighting_strategy.override == "constant_stills":
             return weighting_strategies.ConstantStillsWeightingStrategy(
                 *params.weighting_strategy.constants
-            )
-
-        elif params.weighting_strategy.override == "statistical_laue":
-            return weighting_strategies.LaueStatisticalWeightingStrategy(
-                params.weighting_strategy.wavelength_weight,
-            )
-
-        elif params.weighting_strategy.override == "constant_laue":
-            return weighting_strategies.LaueMixedWeightingStrategy(
-                params.weighting_strategy.wavelength_weight,
             )
 
         return None

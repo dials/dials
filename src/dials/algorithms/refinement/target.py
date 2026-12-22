@@ -746,7 +746,7 @@ class LaueLeastSquaresResidualWithRmsdCutoff(Target):
         detector = experiments[0].detector
 
         if not absolute_cutoffs:
-            # Pixel cutoffs
+            # Pixel cutoffs (no automatic bin-size cutoff exists for continuous Laue wavelengths)
             pixel_sizes = [p.get_pixel_size() for p in detector]
             min_px_size_x = min(e[0] for e in pixel_sizes)
             min_px_size_y = min(e[1] for e in pixel_sizes)
@@ -754,8 +754,6 @@ class LaueLeastSquaresResidualWithRmsdCutoff(Target):
                 min_px_size_x * frac_binsize_cutoff,
                 min_px_size_y * frac_binsize_cutoff,
             ]
-            # Wavelength cutoff
-            self._binsize_cutoffs.append(0)
         else:
             assert len(absolute_cutoffs) == 3
             self._binsize_cutoffs = absolute_cutoffs
@@ -831,13 +829,7 @@ class LaueLeastSquaresResidualWithRmsdCutoff(Target):
         # reset cached rmsds to avoid getting out of step
         self._rmsds = None
 
-        if (
-            r[0] < self._binsize_cutoffs[0]
-            and r[1] < self._binsize_cutoffs[1]
-            and r[2] < self._binsize_cutoffs[2]
-        ):
-            return True
-        return False
+        return all(r_i < c_i for r_i, c_i in zip(r, self._binsize_cutoffs))
 
 
 class TOFLeastSquaresResidualWithRmsdCutoff(Target):

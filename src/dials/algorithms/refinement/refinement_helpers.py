@@ -8,6 +8,7 @@ import random
 import re
 
 import scitbx.matrix
+from dxtbx.model import ExperimentType, PolychromaticBeam
 from scitbx.array_family import flex
 
 from dials.algorithms.refinement import DialsRefineConfigError
@@ -299,32 +300,73 @@ def calculate_frame_numbers(reflections, experiments):
     return reflections
 
 
+def check_polychromatic_consistency(experiments) -> bool:
+    """Validate that ToF and polychromatic Laue experiments are not mixed with
+    other experiment types. Return True if all experiments are Laue or ToF."""
+    types = {exp.get_type() for exp in experiments}
+    if ExperimentType.TOF in types and len(types) > 1:
+        raise DialsRefineConfigError(
+            "Cannot refine ToF and non-ToF experiments at the same time"
+        )
+    is_poly = [isinstance(exp.beam, PolychromaticBeam) for exp in experiments]
+    if any(is_poly) and not all(is_poly):
+        raise DialsRefineConfigError(
+            "Cannot refine polychromatic and monochromatic experiments at the same time"
+        )
+    return bool(types) and types <= {ExperimentType.LAUE, ExperimentType.TOF}
+
+
 def set_obs_s1(reflections, experiments):
     """Set observed s1 vectors for reflections if required, return the number
     of reflections that have been set."""
-
     refs_wo_s1_sel = reflections["s1"].norms() < 1.0e-6
     nrefs_wo_s1 = refs_wo_s1_sel.count(True)
     if nrefs_wo_s1 == 0:
         return nrefs_wo_s1
 
+    n_set = 0
     for i_expt, expt in enumerate(experiments):
         detector = expt.detector
         beam = expt.beam
+        is_poly = isinstance(beam, PolychromaticBeam)
         expt_sel = reflections["id"] == i_expt
         for i_panel, panel in enumerate(detector):
             panel_sel = reflections["panel"] == i_panel
             isel = (expt_sel & panel_sel & refs_wo_s1_sel).iselection()
+            if len(isel) == 0:
+                continue
             spots = reflections.select(isel)
-            x, y, rot_angle = spots["xyzobs.mm.value"].parts()
+            x, y, _ = spots["xyzobs.mm.value"].parts()
             s1 = panel.get_lab_coord(flex.vec2_double(x, y))
-            s1 = s1 / s1.norms() * (1 / beam.get_wavelength())
-            reflections["s1"].set_selected(isel, s1)
-    return nrefs_wo_s1
+            if is_poly:
+                if "wavelength" not in spots:
+                    raise DialsRefineConfigError(
+                        'PolychromaticBeam requires a "wavelength" column in the '
+                        "reflection table to calculate observed s1 vectors"
+                    )
+                wl = spots["wavelength"]
+                valid = wl > 0
+                s1_out = flex.vec3_double(len(spots))
+                if valid.count(True) > 0:
+                    s1_v = s1.select(valid)
+                    s1_v = s1_v / s1_v.norms() / wl.select(valid)
+                    s1_out.set_selected(valid, s1_v)
+                reflections["s1"].set_selected(isel, s1_out)
+                n_set += valid.count(True)
+            else:
+                s1 = s1 / s1.norms() * (1 / beam.get_wavelength())
+                reflections["s1"].set_selected(isel, s1)
+                n_set += len(isel)
+    return n_set
 
 
 def compute_radial_and_transverse_residuals(experiments, reflections, two_theta=False):
     """Compute radial and transverse residuals, relative to the beam center"""
+    if any(isinstance(expt.beam, PolychromaticBeam) for expt in experiments):
+        raise DialsRefineConfigError(
+            "Radial/transverse centroid residual coordinates are not supported "
+            "for polychromatic beams"
+        )
     beam_centre_lab = flex.vec3_double(len(reflections))
     obs_lab_coords = flex.vec3_double(len(reflections))
     calc_lab_coords = flex.vec3_double(len(reflections))

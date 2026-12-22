@@ -29,6 +29,7 @@ from dials.algorithms.refinement.prediction.managed_predictors import (
     ExperimentsPredictorFactory,
 )
 from dials.algorithms.refinement.refinement_helpers import (
+    check_polychromatic_consistency,
     compute_radial_and_transverse_residuals,
     ordinal_number,
     string_sel,
@@ -296,31 +297,44 @@ class RefinerFactory:
         # prediction equation. This can either be of the XYDelPsi (stills) type, the
         # XYPhi (scans) type or the scan-varying XYPhi type with a varying crystal
         # model
-        single_as_still = params.refinement.parameterisation.treat_single_image_as_still
-        exps_are_stills = []
-        for exp in experiments:
-            if exp.scan is None:
-                exps_are_stills.append(True)
-            elif exp.scan.get_num_images() == 1:
-                if single_as_still:
-                    exps_are_stills.append(True)
-                elif exp.scan.is_still():
-                    exps_are_stills.append(True)
-                else:
-                    exps_are_stills.append(False)
-            else:
-                if exp.scan.is_still():
-                    raise DialsRefineConfigError("Cannot refine a zero-width scan")
-                exps_are_stills.append(False)
-
-        # check experiment types are consistent
-        if not all(exps_are_stills[0] == e for e in exps_are_stills):
-            raise DialsRefineConfigError("Cannot refine a mixture of stills and scans")
-        do_stills = exps_are_stills[0]
-
-        # If experiments are stills, ensure scan-varying refinement won't be attempted
-        if do_stills:
+        if check_polychromatic_consistency(experiments):
+            do_stills = False
+            if params.refinement.parameterisation.scan_varying is True:
+                logger.warning(
+                    "Scan-varying refinement is not supported for Laue or ToF "
+                    "experiments; setting scan_varying=False"
+                )
             params.refinement.parameterisation.scan_varying = False
+        else:
+            single_as_still = (
+                params.refinement.parameterisation.treat_single_image_as_still
+            )
+            exps_are_stills = []
+            for exp in experiments:
+                if exp.scan is None:
+                    exps_are_stills.append(True)
+                elif exp.scan.get_num_images() == 1:
+                    if single_as_still:
+                        exps_are_stills.append(True)
+                    elif exp.scan.is_still():
+                        exps_are_stills.append(True)
+                    else:
+                        exps_are_stills.append(False)
+                else:
+                    if exp.scan.is_still():
+                        raise DialsRefineConfigError("Cannot refine a zero-width scan")
+                    exps_are_stills.append(False)
+
+            # check experiment types are consistent
+            if not all(exps_are_stills[0] == e for e in exps_are_stills):
+                raise DialsRefineConfigError(
+                    "Cannot refine a mixture of stills and scans"
+                )
+            do_stills = exps_are_stills[0]
+
+            # If experiments are stills, ensure scan-varying refinement won't be attempted
+            if do_stills:
+                params.refinement.parameterisation.scan_varying = False
 
         # Refiner does not accept scan_varying=Auto. This is a special case for
         # doing macrocycles of refinement in dials.refine.
@@ -882,72 +896,48 @@ class Refiner:
         """Get the refinement engine's step history"""
         return self._refinery.history
 
-    def print_step_table(self):
-        """print useful output about refinement steps in the form of a simple table"""
-
-        logger.info("\nRefinement steps:")
-
+    def _step_rmsd_headers_and_multipliers(self):
         rmsd_multipliers = []
         header = ["Step", "Nref"]
         for name, units in zip(self._target.rmsd_names, self._target.rmsd_units):
-            if units == "mm":
-                header.append(name + "\n(mm)")
-                rmsd_multipliers.append(1.0)
-            elif units == "A":
-                header.append(name + "\n(A)")
-                rmsd_multipliers.append(1.0)
-            elif units == "rad":  # convert radians to degrees for reporting
+            if units == "rad":  # convert radians to degrees for reporting
                 header.append(name + "\n(deg)")
                 rmsd_multipliers.append(RAD2DEG)
-            elif units == "usec":  # time of flight
-                header.append(name + "\n(usec)")
+            else:
+                header.append(name + f"\n({units})")
                 rmsd_multipliers.append(1.0)
-            else:  # leave unknown units alone
-                header.append(name + "\n(" + units + ")")
+        return header, rmsd_multipliers
 
+    def calc_step_table(self):
+        header, rmsd_multipliers = self._step_rmsd_headers_and_multipliers()
         rows = []
         for i in range(self._refinery.history.get_nrows()):
             rmsds = [
                 r * m
-                for (r, m) in zip(self._refinery.history["rmsd"][i], rmsd_multipliers)
+                for r, m in zip(self._refinery.history["rmsd"][i], rmsd_multipliers)
             ]
             rows.append(
                 [str(i), str(self._refinery.history["num_reflections"][i])]
                 + [f"{r:.5g}" for r in rmsds]
             )
+        return header, rows
 
+    def print_step_table(self):
+        """print useful output about refinement steps in the form of a simple table"""
+
+        logger.info("\nRefinement steps:")
+        header, rows = self.calc_step_table()
         logger.info(dials.util.tabulate(rows, header))
         logger.info(self._refinery.history.reason_for_termination)
 
-        return
-
-    def print_out_of_sample_rmsd_table(self):
-        """print out-of-sample RSMDs per step, if these were tracked"""
-
-        # check if it makes sense to proceed
+    def calc_out_of_sample_rmsd_table(self):
         if "out_of_sample_rmsd" not in self._refinery.history:
-            return
+            return None
         nref = len(self.get_free_reflections())
         if nref < 10:
-            return  # don't do anything if very few refs
+            return None  # don't do anything if very few refs
 
-        logger.info("\nRMSDs for out-of-sample (free) reflections:")
-
-        rmsd_multipliers = []
-        header = ["Step", "Nref"]
-        for name, units in zip(self._target.rmsd_names, self._target.rmsd_units):
-            if units == "mm":
-                header.append(name + "\n(mm)")
-                rmsd_multipliers.append(1.0)
-            elif units == "rad":  # convert radians to degrees for reporting
-                header.append(name + "\n(deg)")
-                rmsd_multipliers.append(RAD2DEG)
-            elif units == "usec":  # time of flight
-                header.append(name + "\n(usec)")
-                rmsd_multipliers.append(1.0)
-            else:  # leave unknown units alone
-                header.append(name + "\n(" + units + ")")
-
+        header, rmsd_multipliers = self._step_rmsd_headers_and_multipliers()
         rows = []
         for i in range(self._refinery.history.get_nrows()):
             rmsds = [
@@ -957,10 +947,17 @@ class Refiner:
                 )
             ]
             rows.append([str(i), str(nref)] + [f"{e:.5g}" for e in rmsds])
+        return header, rows
 
+    def print_out_of_sample_rmsd_table(self):
+        """print out-of-sample RSMDs per step, if these were tracked"""
+
+        table = self.calc_out_of_sample_rmsd_table()
+        if table is None:
+            return
+        header, rows = table
+        logger.info("\nRMSDs for out-of-sample (free) reflections:")
         logger.info(dials.util.tabulate(rows, header))
-
-        return
 
     def calc_exp_rmsd_table(self):
         if self._exp_rmsd_table_data:
@@ -979,6 +976,8 @@ class Refiner:
                 header.append(name + "\n(deg)")
             elif name == "RMSD_ToF" and units == "usec":
                 header.append(name + "\n(usec)")
+            elif units == "A":
+                header.append(name + "\n(A)")
             else:  # skip other/unknown RMSDs
                 pass
 
@@ -1018,6 +1017,8 @@ class Refiner:
                 elif name == "RMSD_Phi" and units == "rad":
                     rmsds.append(rmsd * images_per_rad)
                 elif name == "RMSD_ToF" and units == "usec":
+                    rmsds.append(rmsd)
+                elif units == "A":
                     rmsds.append(rmsd)
                 elif units == "rad":
                     rmsds.append(rmsd * RAD2DEG)
@@ -1071,6 +1072,8 @@ class Refiner:
                     header.append(name + "\n(deg)")
                 elif name == "RMSD_ToF" and units == "usec":
                     header.append(name + "\n(usec)")
+                elif units == "A":
+                    header.append(name + "\n(A)")
                 else:  # skip RMSDs that cannot be expressed in image/scan space
                     pass
 
@@ -1097,6 +1100,8 @@ class Refiner:
                     elif name == "RMSD_DeltaPsi" and units == "rad":
                         rmsds.append(rmsd * RAD2DEG)
                     elif name == "RMSD_ToF" and units == "usec":
+                        rmsds.append(rmsd)
+                    elif units == "A":
                         rmsds.append(rmsd)
                 rows.append([str(ipanel), str(num)] + [f"{r:.5g}" for r in rmsds])
 

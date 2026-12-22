@@ -22,6 +22,7 @@ import sys
 from collections import namedtuple
 
 import libtbx.phil
+from dxtbx.model import PolychromaticBeam
 from dxtbx.model.experiment_list import ExperimentList
 from libtbx import Auto
 
@@ -354,9 +355,10 @@ def run_dials_refine(experiments, reflections, params):
         # duplicate crystal if necessary for scan varying - will need
         # to compare the scans with crystals - if not 1:1 will need to
         # split the crystals
-
         crystal_has_scan = {}
         for j, e in enumerate(experiments):
+            if isinstance(e.beam, PolychromaticBeam):
+                continue
             if e.crystal in crystal_has_scan:
                 if e.scan is not crystal_has_scan[e.crystal]:
                     logger.info(

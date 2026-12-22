@@ -175,6 +175,8 @@ class StillsExperimentsPredictor(ExperimentsPredictor):
 
 class LaueExperimentsPredictor(ExperimentsPredictor):
     def _predict_one_experiment(self, experiment, reflections):
+        if len(reflections) == 0:
+            return
         min_s0_idx = min(
             range(len(reflections["wavelength"])),
             key=reflections["wavelength"].__getitem__,
@@ -195,6 +197,8 @@ class LaueExperimentsPredictor(ExperimentsPredictor):
 
 class TOFExperimentsPredictor(LaueExperimentsPredictor):
     def _post_predict_one_experiment(self, experiment, reflections):
+        if len(reflections) == 0:
+            return reflections
         # Add ToF to xyzcal.mm
         wavelength_cal = reflections["wavelength_cal"]
         x_cal, y_cal, _ = reflections["xyzcal.mm"].parts()
