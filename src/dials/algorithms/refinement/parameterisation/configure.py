@@ -150,7 +150,9 @@ phil_str = """
       fix_list = None
         .type = strings
         .help = "Fix specified parameters by a list of 0-based indices or"
-                "partial names to match"
+                "partial names to match. Note: this replaces, rather than"
+                "adds to, the effect of fix=all (or crystal.fix=all, cell or"
+                "orientation), so any parameter not matched here is refined."
         .expert_level = 1
 
       {constr_phil}
@@ -178,7 +180,9 @@ phil_str = """
         fix_list = None
           .type = strings
           .help = "Fix specified parameters by a list of 0-based indices or"
-                  "partial names to match"
+                  "partial names to match. Note: this replaces, rather than"
+                  "adds to, the effect of fix=all (or crystal.fix=all, cell or"
+                  "orientation), so any parameter not matched here is refined."
           .expert_level = 1
 
         {uc_restraints_phil}
@@ -200,7 +204,9 @@ phil_str = """
         fix_list = None
           .type = strings
           .help = "Fix specified parameters by a list of 0-based indices or"
-                  "partial names to match"
+                  "partial names to match. Note: this replaces, rather than"
+                  "adds to, the effect of fix=all (or crystal.fix=all, cell or"
+                  "orientation), so any parameter not matched here is refined."
           .expert_level = 1
 
         {constr_phil}
@@ -241,7 +247,9 @@ phil_str = """
       fix_list = None
         .type = strings
         .help = "Fix specified parameters by a list of 0-based indices or"
-                "partial names to match"
+                "partial names to match. Note: this replaces, rather than"
+                "adds to, the effect of fix=all (or crystal.fix=all, cell or"
+                "orientation), so any parameter not matched here is refined."
         .expert_level = 1
 
       {constr_phil}
@@ -270,7 +278,9 @@ phil_str = """
       fix_list = None
         .type = strings
         .help = "Fix specified parameters by a list of 0-based indices or"
-                "partial names to match"
+                "partial names to match. Note: this replaces, rather than"
+                "adds to, the effect of fix=all (or crystal.fix=all, cell or"
+                "orientation), so any parameter not matched here is refined."
         .expert_level = 1
 
       {constr_phil}
@@ -400,10 +410,16 @@ def _set_n_intervals(smoother_params, analysis, scan, exp_ids):
 
 
 def _apply_fix_list(param, fix_list, num):
+    # Note: this *replaces* the fixed mask rather than adding to it. A fix_list
+    # therefore undoes fix=all (or crystal.fix=all/cell/orientation), so any
+    # parameter it does not match is refined. This is odd, but long-standing:
+    # e.g. dials.stills_process defaults to detector.fix=all and user processing
+    # relies on detector.fix_list=... refining the rest of the detector. Choices
+    # such as detector.fix=distance add names to fix_list, so they still apply.
     names = _filter_parameter_names(param)
     assert len(names) == num
     to_fix = string_sel(fix_list, names, param.model_identifier)
-    param.set_fixed([a or b for a, b in zip(param.get_fixed(), to_fix)])
+    param.set_fixed(to_fix)
 
 
 def _parameterise_beams(options, experiments, analysis):
