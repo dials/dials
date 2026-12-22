@@ -603,26 +603,45 @@ class RefinerFactory:
 
         # Shorten params path
         cell_r = params.crystal.unit_cell.restraints
+        exp_to_uc = {
+            iexp: uc_param
+            for uc_param in xl_uc_params
+            for iexp in uc_param.get_experiment_ids()
+        }
 
         for tie in cell_r.tie_to_target:
-            if len(tie.values) != 6:
+            if not tie.values or len(tie.values) != 6:
                 raise DialsRefineConfigError(
                     "6 cell parameters must be provided as the tie_to_target.values."
                 )
-            if len(tie.sigmas) != 6:
+            if not tie.sigmas or len(tie.sigmas) != 6:
                 raise DialsRefineConfigError(
                     "6 sigmas must be provided as the tie_to_target.sigmas. "
                     "Note that individual sigmas of 0.0 will remove "
                     "the restraint for the corresponding cell parameter."
                 )
-            if tie.id is None:
+            exp_ids = tie.id
+            if exp_ids is None:
                 # get one experiment id for each parameterisation to apply to all
-                tie.id = [e.get_experiment_ids()[0] for e in xl_uc_params]
-            for exp_id in tie.id:
+                exp_ids = [e.get_experiment_ids()[0] for e in xl_uc_params]
+            else:
+                # Deduplicate experiment IDs within the same tie_to_target block
+                # that share a single crystal unit cell parameterisation
+                dedup_ids = []
+                seen_uc = set()
+                for exp_id in exp_ids:
+                    uc_param = exp_to_uc.get(exp_id)
+                    if uc_param is not None:
+                        if uc_param in seen_uc:
+                            continue
+                        seen_uc.add(uc_param)
+                    dedup_ids.append(exp_id)
+                exp_ids = dedup_ids
+            for exp_id in exp_ids:
                 rp.add_restraints_to_target_xl_unit_cell(exp_id, tie.values, tie.sigmas)
 
         for tie in cell_r.tie_to_group:
-            if len(tie.sigmas) != 6:
+            if not tie.sigmas or len(tie.sigmas) != 6:
                 raise DialsRefineConfigError(
                     "6 sigmas must be provided as the tie_to_group.sigmas. "
                     "Note that individual sigmas of 0.0 will remove "
@@ -632,6 +651,14 @@ class RefinerFactory:
                 rp.add_restraints_to_group_xl_unit_cell(tie.target, "all", tie.sigmas)
             else:
                 rp.add_restraints_to_group_xl_unit_cell(tie.target, tie.id, tie.sigmas)
+
+        if rp.num_residuals == 0:
+            logger.warning(
+                "All requested unit cell restraints resulted in zero active "
+                "restraints (e.g. fixed by crystal symmetry or zero sigmas); "
+                "refining without restraints"
+            )
+            return None
 
         return rp
 
