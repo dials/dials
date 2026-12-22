@@ -106,9 +106,9 @@ def run(args=None, phil=phil_scope):
         check_format=False,
     )
 
-    params, _ = parser.parse_args(args=args, show_diff_phil=False)
+    params, options = parser.parse_args(args=args, show_diff_phil=False)
 
-    log.config(logfile=params.output.log)
+    log.config(logfile=params.output.log, verbosity=options.verbose)
 
     reflections, experiments = reflections_and_experiments_from_files(
         params.input.reflections, params.input.experiments
