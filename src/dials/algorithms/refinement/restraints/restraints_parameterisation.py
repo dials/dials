@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import namedtuple
 
 from libtbx.phil import parse
@@ -13,6 +14,8 @@ from dials.algorithms.refinement.restraints.restraints import (
     MedianUnitCellTie,
     SingleUnitCellTie,
 )
+
+logger = logging.getLogger(__name__)
 
 # PHIL options for unit cell restraints
 uc_phil_str = """
@@ -42,7 +45,8 @@ restraints
               "parameterisation affects multiple experiments then the index"
               "of any one of those experiments suffices to restrain that"
               "parameterisation. If None (the default) then the restraints"
-              "will be applied to all experiments."
+              "will be applied to all experiments. Each crystal unit cell"
+              "parameterisation may appear in at most one restraint block."
       .type = ints(value_min=0)
   }
 
@@ -64,7 +68,9 @@ restraints
               "parameterisations to apply these restraints to. For every"
               "parameterisation that requires a restraint at least one"
               "experiment index must be supplied. If None (the default) the"
-              "restraints will be applied to all experiments."
+              "restraints will be applied to all experiments. Each crystal"
+              "unit cell parameterisation may appear in at most one restraint"
+              "block."
       .type = ints(value_min=0)
   }
 }
@@ -155,24 +161,33 @@ class RestraintsParameterisation:
             model_parameterisation=param_i.parameterisation, target=values, sigma=sigma
         )
 
-        # add to the restraint list along with the global parameter index
-        self._single_model_restraints.append(RestraintIndex(tie, param_i.istart))
-
-        # also add the parameterisation to the set for uniqueness testing
+        # record the parameterisation for uniqueness testing even if all its
+        # requested sigmas were removed by symmetry, and only keep non-empty ties
         self._param_to_restraint.add(param_i.parameterisation)
+        if tie.num_residuals > 0:
+            self._single_model_restraints.append(RestraintIndex(tie, param_i.istart))
 
     def add_restraints_to_group_xl_unit_cell(self, target, experiment_ids, sigma):
-        # select the right parameterisations, if they exist
+        # select the right parameterisations, if they exist, deduplicating shared
+        # multi-experiment crystal parameterisations while preserving order
         if experiment_ids == "all":
-            param_indices = list(self._exp_to_xluc_param.values())
+            raw_indices = list(self._exp_to_xluc_param.values())
         else:
-            param_indices = []
+            raw_indices = []
             for exp_id in experiment_ids:
                 try:
-                    param_indices.append(self._exp_to_xluc_param[exp_id])
+                    raw_indices.append(self._exp_to_xluc_param[exp_id])
                 except KeyError:
                     # ignore experiment without a parameterisation
                     pass
+
+        param_indices = []
+        seen = set()
+        for entry in raw_indices:
+            if entry.parameterisation not in seen:
+                seen.add(entry.parameterisation)
+                param_indices.append(entry)
+
         params = [e.parameterisation for e in param_indices]
         istarts = [e.istart for e in param_indices]
 
@@ -184,6 +199,16 @@ class RestraintsParameterisation:
                     f"additional group restraint for experiment(s) {str(experiment_ids)}"
                 )
 
+        if len(params) < 2:
+            logger.warning(
+                "tie_to_group for experiment(s) %s matched %d distinct unit cell "
+                "parameterisation(s) with free parameters; at least two are needed. "
+                "Skipping this group restraint.",
+                experiment_ids,
+                len(params),
+            )
+            return
+
         # create new group of restraints
         if target == "mean":
             tie = MeanUnitCellTie(model_parameterisations=params, sigma=sigma)
@@ -194,8 +219,10 @@ class RestraintsParameterisation:
         else:
             raise DialsRefineConfigError(f"target type {target} not available")
 
-        # add to the restraint list along with the global parameter indices
-        self._group_model_restraints.append(RestraintIndex(tie, istarts))
+        # record the parameterisations for uniqueness testing and keep non-empty ties
+        self._param_to_restraint.update(params)
+        if tie.num_residuals > 0:
+            self._group_model_restraints.append(RestraintIndex(tie, istarts))
 
     @property
     def num_residuals(self):

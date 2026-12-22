@@ -399,6 +399,13 @@ def _set_n_intervals(smoother_params, analysis, scan, exp_ids):
     return n_intervals
 
 
+def _apply_fix_list(param, fix_list, num):
+    names = _filter_parameter_names(param)
+    assert len(names) == num
+    to_fix = string_sel(fix_list, names, param.model_identifier)
+    param.set_fixed([a or b for a, b in zip(param.get_fixed(), to_fix)])
+
+
 def _parameterise_beams(options, experiments, analysis):
     beam_params = []
     sv_beam = options.scan_varying and not options.beam.force_static
@@ -470,10 +477,7 @@ def _parameterise_beams(options, experiments, analysis):
                 fix_list.append("nu")
 
         if fix_list:
-            names = _filter_parameter_names(beam_param)
-            assert len(names) == num_beam
-            to_fix = string_sel(fix_list, names, beam_param.model_identifier)
-            beam_param.set_fixed(to_fix)
+            _apply_fix_list(beam_param, fix_list, num_beam)
 
         if beam_param.num_free() > 0:
             beam_params.append(beam_param)
@@ -581,16 +585,10 @@ def _parameterise_crystals(options, experiments, analysis):
                 raise RuntimeError("crystal.fix value not recognised")
 
         if cell_fix_list:
-            names = _filter_parameter_names(xl_uc_param)
-            assert len(names) == num_uc
-            to_fix = string_sel(cell_fix_list, names, xl_uc_param.model_identifier)
-            xl_uc_param.set_fixed(to_fix)
+            _apply_fix_list(xl_uc_param, cell_fix_list, num_uc)
 
         if ori_fix_list:
-            names = _filter_parameter_names(xl_ori_param)
-            assert len(names) == num_ori
-            to_fix = string_sel(ori_fix_list, names, xl_ori_param.model_identifier)
-            xl_ori_param.set_fixed(to_fix)
+            _apply_fix_list(xl_ori_param, ori_fix_list, num_ori)
 
         if xl_ori_param.num_free() > 0:
             xl_ori_params.append(xl_ori_param)
@@ -647,18 +645,19 @@ def _parameterise_detectors(options, experiments, analysis):
                 detector, array_range, n_intervals, experiment_ids=exp_ids
             )
         else:
-            # Convert automatic into correct specific option
-            if options.detector.panels == "automatic":
+            # Convert automatic into correct specific option for this detector
+            panels = options.detector.panels
+            if panels == "automatic":
                 if len(detector) > 1:
                     if hasattr(detector, "hierarchy"):
-                        options.detector.panels = "hierarchical"
+                        panels = "hierarchical"
                     else:
-                        options.detector.panels = "multiple"
+                        panels = "multiple"
                 else:
-                    options.detector.panels = "single"
+                    panels = "single"
 
             # Construct parameterisation based on panels choice
-            if options.detector.panels == "single":
+            if panels == "single":
                 if len(detector) > 1:
                     raise DialsRefineConfigError(
                         "A single panel parameterisation cannot be created "
@@ -667,13 +666,13 @@ def _parameterise_detectors(options, experiments, analysis):
                 det_param = DetectorParameterisationSinglePanel(
                     detector, experiment_ids=exp_ids
                 )
-            elif options.detector.panels == "multiple":
+            elif panels == "multiple":
                 # Take first associated beam model
                 beam = experiments[exp_ids[0]].beam
                 det_param = DetectorParameterisationMultiPanel(
                     detector, beam, experiment_ids=exp_ids
                 )
-            elif options.detector.panels == "hierarchical":
+            elif panels == "hierarchical":
                 try:  # Use hierarchy in parameterisation if the detector has one
                     detector.hierarchy()
                     det_param = DetectorParameterisationHierarchical(
@@ -711,10 +710,7 @@ def _parameterise_detectors(options, experiments, analysis):
                 raise RuntimeError("detector.fix value not recognised")
 
         if fix_list:
-            names = _filter_parameter_names(det_param)
-            assert len(names) == num_det
-            to_fix = string_sel(fix_list, names, det_param.model_identifier)
-            det_param.set_fixed(to_fix)
+            _apply_fix_list(det_param, fix_list, num_det)
 
         if det_param.num_free() > 0:
             det_params.append(det_param)
@@ -779,10 +775,7 @@ def _parameterise_goniometers(options, experiments, analysis):
                 fix_list.append("Gamma2")
 
         if fix_list:
-            names = _filter_parameter_names(gon_param)
-            assert len(names) == num_gon
-            to_fix = string_sel(fix_list, names, gon_param.model_identifier)
-            gon_param.set_fixed(to_fix)
+            _apply_fix_list(gon_param, fix_list, num_gon)
 
         if gon_param.num_free() > 0:
             gon_params.append(gon_param)

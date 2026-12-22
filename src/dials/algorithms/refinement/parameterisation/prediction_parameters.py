@@ -254,14 +254,10 @@ class PredictionParameterisation:
             elif set_fix:
                 current_fixes = model.get_fixed()
                 free_indices = [i for i, e in enumerate(current_fixes) if not e]
-                if len(free_indices) != model.num_free():
-                    logger.warning(
-                        "Unable to fix parameters for parameterisation with prefix %s",
-                        model.model_identifier,
-                    )
-                    continue
-                for i, fix in zip(free_indices, tmp):
-                    if fix:
+                n_samples = getattr(model, "num_samples", lambda: 1)()
+                assert len(free_indices) * n_samples == model.num_free()
+                for j, i in enumerate(free_indices):
+                    if any(tmp[j * n_samples : (j + 1) * n_samples]):
                         current_fixes[i] = True
                 model.set_fixed(current_fixes)
 
@@ -573,6 +569,8 @@ class PredictionParameterisation:
 
         # loop over the detector parameterisations
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
@@ -630,6 +628,8 @@ class PredictionParameterisation:
     ):
         # loop over the parameterisations
         for p in parameterisations:
+            if p.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in p.get_experiment_ids():
@@ -1202,6 +1202,8 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
 
         iparam = iparam_start
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])
