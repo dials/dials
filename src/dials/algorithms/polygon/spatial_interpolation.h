@@ -108,6 +108,56 @@ namespace dials { namespace algorithms { namespace polygon {
      * @param index The index of the quad
      * @param matches Appended with the matches between the quad and the grid
      */
+    /**
+     * exp48: clip a convex polygon against one axis-aligned half-plane.
+     * Keeps v[AX] >= c (GE) or v[AX] <= c (!GE). Returns the vertex count.
+     */
+    template <int AX, bool GE>
+    inline int clip_axis_half_plane(const vec2<double>* in,
+                                    int n,
+                                    double c,
+                                    vec2<double>* out) {
+      int m = 0;
+      if (n == 0) return 0;
+      vec2<double> prev = in[n - 1];
+      bool prev_in = GE ? prev[AX] >= c : prev[AX] <= c;
+      for (int k = 0; k < n; ++k) {
+        const vec2<double> cur = in[k];
+        bool cur_in = GE ? cur[AX] >= c : cur[AX] <= c;
+        if (cur_in != prev_in) {
+          double t = (c - prev[AX]) / (cur[AX] - prev[AX]);
+          vec2<double> r;
+          r[AX] = c;
+          r[1 - AX] = prev[1 - AX] + t * (cur[1 - AX] - prev[1 - AX]);
+          out[m++] = r;
+        }
+        if (cur_in) out[m++] = cur;
+        prev = cur;
+        prev_in = cur_in;
+      }
+      return m;
+    }
+
+    inline double polygon_area(const vec2<double>* v, int n) {
+      double a = 0.0;
+      for (int k = 0, l = n - 1; k < n; l = k++) {
+        a += v[l][0] * v[k][1] - v[k][0] * v[l][1];
+      }
+      return 0.5 * a;
+    }
+
+    /**
+     * Get the overlaps between an input quad and the grid points
+     * @param input The quad
+     * @param output_size The size of the output grid
+     * @param index The index of the quad
+     * @param matches Appended with the matches between the quad and the grid
+     *
+     * exp48: the quad is clipped once per grid row (y strip) and the strip
+     * once per cell, against axis-aligned half-planes, instead of a general
+     * Sutherland-Hodgman clip against every cell. Same matches in the same
+     * order; areas agree to rounding.
+     */
     inline void quad_to_grid(vert4 input,
                              af::c_grid<2> output_size,
                              int index,
@@ -115,9 +165,17 @@ namespace dials { namespace algorithms { namespace polygon {
       int4 range = quad_grid_range(input, output_size);
       if (range[0] >= range[1] || range[2] >= range[3]) return;
       double target_area = reverse_quad_inplace_if_backward(input);
-      for (std::size_t jj = range[2]; jj < range[3]; ++jj) {
-        for (std::size_t ii = range[0]; ii < range[1]; ++ii) {
-          double result_area = quad_grid_intersection_area(input, ii, jj);
+      vec2<double> quad[4] = {input[0], input[1], input[2], input[3]};
+      vec2<double> t1[16], strip[16], t2[16], cell[16];
+      for (int jj = range[2]; jj < range[3]; ++jj) {
+        int n = clip_axis_half_plane<1, true>(quad, 4, (double)jj, t1);
+        n = clip_axis_half_plane<1, false>(t1, n, (double)(jj + 1), strip);
+        if (n < 3) continue;
+        for (int ii = range[0]; ii < range[1]; ++ii) {
+          int m = clip_axis_half_plane<0, true>(strip, n, (double)ii, t2);
+          m = clip_axis_half_plane<0, false>(t2, m, (double)(ii + 1), cell);
+          if (m < 3) continue;
+          double result_area = polygon_area(cell, m);
           if (result_area > 0) {
             double fraction = result_area / target_area;
             matches.push_back(Match(index, ii + jj * output_size[1], fraction));
