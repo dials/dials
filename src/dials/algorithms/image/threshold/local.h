@@ -1030,46 +1030,64 @@ namespace dials { namespace algorithms {
         DIALS_ASSERT(min_count_ <= num_kernel && min_count_ > 1);
       }
 
-      // Allocate the buffer
+      // Allocate the summed area table as a ring of rows. For image row j a
+      // pass reads the table rows j - ky - 1 and j + ky, where ky is the kernel
+      // half-height (kernel_size[0] + 2 in the final pass). Each pass computes
+      // table rows just ahead of the image row it is on, so it needs
+      // 2 * (kernel_size[0] + 2) + 2 rows instead of the whole image.
+      table_rows_ = std::min<std::size_t>(2 * (kernel_size[0] + 2) + 2, image_size[0]);
       std::size_t element_size = sizeof(Data<double>);
-      buffer_.resize(element_size * image_size[0] * image_size[1]);
+      buffer_.resize(element_size * table_rows_ * image_size[1]);
     }
 
     /**
-     * Compute the summed area tables for the mask, src and src^2.
+     * Get a row of the summed area table ring.
+     * @param table The table
+     * @param row The image row
+     */
+    template <typename T>
+    Data<T>* table_row(Data<T>* table, std::size_t row) const {
+      return table + (row % table_rows_) * image_size_[1];
+    }
+
+    /**
+     * Compute one row of the summed area tables for the mask, src and src^2.
+     * The previous row must already be in the table.
+     * @param table The table
+     * @param row The image row to compute
      * @param src The input array
      * @param mask The mask array
      */
     template <typename T>
-    void compute_sat(af::ref<Data<T> > table,
-                     const af::const_ref<T, af::c_grid<2> >& src,
-                     const af::const_ref<bool, af::c_grid<2> >& mask) {
+    void compute_sat_row(Data<T>* table,
+                         std::size_t row,
+                         const af::const_ref<T, af::c_grid<2> >& src,
+                         const af::const_ref<bool, af::c_grid<2> >& mask) {
       // Largest value to consider
       const T BIG = (1 << 24);  // About 16m counts
 
       // Get the size of the image
-      std::size_t ysize = src.accessor()[0];
       std::size_t xsize = src.accessor()[1];
 
-      // Create the summed area table
-      for (std::size_t j = 0, k = 0; j < ysize; ++j) {
-        int m = 0;
-        T x = 0;
-        T y = 0;
-        for (std::size_t i = 0; i < xsize; ++i, ++k) {
-          int mm = (mask[k] && src[k] < BIG) ? 1 : 0;
-          m += mm;
-          x += mm * src[k];
-          y += mm * src[k] * src[k];
-          if (j == 0) {
-            table[k].m = m;
-            table[k].x = x;
-            table[k].y = y;
-          } else {
-            table[k].m = table[k - xsize].m + m;
-            table[k].x = table[k - xsize].x + x;
-            table[k].y = table[k - xsize].y + y;
-          }
+      // Add this row's running sums to the previous row of the table
+      Data<T>* out = table_row(table, row);
+      const Data<T>* prev = row > 0 ? table_row(table, row - 1) : NULL;
+      int m = 0;
+      T x = 0;
+      T y = 0;
+      for (std::size_t i = 0, k = row * xsize; i < xsize; ++i, ++k) {
+        int mm = (mask[k] && src[k] < BIG) ? 1 : 0;
+        m += mm;
+        x += mm * src[k];
+        y += mm * src[k] * src[k];
+        if (prev == NULL) {
+          out[i].m = m;
+          out[i].x = x;
+          out[i].y = y;
+        } else {
+          out[i].m = prev[i].m + m;
+          out[i].x = prev[i].x + x;
+          out[i].y = prev[i].y + y;
         }
       }
     }
@@ -1081,7 +1099,7 @@ namespace dials { namespace algorithms {
      * @param dst The output array
      */
     template <typename T>
-    void compute_dispersion_threshold(af::ref<Data<T> > table,
+    void compute_dispersion_threshold(Data<T>* table,
                                       const af::const_ref<T, af::c_grid<2> >& src,
                                       const af::const_ref<bool, af::c_grid<2> >& mask,
                                       af::ref<bool, af::c_grid<2> > dst) {
@@ -1094,14 +1112,19 @@ namespace dials { namespace algorithms {
       int kysize = kernel_size_[0];
 
       // Calculate the local mean at every point
+      std::size_t next_row = 0;
       for (std::size_t j = 0, k = 0; j < ysize; ++j) {
+        // Table rows for this image row; compute any not yet in the ring
+        int j0 = j - kysize - 1, j1 = j + kysize;
+        j1 = j1 < ysize ? j1 : ysize - 1;
+        for (; next_row <= (std::size_t)j1; ++next_row) {
+          compute_sat_row(table, next_row, src, mask);
+        }
+        const Data<T>* r0 = j0 >= 0 ? table_row(table, j0) : NULL;
+        const Data<T>* r1 = table_row(table, j1);
         for (std::size_t i = 0; i < xsize; ++i, ++k) {
           int i0 = i - kxsize - 1, i1 = i + kxsize;
-          int j0 = j - kysize - 1, j1 = j + kysize;
           i1 = i1 < xsize ? i1 : xsize - 1;
-          j1 = j1 < ysize ? j1 : ysize - 1;
-          int k0 = j0 * xsize;
-          int k1 = j1 * xsize;
 
           // Compute the number of points valid in the local area,
           // the sum of the pixel values and the sum of the squared pixel
@@ -1110,24 +1133,24 @@ namespace dials { namespace algorithms {
           double x = 0;
           double y = 0;
           if (i0 >= 0 && j0 >= 0) {
-            const Data<T>& d00 = table[k0 + i0];
-            const Data<T>& d10 = table[k1 + i0];
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d00 = r0[i0];
+            const Data<T>& d10 = r1[i0];
+            const Data<T>& d01 = r0[i1];
             m += d00.m - (d10.m + d01.m);
             x += d00.x - (d10.x + d01.x);
             y += d00.y - (d10.y + d01.y);
           } else if (i0 >= 0) {
-            const Data<T>& d10 = table[k1 + i0];
+            const Data<T>& d10 = r1[i0];
             m -= d10.m;
             x -= d10.x;
             y -= d10.y;
           } else if (j0 >= 0) {
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d01 = r0[i1];
             m -= d01.m;
             x -= d01.x;
             y -= d01.y;
           }
-          const Data<T>& d11 = table[k1 + i1];
+          const Data<T>& d11 = r1[i1];
           m += d11.m;
           x += d11.x;
           y += d11.y;
@@ -1157,7 +1180,7 @@ namespace dials { namespace algorithms {
      * @param dst The output array
      */
     template <typename T>
-    void compute_dispersion_threshold(af::ref<Data<T> > table,
+    void compute_dispersion_threshold(Data<T>* table,
                                       const af::const_ref<T, af::c_grid<2> >& src,
                                       const af::const_ref<bool, af::c_grid<2> >& mask,
                                       const af::const_ref<double, af::c_grid<2> >& gain,
@@ -1171,14 +1194,19 @@ namespace dials { namespace algorithms {
       int kysize = kernel_size_[0];
 
       // Calculate the local mean at every point
+      std::size_t next_row = 0;
       for (std::size_t j = 0, k = 0; j < ysize; ++j) {
+        // Table rows for this image row; compute any not yet in the ring
+        int j0 = j - kysize - 1, j1 = j + kysize;
+        j1 = j1 < ysize ? j1 : ysize - 1;
+        for (; next_row <= (std::size_t)j1; ++next_row) {
+          compute_sat_row(table, next_row, src, mask);
+        }
+        const Data<T>* r0 = j0 >= 0 ? table_row(table, j0) : NULL;
+        const Data<T>* r1 = table_row(table, j1);
         for (std::size_t i = 0; i < xsize; ++i, ++k) {
           int i0 = i - kxsize - 1, i1 = i + kxsize;
-          int j0 = j - kysize - 1, j1 = j + kysize;
           i1 = i1 < xsize ? i1 : xsize - 1;
-          j1 = j1 < ysize ? j1 : ysize - 1;
-          int k0 = j0 * xsize;
-          int k1 = j1 * xsize;
 
           // Compute the number of points valid in the local area,
           // the sum of the pixel values and the num of the squared pixel
@@ -1187,24 +1215,24 @@ namespace dials { namespace algorithms {
           double x = 0;
           double y = 0;
           if (i0 >= 0 && j0 >= 0) {
-            const Data<T>& d00 = table[k0 + i0];
-            const Data<T>& d10 = table[k1 + i0];
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d00 = r0[i0];
+            const Data<T>& d10 = r1[i0];
+            const Data<T>& d01 = r0[i1];
             m += d00.m - (d10.m + d01.m);
             x += d00.x - (d10.x + d01.x);
             y += d00.y - (d10.y + d01.y);
           } else if (i0 >= 0) {
-            const Data<T>& d10 = table[k1 + i0];
+            const Data<T>& d10 = r1[i0];
             m -= d10.m;
             x -= d10.x;
             y -= d10.y;
           } else if (j0 >= 0) {
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d01 = r0[i1];
             m -= d01.m;
             x -= d01.x;
             y -= d01.y;
           }
-          const Data<T>& d11 = table[k1 + i1];
+          const Data<T>& d11 = r1[i1];
           m += d11.m;
           x += d11.x;
           y += d11.y;
@@ -1315,7 +1343,7 @@ namespace dials { namespace algorithms {
      * @param dst The output array
      */
     template <typename T>
-    void compute_final_threshold(af::ref<Data<T> > table,
+    void compute_final_threshold(Data<T>* table,
                                  const af::const_ref<T, af::c_grid<2> >& src,
                                  const af::const_ref<bool, af::c_grid<2> >& mask,
                                  af::ref<bool, af::c_grid<2> > dst) {
@@ -1328,14 +1356,19 @@ namespace dials { namespace algorithms {
       int kysize = kernel_size_[0] + 2;
 
       // Calculate the local mean at every point
+      std::size_t next_row = 0;
       for (std::size_t j = 0, k = 0; j < ysize; ++j) {
+        // Table rows for this image row; compute any not yet in the ring
+        int j0 = j - kysize - 1, j1 = j + kysize;
+        j1 = j1 < ysize ? j1 : ysize - 1;
+        for (; next_row <= (std::size_t)j1; ++next_row) {
+          compute_sat_row(table, next_row, src, dst);
+        }
+        const Data<T>* r0 = j0 >= 0 ? table_row(table, j0) : NULL;
+        const Data<T>* r1 = table_row(table, j1);
         for (std::size_t i = 0; i < xsize; ++i, ++k) {
           int i0 = i - kxsize - 1, i1 = i + kxsize;
-          int j0 = j - kysize - 1, j1 = j + kysize;
           i1 = i1 < xsize ? i1 : xsize - 1;
-          j1 = j1 < ysize ? j1 : ysize - 1;
-          int k0 = j0 * xsize;
-          int k1 = j1 * xsize;
 
           // Compute the number of points valid in the local area,
           // the sum of the pixel values and the sum of the squared pixel
@@ -1343,21 +1376,21 @@ namespace dials { namespace algorithms {
           double m = 0;
           double x = 0;
           if (i0 >= 0 && j0 >= 0) {
-            const Data<T>& d00 = table[k0 + i0];
-            const Data<T>& d10 = table[k1 + i0];
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d00 = r0[i0];
+            const Data<T>& d10 = r1[i0];
+            const Data<T>& d01 = r0[i1];
             m += d00.m - (d10.m + d01.m);
             x += d00.x - (d10.x + d01.x);
           } else if (i0 >= 0) {
-            const Data<T>& d10 = table[k1 + i0];
+            const Data<T>& d10 = r1[i0];
             m -= d10.m;
             x -= d10.x;
           } else if (j0 >= 0) {
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d01 = r0[i1];
             m -= d01.m;
             x -= d01.x;
           }
-          const Data<T>& d11 = table[k1 + i1];
+          const Data<T>& d11 = r1[i1];
           m += d11.m;
           x += d11.x;
 
@@ -1389,7 +1422,7 @@ namespace dials { namespace algorithms {
      * @param dst The output array
      */
     template <typename T>
-    void compute_final_threshold(af::ref<Data<T> > table,
+    void compute_final_threshold(Data<T>* table,
                                  const af::const_ref<T, af::c_grid<2> >& src,
                                  const af::const_ref<bool, af::c_grid<2> >& mask,
                                  const af::const_ref<double, af::c_grid<2> >& gain,
@@ -1403,14 +1436,19 @@ namespace dials { namespace algorithms {
       int kysize = kernel_size_[0] + 2;
 
       // Calculate the local mean at every point
+      std::size_t next_row = 0;
       for (std::size_t j = 0, k = 0; j < ysize; ++j) {
+        // Table rows for this image row; compute any not yet in the ring
+        int j0 = j - kysize - 1, j1 = j + kysize;
+        j1 = j1 < ysize ? j1 : ysize - 1;
+        for (; next_row <= (std::size_t)j1; ++next_row) {
+          compute_sat_row(table, next_row, src, dst);
+        }
+        const Data<T>* r0 = j0 >= 0 ? table_row(table, j0) : NULL;
+        const Data<T>* r1 = table_row(table, j1);
         for (std::size_t i = 0; i < xsize; ++i, ++k) {
           int i0 = i - kxsize - 1, i1 = i + kxsize;
-          int j0 = j - kysize - 1, j1 = j + kysize;
           i1 = i1 < xsize ? i1 : xsize - 1;
-          j1 = j1 < ysize ? j1 : ysize - 1;
-          int k0 = j0 * xsize;
-          int k1 = j1 * xsize;
 
           // Compute the number of points valid in the local area,
           // the sum of the pixel values and the sum of the squared pixel
@@ -1418,21 +1456,21 @@ namespace dials { namespace algorithms {
           double m = 0;
           double x = 0;
           if (i0 >= 0 && j0 >= 0) {
-            const Data<T>& d00 = table[k0 + i0];
-            const Data<T>& d10 = table[k1 + i0];
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d00 = r0[i0];
+            const Data<T>& d10 = r1[i0];
+            const Data<T>& d01 = r0[i1];
             m += d00.m - (d10.m + d01.m);
             x += d00.x - (d10.x + d01.x);
           } else if (i0 >= 0) {
-            const Data<T>& d10 = table[k1 + i0];
+            const Data<T>& d10 = r1[i0];
             m -= d10.m;
             x -= d10.x;
           } else if (j0 >= 0) {
-            const Data<T>& d01 = table[k0 + i1];
+            const Data<T>& d01 = r0[i1];
             m -= d01.m;
             x -= d01.x;
           }
-          const Data<T>& d11 = table[k1 + i1];
+          const Data<T>& d11 = r1[i1];
           m += d11.m;
           x += d11.x;
 
@@ -1476,12 +1514,10 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(sizeof(T) <= sizeof(double));
 
       // Cast the buffer to the table type
-      af::ref<Data<T> > table(reinterpret_cast<Data<T>*>(&buffer_[0]), buffer_.size());
+      Data<T>* table = reinterpret_cast<Data<T>*>(&buffer_[0]);
 
-      // compute the summed area table
-      compute_sat(table, src, mask);
-
-      // Compute the dispersion threshold. This output is in dst which contains
+      // Compute the dispersion threshold, filling the summed area table as it
+      // goes. This output is in dst which contains
       // a mask where 1 is valid background and 0 is invalid pixels and stuff
       // above the dispersion threshold
       compute_dispersion_threshold(table, src, mask, dst);
@@ -1490,11 +1526,9 @@ namespace dials { namespace algorithms {
       // dst from "pixels that are not background" to "pixels that are background"
       erode_dispersion_mask(mask, dst);
 
-      // Compute the summed area table again now excluding the threshold pixels
-      // (which are set to false in dst)
-      compute_sat(table, src, dst);
-
-      // Compute the final threshold
+      // Compute the final threshold. The summed area table is filled again
+      // from dst, now excluding the threshold pixels (which are set to false);
+      // each table row is computed before the pass overwrites that row of dst.
       compute_final_threshold(table, src, mask, dst);
     }
 
@@ -1520,12 +1554,10 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(sizeof(T) <= sizeof(double));
 
       // Cast the buffer to the table type
-      af::ref<Data<T> > table((Data<T>*)&buffer_[0], buffer_.size());
+      Data<T>* table = reinterpret_cast<Data<T>*>(&buffer_[0]);
 
-      // compute the summed area table
-      compute_sat(table, src, mask);
-
-      // Compute the dispersion threshold. This output is in dst which contains
+      // Compute the dispersion threshold, filling the summed area table as it
+      // goes. This output is in dst which contains
       // a mask where 1 is valid background and 0 is invalid pixels and stuff
       // above the dispersion threshold
       compute_dispersion_threshold(table, src, mask, gain, dst);
@@ -1533,10 +1565,9 @@ namespace dials { namespace algorithms {
       // Erode the dispersion mask
       erode_dispersion_mask(mask, dst);
 
-      // Compute the summed area table again now excluding the threshold pixels
-      compute_sat(table, src, dst);
-
-      // Compute the final threshold
+      // Compute the final threshold. The summed area table is filled again
+      // from dst, now excluding the threshold pixels; each table row is
+      // computed before the pass overwrites that row of dst.
       compute_final_threshold(table, src, mask, gain, dst);
     }
 
@@ -1547,6 +1578,7 @@ namespace dials { namespace algorithms {
     double nsig_s_;
     double threshold_;
     int min_count_;
+    std::size_t table_rows_;
     std::vector<char> buffer_;
   };
 
