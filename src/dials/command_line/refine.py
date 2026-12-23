@@ -509,8 +509,11 @@ def run_dials_refine(experiments, reflections, params):
             for new_id, orig_id in enumerate(ids):
                 experiments[orig_id] = el[new_id]
                 id_col.set_selected(refl["id"] == new_id, orig_id)
-                rows[new_id][0] = str(orig_id)
-                table_rows[orig_id] = rows[new_id]
+            # The table skips experiments it cannot report (e.g. panels with
+            # different pixel sizes), so match rows by their id column
+            for row in rows:
+                orig_id = ids[int(row[0])]
+                table_rows[orig_id] = [str(orig_id)] + row[1:]
             refl["id"] = id_col
             reflections.extend(refl)
             table_headers.append(header)
@@ -528,13 +531,13 @@ def run_dials_refine(experiments, reflections, params):
         history = None
 
         # Report on RMSD by experiments after joining
-        rows = [table_rows[i] for i in range(len(table_rows))]
+        rows = [table_rows[i] for i in sorted(table_rows)]
         header = table_headers[0]
-        if not (h == header for h in table_headers[1:]):
+        if not all(h == header for h in table_headers[1:]):
             logger.warning(
                 "Cannot calculate RMSDs by experiment as units are inconsistent"
             )
-        else:
+        elif rows:
             logger.info("\nRMSDs by experiment:")
             logger.info(dials.util.tabulate(rows, header))
 
