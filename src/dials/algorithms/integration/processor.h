@@ -167,6 +167,9 @@ namespace dials { namespace algorithms {
         af::const_ref<T, af::c_grid<2> > data = image.data(p);
         af::const_ref<bool, af::c_grid<2> > mask = image.mask(p);
         DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
+        const bool tr = !trusted_lo_.empty();
+        const double tlo = tr ? trusted_lo_[p] : 0.0;
+        const double thi = tr ? trusted_hi_[p] : 0.0;
         for (std::size_t i = 0; i < ind.size(); ++i) {
           DIALS_ASSERT(ind[i] < shoebox.size());
           Shoebox<>& sbox = shoebox[ind[i]];
@@ -244,8 +247,11 @@ namespace dials { namespace algorithms {
               float_type* srow = slice_data_.data() + y * xs;
               uint8_t* mrow = slice_mask_.data() + y * xs;
               for (std::size_t x = xb; x < xe; ++x) {
-                srow[x] = data(y + y0, x + x0);
-                mrow[x] = mask(y + y0, x + x0) ? Valid : 0;
+                T v = data(y + y0, x + x0);
+                bool ok = mask(y + y0, x + x0)
+                          && (!tr || (tlo <= (double)v && (double)v <= thi));
+                srow[x] = v;
+                mrow[x] = ok ? Valid : 0;
               }
             }
             store_->append(
@@ -253,9 +259,11 @@ namespace dials { namespace algorithms {
           } else if (flatten_) {
             for (std::size_t y = yb; y < ye; ++y) {
               for (std::size_t x = xb; x < xe; ++x) {
-                sdata(0, y, x) += data(y + y0, x + x0);
+                T v = data(y + y0, x + x0);
+                sdata(0, y, x) += v;
                 bool sv = smask(0, y, x) & Valid;
-                bool mv = mask(y + y0, x + x0);
+                bool mv = mask(y + y0, x + x0)
+                          && (!tr || (tlo <= (double)v && (double)v <= thi));
                 smask(0, y, x) = (mv && (z == 0 ? true : sv) ? Valid : 0);
               }
             }
@@ -267,9 +275,18 @@ namespace dials { namespace algorithms {
               const bool* __restrict mrow = &mask(y + y0, xb + x0);
               float_type* __restrict srow = &sdata(z, y, xb);
               uint8_t* __restrict smrow = &smask(z, y, xb);
-              for (std::size_t x = 0; x < nx; ++x) {
-                srow[x] = (float_type)drow[x];
-                smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
+              if (tr) {
+                for (std::size_t x = 0; x < nx; ++x) {
+                  const double v = (double)drow[x];
+                  srow[x] = (float_type)drow[x];
+                  smrow[x] = (mrow[x] & (tlo <= v) & (v <= thi)) ? (uint8_t)Valid
+                                                                 : (uint8_t)0;
+                }
+              } else {
+                for (std::size_t x = 0; x < nx; ++x) {
+                  srow[x] = (float_type)drow[x];
+                  smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
+                }
               }
             }
           }
@@ -449,6 +466,18 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * exp48: apply the panels' trusted range [lo, hi] to the shoebox pixels
+     * as they are copied, so the caller can pass the static mask instead of
+     * a full-frame dynamic mask. Only valid when next() is given raw data.
+     */
+    void set_trusted_range(const af::const_ref<double>& lo,
+                           const af::const_ref<double>& hi) {
+      DIALS_ASSERT(lo.size() == npanels_ && hi.size() == npanels_);
+      trusted_lo_.assign(lo.begin(), lo.end());
+      trusted_hi_.assign(hi.begin(), hi.end());
+    }
+
+    /**
      * @returns Is the extraction finished.
      */
     bool finished() const {
@@ -551,6 +580,7 @@ namespace dials { namespace algorithms {
     bool save_;
     bool compress_;
     std::size_t npanels_;
+    std::vector<double> trusted_lo_, trusted_hi_;
     int frame0_;
     int frame1_;
     int frame_;

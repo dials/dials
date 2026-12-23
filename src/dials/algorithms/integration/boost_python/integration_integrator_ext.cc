@@ -417,7 +417,8 @@ namespace dials { namespace algorithms { namespace boost_python {
       .def("extract_time", &ShoeboxProcessor::extract_time)
       .def("process_time", &ShoeboxProcessor::process_time)
       .def("compressed", &ShoeboxProcessor::compressed)
-      .def("max_compressed_bytes", &ShoeboxProcessor::max_compressed_bytes);
+      .def("max_compressed_bytes", &ShoeboxProcessor::max_compressed_bytes)
+      .def("set_trusted_range", &ShoeboxProcessor::set_trusted_range);
 
     def("max_memory_needed",
         &max_memory_needed,

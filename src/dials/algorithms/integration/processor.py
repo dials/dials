@@ -10,6 +10,7 @@ import psutil
 
 import boost_adaptbx.boost.python
 import libtbx
+from dxtbx.imageset import ImageSequence
 
 import dials.algorithms.integration
 import dials.util
@@ -466,6 +467,25 @@ class Task:
             and isinstance(imageset.get_raw_data(0)[0], flex.int)
         )
 
+        # exp48: with raw data the trusted range is applied to the shoebox
+        # pixels as they are copied, instead of to every pixel of the image.
+        # Without a per-image masker the mask is then the static mask, built
+        # once; with one, the mask is computed per image without the range.
+        static_mask = None
+        lazy_trusted = raw and isinstance(imageset, ImageSequence)
+        if lazy_trusted:
+            if not imageset.has_dynamic_mask():
+                static_mask = imageset.get_static_mask()
+                if self.params.lookup.mask is not None:
+                    assert len(static_mask) == len(self.params.lookup.mask)
+                    static_mask = tuple(
+                        m1 & m2 for m1, m2 in zip(self.params.lookup.mask, static_mask)
+                    )
+            trusted = [p.get_trusted_range() for p in imageset.get_detector()]
+            processor.set_trusted_range(
+                flex.double(t[0] for t in trusted), flex.double(t[1] for t in trusted)
+            )
+
         # Loop through the imageset, extract pixels and process reflections
         read_time = 0.0
         for i in range(len(imageset)):
@@ -473,8 +493,13 @@ class Task:
             image = imageset.get_raw_data(i) if raw else imageset.get_corrected_data(i)
             if imageset.is_marked_for_rejection(i):
                 mask = tuple(flex.bool(im.accessor(), False) for im in image)
+            elif static_mask is not None:
+                mask = static_mask
             else:
-                mask = imageset.get_mask(i)
+                if lazy_trusted:
+                    mask = imageset.get_mask_without_trusted_range(i)
+                else:
+                    mask = imageset.get_mask(i)
                 if self.params.lookup.mask is not None:
                     assert len(mask) == len(self.params.lookup.mask), (
                         "Mask/Image are incorrect size %d %d"
