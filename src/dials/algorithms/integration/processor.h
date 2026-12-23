@@ -26,6 +26,9 @@
 #include <dials/model/data/image.h>
 #include <dials/model/data/shoebox.h>
 #include <dials/array_family/reflection_table.h>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 #include <dxtbx/array_family/flex_table_suite.h>
 #include <dials/array_family/boost_python/reflection_table_suite.h>
 
@@ -170,6 +173,8 @@ namespace dials { namespace algorithms {
         const bool tr = !trusted_lo_.empty();
         const double tlo = tr ? trusted_lo_[p] : 0.0;
         const double thi = tr ? trusted_hi_[p] : 0.0;
+        T tl, th;
+        trusted_bounds<T>(tlo, thi, tl, th);
         for (std::size_t i = 0; i < ind.size(); ++i) {
           DIALS_ASSERT(ind[i] < shoebox.size());
           Shoebox<>& sbox = shoebox[ind[i]];
@@ -276,11 +281,14 @@ namespace dials { namespace algorithms {
               float_type* __restrict srow = &sdata(z, y, xb);
               uint8_t* __restrict smrow = &smask(z, y, xb);
               if (tr) {
+                // compare in T (integer bounds for integer data) with uint8
+                // arithmetic so the loop vectorises
+                const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
                 for (std::size_t x = 0; x < nx; ++x) {
-                  const double v = (double)drow[x];
-                  srow[x] = (float_type)drow[x];
-                  smrow[x] = (mrow[x] & (tlo <= v) & (v <= thi)) ? (uint8_t)Valid
-                                                                 : (uint8_t)0;
+                  const T v = drow[x];
+                  srow[x] = (float_type)v;
+                  uint8_t ok = m8[x] & (uint8_t)(v >= tl) & (uint8_t)(v <= th);
+                  smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
                 }
               } else {
                 for (std::size_t x = 0; x < nx; ++x) {
@@ -463,6 +471,30 @@ namespace dials { namespace algorithms {
     /** @returns The number of panels */
     std::size_t npanels() const {
       return npanels_;
+    }
+
+    /**
+     * exp48: bounds such that lo <= v <= hi is tl <= v <= th for v of type T.
+     * For integer T these are ceil(lo) and floor(hi) clamped to T's range;
+     * an empty range gives tl > th.
+     */
+    template <typename T>
+    static void trusted_bounds(double lo, double hi, T& tl, T& th) {
+      if (std::is_integral<T>::value) {
+        double l = std::ceil(lo), h = std::floor(hi);
+        double tmin = (double)std::numeric_limits<T>::min();
+        double tmax = (double)std::numeric_limits<T>::max();
+        if (!(l <= h) || l > tmax || h < tmin) {
+          tl = std::numeric_limits<T>::max();
+          th = std::numeric_limits<T>::min();
+          return;
+        }
+        tl = (T)std::max(l, tmin);
+        th = (T)std::min(h, tmax);
+      } else {
+        tl = (T)lo;
+        th = (T)hi;
+      }
     }
 
     /**
