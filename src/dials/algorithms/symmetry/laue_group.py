@@ -113,11 +113,21 @@ class LaueGroupAnalysis(symmetry_base):
                 assert_is_compatible_unit_cell=False,
             )
         ).map_to_asu()
+        # exp48: rows grouped by bin once (stable, so each bin's rows stay in
+        # ascending order, as binner.array_indices returns them)
+        bin_of_row = binner.bin_indices()
+        rows_by_bin = flex.sort_permutation(bin_of_row.as_int(), stable=True)
+        counts = binner.counts()
+        start = 0
+        bin_start = []
         for i in range(binner.n_bins_all()):
-            count = binner.counts()[i]
+            bin_start.append(start)
+            start += counts[i]
+        for i in range(binner.n_bins_all()):
+            count = counts[i]
             if count == 0:
                 continue
-            bin_isel = binner.array_indices(i)
+            bin_isel = rows_by_bin[bin_start[i] : bin_start[i] + count]
             p = flex.random_permutation(count)
             p = p[: 2 * (count // 2)]  # ensure even count
             ma_a = ma_tmp.select(bin_isel.select(p[: count // 2]))
@@ -833,8 +843,13 @@ def trunccauchy_pdf(x, a, b, loc=0, scale=1):
     Returns:
       float: The value of the probability density function.
     """
-    import scipy.stats
-
+    # exp48: the formulas of scipy.stats.cauchy without building a frozen
+    # distribution on every call (this is integrated with quad)
     assert b > a
-    rv = scipy.stats.cauchy(loc=loc, scale=scale)
-    return rv.pdf(x) / (rv.cdf(b) - rv.cdf(a))
+
+    def _cdf(v):
+        return 0.5 + 1.0 / math.pi * math.atan((v - loc) / scale)
+
+    z = (x - loc) / scale
+    pdf = 1.0 / math.pi / (1.0 + z * z) / scale
+    return pdf / (_cdf(b) - _cdf(a))
