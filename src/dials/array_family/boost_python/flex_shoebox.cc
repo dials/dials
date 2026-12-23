@@ -11,6 +11,7 @@
 #include <boost/python.hpp>
 #include <boost/python/def.hpp>
 #include <cmath>
+#include <exception>
 #include <vector>
 #include <scitbx/array_family/boost_python/flex_wrapper.h>
 #include <scitbx/array_family/ref_reductions.h>
@@ -1063,10 +1064,18 @@ namespace dials { namespace af { namespace boost_python {
     scitbx::mat3<double> S_inv = goniometer.get_setting_rotation().inverse();
     scitbx::mat3<double> F_inv = goniometer.get_fixed_rotation().inverse();
     scitbx::mat3<double> A_inv = crystal.get_A().inverse();
+    // Scan::get_oscillation copies a reference-counted array, which is not
+    // safe from several threads: take the values once, and compute angles as
+    // Scan::get_angle_from_array_index does
+    scitbx::vec2<double> osc = scan.get_oscillation();
+    double image0 = scan.get_image_range()[0];
     af::shared<bool> modified(self.size(), false);
     long n = self.size();
+    // exceptions may not leave an OpenMP region: keep the first, rethrow after
+    std::exception_ptr error;
 #pragma omp parallel for schedule(dynamic, 64)
     for (long i = 0; i < n; ++i) {
+      try {
       Shoebox<FloatType>& sbox = self[i];
       int x0 = sbox.bbox[0], x1 = sbox.bbox[1];
       int y0 = sbox.bbox[2], y1 = sbox.bbox[3];
@@ -1079,7 +1088,7 @@ namespace dials { namespace af { namespace boost_python {
       const dxtbx::model::Panel& panel = detector[sbox.panel];
       std::vector<scitbx::mat3<double> > M(zsize + 1);
       for (std::size_t z = 0; z <= zsize; ++z) {
-        double angle = scan.get_angle_from_array_index(double(z0) + double(z));
+        double angle = osc[0] + ((double(z0) + double(z) + 1) - image0) * osc[1];
         scitbx::mat3<double> R = scitbx::math::r3_rotation::axis_and_angle_as_matrix(m2, angle);
         M[z] = A_inv * F_inv * R.transpose() * S_inv;
       }
@@ -1118,7 +1127,12 @@ namespace dials { namespace af { namespace boost_python {
         }
       }
       modified[i] = mod;
+      } catch (...) {
+#pragma omp critical(mask_neighbouring_error)
+        if (!error) error = std::current_exception();
+      }
     }
+    if (error) std::rethrow_exception(error);
     return modified;
   }
 

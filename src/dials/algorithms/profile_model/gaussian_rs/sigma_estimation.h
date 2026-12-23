@@ -5,6 +5,7 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_SIGMA_ESTIMATION_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_SIGMA_ESTIMATION_H
 
+#include <exception>
 #include <vector>
 #include <scitbx/vec3.h>
 #include <scitbx/array_family/shared.h>
@@ -38,8 +39,10 @@ namespace dials { namespace algorithms { namespace profile_model {
     std::size_t n = shoebox.size();
     std::vector<double> var(n, 0);
     std::vector<char> keep(n, 0);
+    std::exception_ptr error;
 #pragma omp parallel for schedule(dynamic, 64)
     for (long r = 0; r < (long)n; ++r) {
+      try {
       Shoebox<float> const& sb = shoebox[r];
       DIALS_ASSERT(sb.is_consistent());
       const dxtbx::model::Panel& panel = detector[sb.panel];
@@ -71,7 +74,12 @@ namespace dials { namespace algorithms { namespace profile_model {
         var[r] = sva / (sv - 1);
         keep[r] = 1;
       }
+      } catch (...) {
+#pragma omp critical(beam_direction_variances_error)
+        if (!error) error = std::current_exception();
+      }
     }
+    if (error) std::rethrow_exception(error);
     af::shared<double> result;
     for (std::size_t r = 0; r < n; ++r) {
       if (keep[r]) result.push_back(var[r]);
@@ -95,9 +103,16 @@ namespace dials { namespace algorithms { namespace profile_model {
     int code = shoebox::Valid | shoebox::Foreground;
     std::size_t n = shoebox.size();
     std::vector<std::vector<double> > t(n), d(n);
+    // Scan::get_oscillation copies a reference-counted array, which is not
+    // safe from several threads (see mask_neighbouring)
+    vec2<double> osc = scan.get_oscillation();
+    double image0 = scan.get_image_range()[0];
+    std::exception_ptr error;
 #pragma omp parallel for schedule(dynamic, 64)
     for (long r = 0; r < (long)n; ++r) {
+      try {
       Shoebox<float> const& sb = shoebox[r];
+      DIALS_ASSERT(sb.is_consistent());
       std::size_t xs = sb.xsize(), ys = sb.ysize();
       for (int f = sb.bbox[4]; f < sb.bbox[5]; ++f) {
         std::size_t k = f - sb.bbox[4];
@@ -108,13 +123,18 @@ namespace dials { namespace algorithms { namespace profile_model {
           }
         }
         if (sum > 0) {
-          double phi0 = scan.get_angle_from_array_index(f);
-          double phi1 = scan.get_angle_from_array_index(f + 1);
+          double phi0 = osc[0] + ((double(f) + 1) - image0) * osc[1];
+          double phi1 = osc[0] + ((double(f + 1) + 1) - image0) * osc[1];
           t[r].push_back((phi1 + phi0) / 2.0 - phi[r]);
           d[r].push_back(sum);
         }
       }
+      } catch (...) {
+#pragma omp critical(tau_and_zeta_error)
+        if (!error) error = std::current_exception();
+      }
     }
+    if (error) std::rethrow_exception(error);
     af::shared<double> tau, zeta2, num;
     af::shared<std::size_t> indices;
     indices.push_back(0);
