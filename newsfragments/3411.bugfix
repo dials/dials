@@ -1,0 +1,1 @@
+``dials.scale``: Scans exactly at an automatic-model threshold (e.g. a 90° sweep) are no longer put on the wrong side of it by floating-point roundoff.

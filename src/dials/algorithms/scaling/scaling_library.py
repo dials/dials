@@ -240,7 +240,7 @@ def create_scaling_model(params, experiments, reflections):
                     model = KBScalingModel
                 else:  # set model as physical unless scan < 1.0 degree
                     osc_range = expt.scan.get_oscillation_range()
-                    abs_osc_range = abs(osc_range[1] - osc_range[0])
+                    abs_osc_range = round(abs(osc_range[1] - osc_range[0]), 6)
                     if abs_osc_range < 1.0:
                         model = KBScalingModel
                     else:

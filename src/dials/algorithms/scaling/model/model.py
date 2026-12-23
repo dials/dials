@@ -849,7 +849,7 @@ class PhysicalScalingModel(ScalingModelBase):
         one_osc_width = experiment.scan.get_oscillation()[1]
         configdict.update({"valid_osc_range": osc_range})
 
-        abs_osc_range = abs(osc_range[1] - osc_range[0])
+        abs_osc_range = round(abs(osc_range[1] - osc_range[0]), 6)
 
         if params.scale_interval in autos or params.decay_interval in autos:
             if abs_osc_range < 5.0:
