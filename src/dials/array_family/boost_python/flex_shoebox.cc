@@ -11,6 +11,7 @@
 #include <boost/python.hpp>
 #include <boost/python/def.hpp>
 #include <cmath>
+#include <vector>
 #include <scitbx/array_family/boost_python/flex_wrapper.h>
 #include <scitbx/array_family/ref_reductions.h>
 #include <scitbx/array_family/boost_python/flex_pickle_double_buffered.h>
@@ -470,6 +471,46 @@ namespace dials { namespace af { namespace boost_python {
       result[i] = a[i].count_mask_values(code);
     }
     return result;
+  }
+
+  /**
+   * Count the mask pixels matching each of several codes in one pass over
+   * each mask. Element n of the returned tuple holds, for each shoebox, the
+   * number of pixels with (mask & codes[n]) == codes[n], the same counts as
+   * count_mask_values(codes[n]).
+   */
+  template <typename FloatType>
+  boost::python::tuple count_mask_values_multi(const const_ref<Shoebox<FloatType> >& a,
+                                               boost::python::object codes_object) {
+    std::size_t n_codes = boost::python::len(codes_object);
+    DIALS_ASSERT(n_codes > 0 && n_codes <= 8);
+    uint8_t codes[8];
+    for (std::size_t n = 0; n < n_codes; ++n) {
+      codes[n] = (uint8_t)boost::python::extract<int>(codes_object[n])();
+    }
+    std::vector<shared<int> > result;
+    for (std::size_t n = 0; n < n_codes; ++n) {
+      result.push_back(shared<int>(a.size(), af::init_functor_null<int>()));
+    }
+    // One shoebox at a time, so that its mask is read from memory once and
+    // stays in cache while each code is counted
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const uint8_t* mask = a[i].mask.begin();
+      std::size_t size = a[i].mask.size();
+      for (std::size_t n = 0; n < n_codes; ++n) {
+        uint8_t code = codes[n];
+        int count = 0;
+        for (std::size_t j = 0; j < size; ++j) {
+          count += ((mask[j] & code) == code);
+        }
+        result[n][i] = count;
+      }
+    }
+    boost::python::list out;
+    for (std::size_t n = 0; n < n_codes; ++n) {
+      out.append(result[n]);
+    }
+    return boost::python::tuple(out);
   }
 
   /**
@@ -1184,6 +1225,7 @@ namespace dials { namespace af { namespace boost_python {
         .def("panels", &panels<FloatType>)
         .def("bounding_boxes", &bounding_boxes<FloatType>)
         .def("count_mask_values", &count_mask_values<FloatType>)
+        .def("count_mask_values_multi", &count_mask_values_multi<FloatType>)
         .def("is_bbox_within_image_volume",
              &is_bbox_within_image_volume<FloatType>,
              (boost::python::arg("image_size"), boost::python::arg("scan_range")))
