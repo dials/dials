@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from functools import reduce
 
 from libtbx.phil import parse
@@ -20,19 +21,19 @@ constraints
   .multiple = True
 {
   id = None
-    .help = "Select only the specified experiments when looking up which"
-            "parameterisations to apply the constraint to. If an identified"
-            "parameterisation affects multiple experiments then the index"
-            "of any one of those experiments suffices to identify that"
-            "parameterisation. If None (the default) then constraints will be"
+    .help = "Select only the specified experiments when looking up which "
+            "parameterisations to apply the constraint to. If an identified "
+            "parameterisation affects multiple experiments then the index "
+            "of any one of those experiments suffices to identify that "
+            "parameterisation. If None (the default) then constraints will be "
             "applied to all parameterisations of this type."
     .type = ints(value_min=0)
 
   parameter = None
     .type = str
-    .help = "Identify which parameter of each parameterisation to constrain by"
-            "a (partial) parameter name to match. Model name prefixes such as"
-            "'Detector1' will be ignored as parameterisations are already"
+    .help = "Identify which parameter of each parameterisation to constrain by "
+            "a (partial) parameter name to match. Model name prefixes such as "
+            "'Detector1' will be ignored as parameterisations are already "
             "identified by experiment id"
 }
 """
@@ -58,7 +59,7 @@ class EqualShiftConstraint:
 
 
 class ConstraintManager:
-    def __init__(self, constraints, n_full_params):
+    def __init__(self, constraints, n_full_params, param_names=None):
         self._constraints = [e for e in constraints if e is not None]
 
         # constraints should be a list of EqualShiftConstraint objects
@@ -70,6 +71,17 @@ class ConstraintManager:
         self._constrained_idx = flex.size_t(
             [i for c in self._constrained_gps for i in c]
         )
+        dup_indices = sorted(
+            i for i, n in Counter(self._constrained_idx).items() if n > 1
+        )
+        if dup_indices:
+            if param_names is not None:
+                dup_desc = ", ".join(param_names[i] for i in dup_indices)
+            else:
+                dup_desc = ", ".join(str(i) for i in dup_indices)
+            raise DialsRefineConfigError(
+                f"Multiple constraints cannot share the same parameter ({dup_desc})"
+            )
         keep = flex.bool(self._n_full_params, True)
         keep.set_selected(self._constrained_idx, False)
         self._unconstrained_idx = full_idx.select(keep)
@@ -109,6 +121,11 @@ class ConstraintManager:
         return full_x
 
     def constrain_jacobian(self, jacobian):
+        if isinstance(jacobian, sparse.matrix):
+            return self._constrain_sparse_jacobian(jacobian)
+        return self._constrain_dense_jacobian(jacobian)
+
+    def _constrain_dense_jacobian(self, jacobian):
         # set up result matrix
         nrow = jacobian.all()[0]
         ncol = self._n_unconstrained_params + len(self._constraints)
@@ -133,23 +150,7 @@ class ConstraintManager:
 
         return constrained_jacobian
 
-    def constrain_gradient_vector(self, grad):
-        # extract unconstrained gradients into the result
-        result = []
-        result = list(flex.double(grad).select(self._unconstrained_idx))
-
-        # append constrained gradients
-        for i, gp in enumerate(self._constrained_gps):
-            vals = [grad[j] for j in gp]
-            result.append(sum(vals))
-
-        return result
-
-
-class SparseConstraintManager(ConstraintManager):
-    def constrain_jacobian(self, jacobian):
-        """sparse matrix version of constrain_jacobian"""
-
+    def _constrain_sparse_jacobian(self, jacobian):
         # select unconstrained columns only
         unconstr_block = jacobian.select_columns(self._unconstrained_idx)
 
@@ -172,37 +173,71 @@ class SparseConstraintManager(ConstraintManager):
 
         return constrained_jacobian
 
+    def constrain_gradient_vector(self, grad):
+        # extract unconstrained gradients into the result
+        result = list(flex.double(grad).select(self._unconstrained_idx))
+
+        # append constrained gradients
+        for gp in self._constrained_gps:
+            vals = [grad[j] for j in gp]
+            result.append(sum(vals))
+
+        return result
+
+    def constrain_parameter_names(self, names):
+        assert len(names) == self._n_full_params
+        result = [names[i] for i in self._unconstrained_idx]
+        for gp in self._constrained_gps:
+            result.append("+".join(names[i] for i in gp))
+        return result
+
+
+# Retained for backwards compatibility; ConstraintManager handles both matrix types
+SparseConstraintManager = ConstraintManager
+
 
 class ConstraintManagerFactory:
     """Build equal shift constraints as requested in params and package into
     a constraints manager to be linked to the Refinery"""
 
     def __init__(self, refinement_phil, pred_param, sparse=False):
+        # Note: `sparse` is ignored (retained for API compatibility); dense/sparse
+        # dispatch happens automatically in ConstraintManager.constrain_jacobian.
         self._params = refinement_phil
         self._pred_param = pred_param
-
-        return
 
     def build_constraint(self, constraint_scope, parameterisation, model_type):
         """Create a constraint for a single parameter specified by
         constraint_scope"""
 
-        if constraint_scope.id is None:
+        if not constraint_scope.parameter:
+            raise DialsRefineConfigError("Constraint parameter name must be specified")
+
+        exp_ids = constraint_scope.id
+        if exp_ids is None:
             # get one experiment id for each parameterisation to apply to all
-            constraint_scope.id = [e.get_experiment_ids()[0] for e in parameterisation]
+            exp_ids = [e.get_experiment_ids()[0] for e in parameterisation]
 
         # find which parameterisations are involved
         prefixes = []
-        for i, p in enumerate(parameterisation):
+        for p in parameterisation:
             if hasattr(p, "num_samples"):
                 raise DialsRefineConfigError(
                     "Constraints cannot be created between scan-varying "
                     "parameterisations."
                 )
             for j in p.get_experiment_ids():
-                if j in constraint_scope.id:
-                    prefixes.append(model_type + f"{i + 1}")
+                if j in exp_ids:
+                    prefixes.append(p.model_identifier)
                     break
+        if not prefixes:
+            logger.warning(
+                "Constraint on %s: no free %s parameterisation matches experiment id(s) %s",
+                constraint_scope.parameter,
+                model_type,
+                exp_ids,
+            )
+            return None
         logger.debug(
             "\nSelection of experiments by id has identified the following "
             "models to link by constraints:\n  " + "\n  ".join(prefixes)
@@ -224,7 +259,14 @@ class ConstraintManagerFactory:
         )
         indices = [j for j, s in enumerate(self._all_names) if patt2.match(s)]
         if len(indices) < 2:
-            logger.warn("No pair of parameters to link by constraint")
+            logger.warning(
+                "Constraint on %s (%s, experiment id(s) %s) matched %d free parameter(s); "
+                "at least two are required",
+                constraint_scope.parameter,
+                model_type,
+                exp_ids,
+                len(indices),
+            )
             return None
         logger.debug(
             "The following parameters will be constrained "
@@ -243,13 +285,16 @@ class ConstraintManagerFactory:
         beam_c = options.beam.constraints
         orientation_c = options.crystal.orientation.constraints
         cell_c = options.crystal.unit_cell.constraints
+        goniometer_c = options.goniometer.constraints
 
         # full parameter names and values
         self._all_names = self._pred_param.get_param_names()
         self._all_vals = self._pred_param.get_param_vals()
 
         # quit early if there are no constraints to apply
-        n_constraints = sum(len(e) for e in [detector_c, beam_c, orientation_c, cell_c])
+        n_constraints = sum(
+            len(e) for e in [detector_c, beam_c, orientation_c, cell_c, goniometer_c]
+        )
         if n_constraints == 0:
             return None
 
@@ -262,6 +307,7 @@ class ConstraintManagerFactory:
         beam_p = self._pred_param.get_beam_parameterisations()
         orientation_p = self._pred_param.get_crystal_orientation_parameterisations()
         cell_p = self._pred_param.get_crystal_unit_cell_parameterisations()
+        goniometer_p = self._pred_param.get_goniometer_parameterisations()
 
         for constr in detector_c:
             constraints.append(self.build_constraint(constr, detector_p, "Detector"))
@@ -271,12 +317,16 @@ class ConstraintManagerFactory:
             constraints.append(self.build_constraint(constr, orientation_p, "Crystal"))
         for constr in cell_c:
             constraints.append(self.build_constraint(constr, cell_p, "Crystal"))
+        for constr in goniometer_c:
+            constraints.append(
+                self.build_constraint(constr, goniometer_p, "Goniometer")
+            )
 
+        constraints = [c for c in constraints if c is not None]
         if len(constraints) == 0:
             return None
 
         # return constraints manager
-        if options.sparse:
-            return SparseConstraintManager(constraints, len(self._all_vals))
-        else:
-            return ConstraintManager(constraints, len(self._all_vals))
+        return ConstraintManager(
+            constraints, len(self._all_vals), param_names=self._all_names
+        )

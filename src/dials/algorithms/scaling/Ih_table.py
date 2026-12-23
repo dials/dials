@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from scipy.sparse import csc_matrix
 
 
+# lexicographic order of (h, k, l) is the order of hkl @ _PACK_HKL
+_PACK_HKL = np.array([2**42, 2**21, 1])
+
+
 def map_indices_to_asu(miller_indices, space_group, anomalous=False):
     """Map the indices to the asymmetric unit."""
     crystal_symmetry = crystal.symmetry(space_group=space_group)
@@ -70,9 +74,6 @@ class IhTable:
             list for block i, dataset j.
         n_datasets: The number of input reflection tables used to make the Ih_table.
         size: The number of reflections across all blocks
-        asu_index_dict (dict): A dictionary, key: asu_miller_index, value tuple
-            containing group_id and block_id (where group id is the group index
-            within its block).
     """
 
     id_ = "IhTable"
@@ -106,7 +107,6 @@ class IhTable:
         if indices_lists:
             assert len(indices_lists) == len(reflection_tables)
         self.anomalous = anomalous
-        self._asu_index_dict = {}
         self._free_asu_index_dict = {}
         self.space_group = space_group
         self.n_work_blocks = nblocks
@@ -222,7 +222,7 @@ class IhTable:
         Inspect the input to determine how to split into blocks.
 
         Extract the asu miller indices from the reflection table and
-        add data to the asu_index_dict and properties dict.
+        record the unique asu index keys and the block structure in the properties dict.
         """
         joint_asu_indices = flex.miller_index()
         for table in reflection_tables:
@@ -237,7 +237,12 @@ class IhTable:
         if not sorted_joint_asu_indices:
             raise ValueError("No data found in input file(s)")
 
-        asu_index_set = OrderedSet(sorted_joint_asu_indices)
+        hkl = flumpy.to_numpy(sorted_joint_asu_indices)
+        # the first row of each group of equal indices
+        group_starts = np.concatenate(
+            ([0], np.flatnonzero(np.any(hkl[1:] != hkl[:-1], axis=1)) + 1)
+        )
+        asu_index_set = hkl[group_starts]
         n_unique_groups = len(asu_index_set)
         n_free_groups = None
         interval_between_free_groups = None
@@ -255,7 +260,6 @@ class IhTable:
                 0 + free_set_offset, n_unique_groups, interval_between_free_groups
             )
             groups_for_free_set[for_free] = True
-            asu_index_set = np.array(list(asu_index_set))
             # work_asu_index_set = asu_index_set[~groups_for_free_set]
             free_asu_index_set = asu_index_set[groups_for_free_set]
         else:
@@ -269,25 +273,17 @@ class IhTable:
         ]
         group_boundaries.append(n_unique_groups)
 
-        next_boundary = group_boundaries[1]
-        block_id = 0
-        group_id_in_block_i = 0
-        for i, index in enumerate(asu_index_set):
-            if i == next_boundary:
-                self.properties_dict["n_unique_in_each_block"].append(
-                    group_id_in_block_i
-                )
-                self.properties_dict["miller_index_boundaries"].append(tuple(index))
-                block_id += 1
-                next_boundary = group_boundaries[block_id + 1]
-                group_id_in_block_i = 0
-            self._asu_index_dict[tuple(index)] = group_id_in_block_i
-            group_id_in_block_i += 1
-        # record the number in the last work block
-        self.properties_dict["n_unique_in_each_block"].append(group_id_in_block_i)
+        # the unique indices as sorted integer keys, to look up group ids
+        self._asu_index_keys = asu_index_set @ _PACK_HKL
+        self._group_boundaries = np.array(group_boundaries)
+        self.properties_dict["n_unique_in_each_block"] = np.diff(
+            group_boundaries
+        ).tolist()
+        self.properties_dict["miller_index_boundaries"] = [
+            tuple(asu_index_set[i].tolist()) for i in group_boundaries[1:-1]
+        ]
         self.properties_dict["miller_index_boundaries"].append((10000, 10000, 10000))
 
-        block_id += 1
         group_id_in_block_i = 0
         if free_asu_index_set is not None:
             for index in free_asu_index_set:
@@ -300,20 +296,9 @@ class IhTable:
         # ^ to avoid bounds checking when in last group
         # need to know how many reflections will be in each block also
 
-        block_id = 0
-        idx_prev = 0
-        boundary = self.properties_dict["miller_index_boundaries"][0]
-        for i, index in enumerate(sorted_joint_asu_indices):
-            if index == boundary:
-                n_in_prev_group = i - idx_prev
-                self.properties_dict["n_reflections_in_each_block"][block_id] = (
-                    n_in_prev_group
-                )
-                block_id += 1
-                boundary = self.properties_dict["miller_index_boundaries"][block_id]
-                idx_prev = i
-        self.properties_dict["n_reflections_in_each_block"][block_id] = (
-            len(sorted_joint_asu_indices) - idx_prev
+        row_boundaries = np.append(group_starts, len(hkl))[group_boundaries]
+        self.properties_dict["n_reflections_in_each_block"] = dict(
+            enumerate(np.diff(row_boundaries).tolist())
         )
 
     def _create_empty_Ih_table_blocks(self) -> None:
@@ -362,27 +347,15 @@ class IhTable:
         # if data are sorted by asu_index, then up until boundary, should be in same
         # block (still need to read group_id though)
         # sort data, get group ids and block_ids
-        group_ids = np.zeros(sorted_asu_indices.size(), dtype=np.uint64)
-        boundary = self.properties_dict["miller_index_boundaries"][0]
-        boundary_id = 0
-        boundaries_for_this_datset = [0]  # use to slice
-        # make this a c++ method for speed?
-        prev = (0, 0, 0)
-        group_id = -1
-        for i, index in enumerate(sorted_asu_indices):
-            if index != prev:
-                while index >= boundary:
-                    boundaries_for_this_datset.append(i)
-                    boundary_id += 1
-                    boundary = self.properties_dict["miller_index_boundaries"][
-                        boundary_id
-                    ]
-                group_id = self._asu_index_dict[tuple(index)]
-                prev = index
-            group_ids[i] = group_id
-        while len(boundaries_for_this_datset) < self.n_work_blocks + 1:
-            # catch case where last boundaries aren't reached
-            boundaries_for_this_datset.append(len(sorted_asu_indices))
+        keys = flumpy.to_numpy(sorted_asu_indices) @ _PACK_HKL
+        group_ids = np.searchsorted(self._asu_index_keys, keys)
+        assert (self._asu_index_keys[group_ids] == keys).all()
+        boundaries_for_this_datset = np.searchsorted(
+            group_ids, self._group_boundaries
+        ).tolist()
+        # make the group ids relative to the start of their block
+        block_ids = np.searchsorted(self._group_boundaries, group_ids, side="right") - 1
+        group_ids = (group_ids - self._group_boundaries[block_ids]).astype(np.uint64)
         # so now have group ids as well for individual dataset
         if self.n_work_blocks == 1:
             self.Ih_table_blocks[0].add_data(dataset_id, group_ids, df, hkl)
@@ -552,8 +525,9 @@ class IhTableBlock:
         """
         Add data to all blocks for a given dataset.
 
-        Add data to the Ih_table, write data to the h_index_matrix and
-        add the loc indices to the block_selections list.
+        Add data to the Ih_table, record the group ids (used to build the
+        h_index_matrix in _complete_setup) and add the loc indices to the
+        block_selections list.
         """
 
         import pandas as pd
@@ -569,9 +543,6 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
             self._setup_info["next_dataset"],
             dataset_id,
         )
-        for i, id_ in enumerate(group_ids):
-            rowidx = i + self._setup_info["next_row"]
-            self.h_index_matrix[rowidx, int(id_)] = 1.0
         cols = group_ids
         rows = np.arange(
             start=self._setup_info["next_row"],
@@ -601,10 +572,19 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
         """Finish the setup of the Ih_table once all data has been added."""
         from scipy.sparse import csc_matrix
 
-        self.h_index_matrix.compact()
         assert self._setup_info["next_row"] == self.h_index_matrix.n_rows, """
-Not all rows of h_index_matrix appear to be filled in IhTableBlock setup."""
-        self.h_expand_matrix = self.h_index_matrix.transpose()
+Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
+        # Column i of h_expand_matrix is column group_id[i] of the identity.
+        # Note we work around a limitation of sparse.matrix.select_columns by
+        # right-padding identity with extra zero columns until it has at least
+        # as many columns as we're selecting.
+        identity = sparse.matrix(self.h_index_matrix.n_cols, self.h_index_matrix.n_rows)
+        for i in range(identity.n_rows):
+            identity[i, i] = 1.0
+        self.h_expand_matrix = identity.select_columns(
+            flumpy.from_numpy(self._csc_cols)
+        )
+        self.h_index_matrix = self.h_expand_matrix.transpose()
         data = np.full(self._csc_cols.size, 1.0)
         self._csc_h_index_matrix = csc_matrix((data, (self._csc_rows, self._csc_cols)))
         self._csc_h_expand_matrix = self._csc_h_index_matrix.transpose()

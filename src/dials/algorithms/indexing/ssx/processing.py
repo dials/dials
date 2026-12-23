@@ -15,6 +15,7 @@ import numpy as np
 from dxtbx.format.FormatMultiImage import FormatMultiImage
 from dxtbx.model import Crystal, Experiment, ExperimentList
 from libtbx import Auto, phil
+from libtbx.utils import Sorry
 
 from dials.algorithms.indexing import DialsIndexError
 from dials.algorithms.indexing.indexer import Indexer
@@ -142,7 +143,7 @@ def index_one(
         )
         try:
             idxr.index()
-        except (DialsIndexError, AssertionError) as e:
+        except (DialsIndexError, AssertionError, Sorry) as e:
             logger.info(
                 f"Image {image_no + 1}: Failed to index with {method} method, error: {e}"
             )
@@ -194,20 +195,30 @@ def wrap_index_one(input_to_index: InputToIndex) -> IndexingResult:
             )
             for id_, identifier in table.experiment_identifiers():
                 selr = table.select(table["id"] == id_)
-                calx, caly, _ = selr["xyzcal.px"].parts()
-                obsx, obsy, _ = selr["xyzobs.px.value"].parts()
-                if "delpsical.rad" in selr:
-                    delpsi = selr["delpsical.rad"]
-                    rmsd_z = flex.mean(((delpsi) * RAD2DEG) ** 2) ** 0.5
+                # check whether "xyzcal.px" exists in selr reflection table
+                # may not have been created if refinement_protocol.mode=None"
+                if "xyzcal.px" in selr:
+                    calx, caly, _ = selr["xyzcal.px"].parts()
+                    obsx, obsy, _ = selr["xyzobs.px.value"].parts()
+                    if "delpsical.rad" in selr:
+                        delpsi = selr["delpsical.rad"]
+                        rmsd_z = flex.mean(((delpsi) * RAD2DEG) ** 2) ** 0.5
+                    else:
+                        rmsd_z = 0.0
+                    rmsd_x = flex.mean((calx - obsx) ** 2) ** 0.5
+                    rmsd_y = flex.mean((caly - obsy) ** 2) ** 0.5
+                    n_id_ = calx.size()
+                    result.n_indexed.append(n_id_)
+                    result.rmsd_x.append(rmsd_x)
+                    result.rmsd_y.append(rmsd_y)
+                    result.rmsd_dpsi.append(rmsd_z)
                 else:
-                    rmsd_z = 0.0
-                rmsd_x = flex.mean((calx - obsx) ** 2) ** 0.5
-                rmsd_y = flex.mean((caly - obsy) ** 2) ** 0.5
-                n_id_ = calx.size()
-                result.n_indexed.append(n_id_)
-                result.rmsd_x.append(rmsd_x)
-                result.rmsd_y.append(rmsd_y)
-                result.rmsd_dpsi.append(rmsd_z)
+                    # if it does not exist, then skip rmsd calculations and add None to the rmsd lists
+                    result.n_indexed.append(selr.size())
+                    result.rmsd_x.append(None)
+                    result.rmsd_y.append(None)
+                    result.rmsd_dpsi.append(None)
+                # append identifier to result in either case
                 result.identifiers.append(identifier)
         else:
             result = IndexingResult(

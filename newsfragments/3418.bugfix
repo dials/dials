@@ -1,0 +1,1 @@
+``dials.compute_delta_cchalf``: the ``dmin`` and ``dmax`` options now remove the reflections outside the resolution range, instead of only setting the range of the resolution bins.

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <scitbx/array_family/tiny_types.h>
 #include <scitbx/array_family/ref_reductions.h>
 #include <dials/array_family/scitbx_shared_and_versa.h>
@@ -70,6 +71,87 @@ namespace dials { namespace algorithms {
     }
 
     // Return the result
+    return result;
+  }
+
+  /**
+   * Convolve an image with a separable kernel: the 1D kernel along the rows,
+   * then along the columns. Pixels beyond the image edge take the value of the
+   * nearest edge pixel, as in convolve.
+   * @param image The image to filter
+   * @param kernel The 1D kernel to convolve with in both directions
+   * @param result The array to write the convolved image to
+   */
+  template <typename FloatType>
+  void convolve_separable(const af::const_ref<FloatType, af::c_grid<2> >& image,
+                          const af::const_ref<FloatType>& kernel,
+                          af::ref<FloatType, af::c_grid<2> > result) {
+    // Only allow odd-sized kernel sizes
+    DIALS_ASSERT(kernel.size() & 1);
+    DIALS_ASSERT(result.accessor().all_eq(image.accessor()));
+
+    // The image sizes and mid-point
+    const int ny = image.accessor()[0];
+    const int nx = image.accessor()[1];
+    const int ksz = kernel.size();
+    const int mid = ksz / 2;
+    const FloatType* k = kernel.begin();
+
+    // The row-convolved image rows that the current output row needs, kept in
+    // a ring of ksz rows indexed by image row
+    std::vector<FloatType> rows(ksz * nx);
+    int next = 0;
+    const int i0 = std::min(mid, nx);
+    const int i1 = std::max(i0, nx - mid);
+    for (int j = 0; j < ny; ++j) {
+      // Convolve the image rows up to j + mid along the row
+      for (; next < ny && next <= j + mid; ++next) {
+        const FloatType* in = &image(next, 0);
+        FloatType* out = &rows[(next % ksz) * nx];
+        for (int i = i0; i < i1; ++i) {
+          out[i] = 0.0;
+        }
+        for (int ii = 0; ii < ksz; ++ii) {
+          for (int i = i0; i < i1; ++i) {
+            out[i] += in[i + ii - mid] * k[ii];
+          }
+        }
+        for (int i = i0 > 0 ? 0 : i1; i < nx; i = i + 1 == i0 ? i1 : i + 1) {
+          out[i] = 0.0;
+          for (int ii = 0; ii < ksz; ++ii) {
+            out[i] += in[std::min(std::max(i + ii - mid, 0), nx - 1)] * k[ii];
+          }
+        }
+      }
+
+      // Convolve those rows along the column
+      FloatType* out = &result(j, 0);
+      for (int i = 0; i < nx; ++i) {
+        out[i] = 0.0;
+      }
+      for (int jj = 0; jj < ksz; ++jj) {
+        const FloatType* in =
+          &rows[(std::min(std::max(j + jj - mid, 0), ny - 1) % ksz) * nx];
+        for (int i = 0; i < nx; ++i) {
+          out[i] += in[i] * k[jj];
+        }
+      }
+    }
+  }
+
+  /**
+   * Convolve an image with a separable kernel into a new image
+   * @param image The image to filter
+   * @param kernel The 1D kernel to convolve with in both directions
+   * @returns The convolved image
+   */
+  template <typename FloatType>
+  af::versa<FloatType, af::c_grid<2> > convolve_separable(
+    const af::const_ref<FloatType, af::c_grid<2> >& image,
+    const af::const_ref<FloatType>& kernel) {
+    af::versa<FloatType, af::c_grid<2> > result(image.accessor(),
+                                                af::init_functor_null<FloatType>());
+    convolve_separable(image, kernel, result.ref());
     return result;
   }
 

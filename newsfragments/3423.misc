@@ -1,0 +1,1 @@
+Tests: remove a duplicated and a redundant refinement test case, and speed up the CS-PAD refinement tests by using a 10-crystal subset.
