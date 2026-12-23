@@ -242,6 +242,7 @@ namespace dials { namespace algorithms {
       af::versa<bool, af::c_grid<2> > mask_out(polar_grid_, true);
       af::versa<bool, af::c_grid<2> > mask_tmp(polar_grid_, false);
 
+      af::shared<Match> matches;
       for (std::size_t j = 0; j < image_grid_[0]; ++j) {
         for (std::size_t i = 0; i < image_grid_[1]; ++i) {
           // FIXME - Discarding pixels where the angle wraps round. Need to
@@ -251,7 +252,8 @@ namespace dials { namespace algorithms {
             continue;
           }
           vert4 input(gc(j, i), gc(j, i + 1), gc(j + 1, i + 1), gc(j + 1, i));
-          af::shared<Match> matches = quad_to_grid(input, polar_grid_, 0);
+          matches.clear();
+          quad_to_grid(input, polar_grid_, 0, matches);
           for (int m = 0; m < matches.size(); ++m) {
             double fraction = matches[m].fraction;
             int index = matches[m].out;
