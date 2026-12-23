@@ -324,6 +324,19 @@ namespace dials { namespace algorithms { namespace profile_model {
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
         af::shared<Match> matches;
         std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
+        // exp48: each frame overlaps only a few grid z-slices; loop over those
+        std::vector<int> kk_begin(shoebox_size_[0]), kk_end(shoebox_size_[0]);
+        for (int k = 0; k < shoebox_size_[0]; ++k) {
+          int b = grid_size_[0], e = 0;
+          for (int kk = 0; kk < grid_size_[0]; ++kk) {
+            if (zfraction(k, kk) != 0) {
+              if (kk < b) b = kk;
+              e = kk + 1;
+            }
+          }
+          kk_begin[k] = b < e ? b : 0;
+          kk_end[k] = b < e ? e : 0;
+        }
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -343,7 +356,7 @@ namespace dials { namespace algorithms { namespace profile_model {
               if (mask(k, j, i)) {
                 any = true;
                 FloatType value = image(k, j, i);
-                for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                for (int kk = kk_begin[k]; kk < kk_end[k]; ++kk) {
                   pz[kk] += value * zfraction(k, kk);
                 }
               }
@@ -424,6 +437,19 @@ namespace dials { namespace algorithms { namespace profile_model {
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
         af::shared<Match> matches;
         std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
+        // exp48: each frame overlaps only a few grid z-slices; loop over those
+        std::vector<int> kk_begin(shoebox_size_[0]), kk_end(shoebox_size_[0]);
+        for (int k = 0; k < shoebox_size_[0]; ++k) {
+          int b = grid_size_[0], e = 0;
+          for (int kk = 0; kk < grid_size_[0]; ++kk) {
+            if (zfraction(k, kk) != 0) {
+              if (kk < b) b = kk;
+              e = kk + 1;
+            }
+          }
+          kk_begin[k] = b < e ? b : 0;
+          kk_end[k] = b < e ? e : 0;
+        }
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -445,7 +471,7 @@ namespace dials { namespace algorithms { namespace profile_model {
                 any = true;
                 FloatType ivalue = image(k, j, i);
                 FloatType bvalue = bkgrd(k, j, i);
-                for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                for (int kk = kk_begin[k]; kk < kk_end[k]; ++kk) {
                   FloatType zf = zfraction(k, kk);
                   pz[kk] += ivalue * zf;
                   bz[kk] += bvalue * zf;
