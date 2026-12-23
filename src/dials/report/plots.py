@@ -10,7 +10,7 @@ from io import StringIO
 
 import numpy as np
 
-from cctbx import uctbx
+from cctbx import miller, uctbx
 from dxtbx import flumpy
 from iotbx.merging_statistics import dataset_statistics
 from libtbx.utils import Sorry
@@ -285,7 +285,25 @@ class IntensityStatisticsPlots:
         self.merged_intensities = merged.array()
         self.multiplicities = merged.redundancies().complete_array(new_data_value=0)
         intensities.setup_binner_d_star_sq_step(auto_binning=True)
-        self.wilson_plot_result = intensities.wilson_plot(use_binning=True)
+
+        # self.wilson_plot_result = intensities.wilson_plot(use_binning=True)
+        # For performance, we temporarily vendor the functionality of
+        # intensities.wilson_plot(use_binning=True). Revert when dials gets
+        # cctbx/cctbx_project#1449.
+
+        # wilson_plot would convert amplitudes, we don't need to here
+        assert not intensities.is_xray_amplitude_array()
+
+        binner = intensities.binner()
+        data = intensities.data().select(flex.sort_permutation(binner.bin_indices()))
+        means = []
+        i = 0
+        for n in binner.counts():
+            means.append((flex.mean(data[i : i + n]) or None) if n else None)
+            i += n
+        self.wilson_plot_result = miller.binned_data(
+            binner=binner, data=means, data_fmt="%7.4f"
+        )
         mr = matthews_rupp(intensities.crystal_symmetry(), out=StringIO())
         self.n_residues = mr.n_residues
         if not self._xanalysis and run_xtriage_analysis:

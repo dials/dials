@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from cctbx import miller
 from dxtbx.model import ExperimentType
 from scitbx.array_family import flex
@@ -128,10 +130,8 @@ def rmerge_vs_batch(intensities, batches):
     def r_merge_per_batch(pairs):
         """Calculate R_merge for the list of (merged-I, I) pairs."""
 
-        merged_indices, unmerged_indices = zip(*pairs)
-
-        unmerged_Ij = intensities.data().select(flex.size_t(unmerged_indices))
-        merged_Ij = merged_intensities.data().select(flex.size_t(merged_indices))
+        unmerged_Ij = intensities.data().select(pairs.column(1))
+        merged_Ij = merged_intensities.data().select(pairs.column(0))
 
         numerator = flex.sum(flex.abs(unmerged_Ij - merged_Ij))
         denominator = flex.sum(unmerged_Ij)
@@ -178,18 +178,10 @@ def _batch_bins_and_data(batches, values, function_to_apply):
     batch_bins = []
     data = []
 
-    i_batch_start = 0
-    current_batch = flex.min(batches)
-    n_ref = batches.size()
-    for i_ref in range(n_ref + 1):
-        if i_ref == n_ref or batches[i_ref] != current_batch:
-            assert batches[i_batch_start:i_ref].all_eq(current_batch)
-            values_for_batch = values[i_batch_start:i_ref]
-            data.append(function_to_apply(values_for_batch))
-            batch_bins.append(current_batch)
-            i_batch_start = i_ref
-            if i_ref < n_ref:
-                current_batch = batches[i_batch_start]
+    starts = (np.flatnonzero(np.diff(batches.as_numpy_array())) + 1).tolist()
+    for i_start, i_end in zip([0] + starts, starts + [batches.size()]):
+        data.append(function_to_apply(values[i_start:i_end]))
+        batch_bins.append(batches[i_start])
     return batch_bins, data
 
 
