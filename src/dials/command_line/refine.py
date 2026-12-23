@@ -483,6 +483,7 @@ def run_dials_refine(experiments, reflections, params):
 
         # Scan-varying macrocycle, if appropriate
         if scan_varying is Auto and refiner.experiment_type == "scans":
+            refiner = history = None
             logger.info("\nScan-varying refinement")
             params.refinement.parameterisation.scan_varying = True
             params.refinement.parameterisation.sparse = sparse
@@ -491,18 +492,19 @@ def run_dials_refine(experiments, reflections, params):
             )
             experiments = refiner.get_experiments()
 
-        refinement_results.append((experiments, reflections, refiner, history))
+        if len(refinement_sets) > 1:
+            refinement_results.append(
+                (experiments, reflections, refiner.calc_exp_rmsd_table())
+            )
+            refiner = history = None
 
-    if len(refinement_results) == 1:
-        experiments, reflections, refiner, history = refinement_results[0]
-    else:
+    if len(refinement_sets) > 1:
         # Rejoin results in the expected order of experiments
         experiments = {}
         reflections = flex.reflection_table()
         table_headers = []
         table_rows = {}
-        for (el, refl, refiner, _), ids in zip(refinement_results, disjoint_sets):
-            header, rows = refiner.calc_exp_rmsd_table()
+        for (el, refl, (header, rows)), ids in zip(refinement_results, disjoint_sets):
             id_col = flex.int(len(refl))
             for new_id, orig_id in enumerate(ids):
                 experiments[orig_id] = el[new_id]

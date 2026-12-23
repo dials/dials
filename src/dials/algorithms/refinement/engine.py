@@ -701,6 +701,7 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
 
         # Reset the state to construction time, i.e. no equations accumulated
         self.reset()
+        self._jacobian = None
 
         # observation terms
         if objective_only:
@@ -710,9 +711,6 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
             blocks = self._target.split_matches_into_blocks(nproc=self._nproc)
 
             if self._nproc > 1:
-                # ensure the jacobian is not tracked
-                self._jacobian = None
-
                 # processing functions
                 def task_wrapper(block):
                     (
