@@ -1,0 +1,2 @@
+Fix a bug where the wrong numeric types were compared. Saves ~10% integration
+runtime.
