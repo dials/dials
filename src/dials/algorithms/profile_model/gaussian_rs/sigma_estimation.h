@@ -15,6 +15,7 @@
 #include <dials/model/data/shoebox.h>
 #include <dials/algorithms/shoebox/mask_code.h>
 #include <dials/error.h>
+#include <scitbx/omp_fork_guard.h>
 
 namespace dials { namespace algorithms { namespace profile_model {
   namespace gaussian_rs {
@@ -40,7 +41,7 @@ namespace dials { namespace algorithms { namespace profile_model {
     std::vector<double> var(n, 0);
     std::vector<char> keep(n, 0);
     std::exception_ptr error;
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, 64) if(scitbx::omp_fork_safe())
     for (long r = 0; r < (long)n; ++r) {
       try {
       Shoebox<float> const& sb = shoebox[r];
@@ -108,7 +109,7 @@ namespace dials { namespace algorithms { namespace profile_model {
     vec2<double> osc = scan.get_oscillation();
     double image0 = scan.get_image_range()[0];
     std::exception_ptr error;
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, 64) if(scitbx::omp_fork_safe())
     for (long r = 0; r < (long)n; ++r) {
       try {
       Shoebox<float> const& sb = shoebox[r];

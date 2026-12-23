@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <scitbx/omp_fork_guard.h>
 #include <boost/thread/mutex.hpp>
 #include <boost/thread/thread.hpp>
 #include <cctbx/sgtbx/symbols.h>
@@ -406,7 +407,7 @@ namespace dials { namespace algorithms { namespace symmetry { namespace refstat 
         th_num = std::max(1, static_cast<int>(boost::thread::physical_concurrency()));
       }
       long size = static_cast<long>(indices.size());
-#pragma omp parallel for num_threads(th_num)
+#pragma omp parallel for num_threads(th_num) if(scitbx::omp_fork_safe())
       for (long i = 0; i < size; i++) {
         process_1<true>(indices[i], Is[i] * scale, fn::pow2(sigs[i] * scale));
       }

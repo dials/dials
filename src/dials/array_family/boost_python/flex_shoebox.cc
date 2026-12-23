@@ -23,6 +23,7 @@
 #include <dials/algorithms/image/connected_components/connected_components.h>
 #include <dials/algorithms/spot_prediction/pixel_to_miller_index.h>
 #include <scitbx/math/r3_rotation.h>
+#include <scitbx/omp_fork_guard.h>
 #include <dials/config.h>
 
 #include <dxtbx/array_family/ref_pickle_double_buffered.h>
@@ -1073,7 +1074,7 @@ namespace dials { namespace af { namespace boost_python {
     long n = self.size();
     // exceptions may not leave an OpenMP region: keep the first, rethrow after
     std::exception_ptr error;
-#pragma omp parallel for schedule(dynamic, 64)
+#pragma omp parallel for schedule(dynamic, 64) if(scitbx::omp_fork_safe())
     for (long i = 0; i < n; ++i) {
       try {
       Shoebox<FloatType>& sbox = self[i];

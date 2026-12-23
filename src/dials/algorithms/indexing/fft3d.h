@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_INTEGRATION_FFT3D_H
 #define DIALS_ALGORITHMS_INTEGRATION_FFT3D_H
 #include <stdio.h>
+#include <scitbx/omp_fork_guard.h>
 #include <iostream>
 #include <cmath>
 #include <scitbx/vec2.h>
@@ -131,7 +132,7 @@ namespace dials { namespace algorithms {
       const double max_value = dirty_map[max_idx];
       const double scale = max_value / max_db * gamma;
       max_idx = 0;  // reset for next cycle
-#pragma omp parallel for
+#pragma omp parallel for if(scitbx::omp_fork_safe())
       for (int i = 0; i < width; i++) {
         int i_db = i - shift[0];
         if (i_db < 0) {
