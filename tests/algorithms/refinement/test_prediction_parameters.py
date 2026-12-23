@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from os.path import join
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,7 @@ from dials.algorithms.refinement.parameterisation.goniometer_parameters import (
 )
 from dials.algorithms.refinement.parameterisation.prediction_parameters import (
     LauePredictionParameterisation,
+    PredictionParameterisation,
     XYPhiPredictionParameterisation,
 )
 from dials.algorithms.refinement.prediction.managed_predictors import (
@@ -396,3 +398,44 @@ def test_laue_prediction_parameters(dials_data):
 
     # return to the initial state
     pred_param.set_param_vals(p_vals)
+
+
+class _Recorder:
+    """Stub parameterisation recording the covariance block it receives."""
+
+    def __init__(self, n, returns_states):
+        self.n = n
+        self.returns_states = returns_states
+        self.block = None
+
+    def num_free(self):
+        return self.n
+
+    def calculate_state_uncertainties(self, var_cov):
+        self.block = var_cov
+        # Scan-varying parameterisations only cache the matrix on this call
+        return [var_cov] if self.returns_states else None
+
+    def set_state_uncertainties(self, *args, **kwargs):
+        pass
+
+
+def test_calculate_model_state_uncertainties_offsets():
+    # A scan-varying orientation (returns None) followed by a static unit cell
+    orientation = _Recorder(4, returns_states=False)
+    unit_cell = _Recorder(2, returns_states=True)
+    pred_param = SimpleNamespace(
+        _detector_parameterisations=[],
+        _beam_parameterisations=[],
+        _xl_orientation_parameterisations=[orientation],
+        _xl_unit_cell_parameterisations=[unit_cell],
+        _goniometer_parameterisations=[],
+    )
+    n = 6
+    var_cov = flex.double(range(n * n))
+    var_cov.reshape(flex.grid(n, n))
+
+    PredictionParameterisation.calculate_model_state_uncertainties(pred_param, var_cov)
+
+    assert list(orientation.block) == list(var_cov.matrix_copy_block(0, 0, 4, 4))
+    assert list(unit_cell.block) == list(var_cov.matrix_copy_block(4, 4, 2, 2))
