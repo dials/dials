@@ -100,14 +100,22 @@ namespace dials { namespace algorithms {
         counts = false;
       }
     }
-    if (!counts) {
+    std::size_t histogram[max_bins];
+    std::size_t distinct = 0;
+    if (counts) {
+      std::fill(histogram, histogram + max_value + 1, 0);
+      for (std::size_t i = 0; i < n; ++i) histogram[(std::size_t)Y[i]]++;
+      for (std::size_t v = 0; v <= max_value && distinct < 2; ++v) {
+        if (histogram[v]) ++distinct;
+      }
+    }
+    if (!counts || distinct < 2) {
+      // a single distinct value drives the fit to its limit, where
+      // convergence depends on rounding: use the per-pixel fit
       double median = detail::median(Y);
       if (median == 0) median = 1.0;
       return RPM(Y, median, tuning_constant, 1e-3, max_iter);
     }
-    std::size_t histogram[max_bins];
-    std::fill(histogram, histogram + max_value + 1, 0);
-    for (std::size_t i = 0; i < n; ++i) histogram[(std::size_t)Y[i]]++;
     af::shared<double> value, count;
     double median = -1;
     std::size_t below = 0;
@@ -340,7 +348,15 @@ namespace dials { namespace algorithms {
             }
           }
         }
+        // A single distinct value (e.g. all zero) drives the fit to its
+        // limit, where convergence depends on rounding: use the per-pixel fit.
+        std::size_t distinct = 0;
         if (counts) {
+          for (std::size_t v = 0; v <= max_value && distinct < 2; ++v) {
+            if (histogram[v]) ++distinct;
+          }
+        }
+        if (counts && distinct > 1) {
           DIALS_ASSERT(n >= min_pixels_);
           af::shared<double> value, count;
           double median = -1;

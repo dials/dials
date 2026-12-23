@@ -148,27 +148,59 @@ namespace dials { namespace algorithms {
       const af::const_ref<FloatType, af::c_grid<3> >& background,
       const af::const_ref<uint8_t, af::c_grid<3> >& mask,
       uint8_t code) {
+      // One branch-free pass: per row, the weight moments sum(w), sum(w x),
+      // sum(w x^2) in double (x = i + 0.5); the first and second moments in
+      // y and z follow from the row sums, and the central moments from the
+      // raw ones (coordinates are shoebox-local, so cancellation is ~1e-13).
       DIALS_ASSERT(data.accessor().all_eq(background.accessor()));
       DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
       typedef typename centroid_algorithm_type::sums_tag sums_tag;
       const std::size_t nk = data.accessor()[0];
       const std::size_t nj = data.accessor()[1];
       const std::size_t ni = data.accessor()[2];
+      const uint8_t bad = dials::model::Overlapped;
       FloatType sp = 0, spsq = 0;
-      coord_type spc(0.0);
+      double S = 0, Sx = 0, Sy = 0, Sz = 0;
+      double Sxx = 0, Syy = 0, Szz = 0, Sxy = 0, Sxz = 0, Syz = 0;
       std::size_t count = 0;
-      for (std::size_t k = 0, n = 0; k < nk; ++k) {
+      const FloatType* d = data.begin();
+      const FloatType* bg = background.begin();
+      const uint8_t* m = mask.begin();
+      for (std::size_t k = 0; k < nk; ++k) {
+        double z = k + 0.5;
         for (std::size_t j = 0; j < nj; ++j) {
-          for (std::size_t i = 0; i < ni; ++i, ++n) {
-            FloatType value = data[n] - background[n];
-            if (((mask[n] & code) == code)
-                && ((mask[n] & dials::model::Overlapped) == 0) && (value > 0)) {
-              sp += value;
-              spsq += value * value;
-              spc += (value_type)value * coord_type(i + 0.5, j + 0.5, k + 0.5);
-              ++count;
-            }
+          double y = j + 0.5;
+          double A = 0, B = 0, C = 0;
+          FloatType rsp = 0, rspsq = 0;
+          std::size_t rcount = 0;
+          for (std::size_t i = 0; i < ni; ++i) {
+            FloatType value = d[i] - bg[i];
+            bool sel = ((m[i] & code) == code) && ((m[i] & bad) == 0) && (value > 0);
+            FloatType w = sel ? value : (FloatType)0;
+            double x = i + 0.5;
+            rsp += w;
+            rspsq += w * w;
+            A += (double)w;
+            B += (double)w * x;
+            C += (double)w * x * x;
+            rcount += sel ? 1 : 0;
           }
+          d += ni;
+          bg += ni;
+          m += ni;
+          sp += rsp;
+          spsq += rspsq;
+          count += rcount;
+          S += A;
+          Sx += B;
+          Sxx += C;
+          Sy += A * y;
+          Syy += A * y * y;
+          Sz += A * z;
+          Szz += A * z * z;
+          Sxy += B * y;
+          Sxz += B * z;
+          Syz += A * y * z;
         }
       }
       coord_type zero(0.0);
@@ -177,24 +209,14 @@ namespace dials { namespace algorithms {
       }
       value_type sum_pixels = (value_type)sp;
       DIALS_ASSERT(sum_pixels > 0);
-      coord_type m = spc / sum_pixels;
-      coord_type dsq(0.0), dcross(0.0);
-      for (std::size_t k = 0, n = 0; k < nk; ++k) {
-        for (std::size_t j = 0; j < nj; ++j) {
-          for (std::size_t i = 0; i < ni; ++i, ++n) {
-            FloatType value = data[n] - background[n];
-            if (((mask[n] & code) == code)
-                && ((mask[n] & dials::model::Overlapped) == 0) && (value > 0)) {
-              coord_type c(i + 0.5, j + 0.5, k + 0.5);
-              coord_type d = c - m;
-              dsq += (value_type)value * coord_type(d[0] * d[0], d[1] * d[1], d[2] * d[2]);
-              dcross[0] += (value_type)value * d[0] * d[1];
-              dcross[1] += (value_type)value * d[0] * d[2];
-              dcross[2] += (value_type)value * d[1] * d[2];
-            }
-          }
-        }
-      }
+      coord_type spc(Sx, Sy, Sz);
+      coord_type mu = spc / sum_pixels;
+      coord_type dsq(Sxx - 2 * mu[0] * Sx + mu[0] * mu[0] * S,
+                     Syy - 2 * mu[1] * Sy + mu[1] * mu[1] * S,
+                     Szz - 2 * mu[2] * Sz + mu[2] * mu[2] * S);
+      coord_type dcross(Sxy - mu[0] * Sy - mu[1] * Sx + mu[0] * mu[1] * S,
+                        Sxz - mu[0] * Sz - mu[2] * Sx + mu[0] * mu[2] * S,
+                        Syz - mu[1] * Sz - mu[2] * Sy + mu[1] * mu[2] * S);
       return centroid_algorithm_type(
         sums_tag(), sum_pixels, (value_type)spsq, spc, dsq, dcross);
     }

@@ -25,6 +25,17 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
          arg("c") = 1.345,
          arg("tolerance") = 1e-3,
          arg("max_iter") = 100)))
+      .def(init<const af::const_ref<double>&,
+                const af::const_ref<double>&,
+                double,
+                double,
+                double,
+                std::size_t>((arg("value"),
+                              arg("count"),
+                              arg("mean0"),
+                              arg("c") = 1.345,
+                              arg("tolerance") = 1e-3,
+                              arg("max_iter") = 100)))
       .def("mean", &RobustPoissonMean::mean)
       .def("niter", &RobustPoissonMean::niter)
       .def("error", &RobustPoissonMean::error)
