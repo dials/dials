@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_TRANSFORM_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_TRANSFORM_H
 
+#include <vector>
 #include <memory>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
@@ -322,6 +323,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // frame to the grid point.
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
         af::shared<Match> matches;
+        std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -332,6 +334,21 @@ namespace dials { namespace algorithms { namespace profile_model {
               // This x-coordinate is outside the bounds of the panel
               continue;
             }
+            // exp48: sum the pixel over frames into the grid frames first,
+            // then spread over the matched grid points; a pixel with no
+            // masked frame contributes nothing, so it is not clipped
+            bool any = false;
+            std::fill(pz.begin(), pz.end(), FloatType(0));
+            for (int k = 0; k < shoebox_size_[0]; ++k) {
+              if (mask(k, j, i)) {
+                any = true;
+                FloatType value = image(k, j, i);
+                for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                  pz[kk] += value * zfraction(k, kk);
+                }
+              }
+            }
+            if (!any) continue;
             vert4 input(gc_array(j, i),
                         gc_array(j, i + 1),
                         gc_array(j + 1, i + 1),
@@ -343,13 +360,8 @@ namespace dials { namespace algorithms { namespace profile_model {
               int index = matches[m].out;
               int ii = index % grid_size_[2];
               int jj = index / grid_size_[2];
-              for (int k = 0; k < shoebox_size_[0]; ++k) {
-                if (mask(k, j, i)) {
-                  FloatType value = image(k, j, i) * fraction;
-                  for (int kk = 0; kk < grid_size_[0]; ++kk) {
-                    profile_(kk, jj, ii) += value * zfraction(k, kk);
-                  }
-                }
+              for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                profile_(kk, jj, ii) += fraction * pz[kk];
               }
             }
           }
@@ -411,6 +423,7 @@ namespace dials { namespace algorithms { namespace profile_model {
         // frame to the grid point.
         af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
         af::shared<Match> matches;
+        std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
         for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
@@ -421,6 +434,25 @@ namespace dials { namespace algorithms { namespace profile_model {
               // This x-coordinate is outside the bounds of the panel
               continue;
             }
+            // exp48: sum the pixel over frames into the grid frames first,
+            // then spread over the matched grid points; a pixel with no
+            // masked frame contributes nothing, so it is not clipped
+            bool any = false;
+            std::fill(pz.begin(), pz.end(), FloatType(0));
+            std::fill(bz.begin(), bz.end(), FloatType(0));
+            for (int k = 0; k < shoebox_size_[0]; ++k) {
+              if (mask(k, j, i)) {
+                any = true;
+                FloatType ivalue = image(k, j, i);
+                FloatType bvalue = bkgrd(k, j, i);
+                for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                  FloatType zf = zfraction(k, kk);
+                  pz[kk] += ivalue * zf;
+                  bz[kk] += bvalue * zf;
+                }
+              }
+            }
+            if (!any) continue;
             // The corners of the image pixel mapped to transformed grid coordinates
             vert4 input(gc_array(j, i),
                         gc_array(j, i + 1),
@@ -433,16 +465,9 @@ namespace dials { namespace algorithms { namespace profile_model {
               int index = matches[m].out;
               int jj = index / grid_size_[2];
               int ii = index % grid_size_[2];
-              for (int k = 0; k < shoebox_size_[0]; ++k) {
-                if (mask(k, j, i)) {
-                  FloatType ivalue = image(k, j, i) * fraction;
-                  FloatType bvalue = bkgrd(k, j, i) * fraction;
-                  for (int kk = 0; kk < grid_size_[0]; ++kk) {
-                    FloatType zf = zfraction(k, kk);
-                    profile_(kk, jj, ii) += ivalue * zf;
-                    background_(kk, jj, ii) += bvalue * zf;
-                  }
-                }
+              for (int kk = 0; kk < grid_size_[0]; ++kk) {
+                profile_(kk, jj, ii) += fraction * pz[kk];
+                background_(kk, jj, ii) += fraction * bz[kk];
               }
             }
           }
