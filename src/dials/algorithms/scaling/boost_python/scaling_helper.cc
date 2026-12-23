@@ -43,6 +43,14 @@ namespace dials_scaling { namespace boost_python {
          arg("g"),
          arg("dIh"),
          arg("sumgsq")));
+    def("calc_jacobian_by_param",
+        &calc_jacobian_by_param,
+        (arg("derivatives"),
+         arg("h_index_mat"),
+         arg("Ih"),
+         arg("g"),
+         arg("dIh"),
+         arg("sumgsq")));
   }
 
   void export_sph_harm_table() {

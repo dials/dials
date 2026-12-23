@@ -6,6 +6,7 @@
 #include <scitbx/math/zernike.h>
 #include <scitbx/math/basic_statistics.h>
 #include <dials/error.h>
+#include <scitbx/omp_fork_guard.h>
 #include <math.h>
 #include <dials/algorithms/refinement/gaussian_smoother.h>
 #include <scitbx/random.h>
@@ -258,6 +259,81 @@ scitbx::sparse::matrix<double> calc_jacobian(scitbx::sparse::matrix<double> deri
     }
   }
   Jacobian.compact();
+  return Jacobian;
+}
+
+/**
+ * exp48: the same Jacobian as calc_jacobian, built one parameter column at a
+ * time in parallel. derivatives is n_refl x n_params (columns are params, as
+ * Ih_table.derivatives); h_index_mat is n_refl x n_groups. Each element gets
+ * the same terms in the same order as calc_jacobian.
+ */
+scitbx::sparse::matrix<double> calc_jacobian_by_param(
+  scitbx::sparse::matrix<double> derivatives,
+  scitbx::sparse::matrix<double> h_index_mat,
+  scitbx::af::shared<double> Ih,
+  scitbx::af::shared<double> g,
+  scitbx::af::shared<double> dIh,
+  scitbx::af::shared<double> sumgsq) {
+  long n_refl = derivatives.n_rows();
+  long n_params = derivatives.n_cols();
+  long n_groups = h_index_mat.n_cols();
+  DIALS_ASSERT(h_index_mat.n_rows() == n_refl);
+  DIALS_ASSERT(Ih.size() == n_refl && g.size() == n_refl && dIh.size() == n_refl);
+  DIALS_ASSERT(sumgsq.size() == n_groups);
+  // compact shared inputs before any thread reads them
+  std::vector<int> group(n_refl, -1);
+  for (long i = 0; i < n_groups; ++i) {
+    const col_type column = h_index_mat.col(i);
+    column.compact();
+    for (col_type::const_iterator it = column.begin(); it != column.end(); ++it) {
+      group[it.index()] = (int)i;
+    }
+  }
+  for (long p = 0; p < n_params; ++p) derivatives.col(p).compact();
+  for (long r = 0; r < n_refl; ++r) DIALS_ASSERT(group[r] >= 0);
+
+  scitbx::sparse::matrix<double> Jacobian(n_refl, n_params);
+#if defined(_OPENMP)
+  bool par = n_params > 1 && n_refl > 20000 && scitbx::omp_fork_safe();
+#pragma omp parallel if (par)
+#endif
+  {
+    std::vector<double> dIh_by_group(n_groups, 0.0);
+    std::vector<char> touched_flag(n_groups, 0);
+    std::vector<int> touched;
+#if defined(_OPENMP)
+#pragma omp for schedule(dynamic, 1)
+#endif
+    for (long p = 0; p < n_params; ++p) {
+      const col_type dcol = derivatives.col(p);
+      col_type& jcol = Jacobian.col(p);
+      touched.clear();
+      for (col_type::const_iterator it = dcol.begin(); it != dcol.end(); ++it) {
+        int r = it.index();
+        int gi = group[r];
+        if (!touched_flag[gi]) {
+          touched_flag[gi] = 1;
+          touched.push_back(gi);
+        }
+        dIh_by_group[gi] += (dIh[r] * *it / sumgsq[gi]);
+        jcol[r] -= *it * Ih[r];
+      }
+      for (std::size_t k = 0; k < touched.size(); ++k) {
+        int gi = touched[k];
+        double v = dIh_by_group[gi];
+        const col_type members = h_index_mat.col(gi);
+        for (col_type::const_iterator it = members.begin(); it != members.end();
+             ++it) {
+          int r = it.index();
+          jcol[r] -= g[r] * v;
+        }
+        dIh_by_group[gi] = 0.0;
+        touched_flag[gi] = 0;
+      }
+      jcol.compact();
+    }
+  }
   return Jacobian;
 }
 

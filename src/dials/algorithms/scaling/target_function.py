@@ -14,7 +14,12 @@ from dxtbx import flumpy
 
 from dials.algorithms.scaling.scaling_restraints import ScalingRestraintsCalculator
 from dials.array_family import flex
-from dials_scaling_ext import calc_dIh_by_dpi, calc_jacobian, row_multiply
+from dials_scaling_ext import (
+    calc_dIh_by_dpi,
+    calc_jacobian,
+    calc_jacobian_by_param,
+    row_multiply,
+)
 
 
 class ScalingTarget:
@@ -92,8 +97,8 @@ class ScalingTarget:
             Ih_table.intensities
             - (Ih_table.Ih_values * 2.0 * Ih_table.inverse_scale_factors)
         ) * Ih_table.weights
-        jacobian = calc_jacobian(
-            Ih_table.derivatives.transpose(),
+        jacobian = calc_jacobian_by_param(
+            Ih_table.derivatives,
             Ih_table.h_index_matrix,
             flumpy.from_numpy(Ih_table.Ih_values),
             flumpy.from_numpy(Ih_table.inverse_scale_factors),
