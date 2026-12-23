@@ -67,7 +67,7 @@ def filter_reflection_table_selection(
     reflection_table, intensity_choice, *args, **kwargs
 ):
     """Return the selection mask for filtering."""
-    reflection_table["original_index"] = flex.size_t(range(0, reflection_table.size()))
+    reflection_table["original_index"] = flex.size_t_range(0, reflection_table.size())
     sel = flex.bool(reflection_table.size(), False)
     filtered_table = filter_reflection_table(
         reflection_table, intensity_choice, *args, **kwargs

@@ -265,7 +265,7 @@ class shared_active_parameter_manager(multi_active_parameter_manager):
                         shared_params[1] - shared_params[0] == indiv_end - indiv_start
                     )
                     apm_sel.extend(
-                        flex.size_t(range(shared_params[0], shared_params[1]))
+                        flex.size_t_range(shared_params[0], shared_params[1])
                     )
                     for n, j in enumerate(range(indiv_start, indiv_end)):
                         self.reducing_matrix[j, shared_start_column + n] = 1

@@ -277,7 +277,7 @@ def _loop_over_class_matrix(
 
     total_in_classes = sorted_class_matrix.col(0).as_dense_vector()
     deficit = flex.double(sorted_class_matrix.n_rows, 0)
-    cols_not_used = flex.size_t(range(1, sorted_class_matrix.n_cols))
+    cols_not_used = flex.size_t_range(1, sorted_class_matrix.n_cols)
     total_deficit = 0
     while (
         flex.min(total_in_classes) < min_per_area

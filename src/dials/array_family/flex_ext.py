@@ -1565,7 +1565,7 @@ class reflection_table_selector:
         mask2 = self.op(data, value)
         if mask1 is not None:
             mask1.set_selected(
-                cctbx.array_family.flex.size_t(range(len(mask1))).select(mask1), mask2
+                cctbx.array_family.flex.size_t_range(len(mask1)).select(mask1), mask2
             )
         else:
             mask1 = mask2

@@ -594,7 +594,7 @@ class SingleScaler(ScalerBase):
         all_invsfvars = flex.double([])
         for i in range(1, n_blocks + 1):  # do calc in blocks for speed/memory
             n_end = int(i * self.n_suitable_refl / n_blocks)
-            block_isel = flex.size_t(range(n_start, n_end))
+            block_isel = flex.size_t_range(n_start, n_end)
             n_start = n_end
             scales = flex.double(block_isel.size(), 1.0)
             scales_list = []

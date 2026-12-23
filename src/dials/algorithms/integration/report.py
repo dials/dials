@@ -12,7 +12,7 @@ def flex_ios(val, var):
     """
     assert len(val) == len(var)
     result = flex.double(len(val), 0)
-    indices = flex.size_t(range(len(val))).select(var > 0)
+    indices = flex.size_t_range(len(val)).select(var > 0)
     val = val.select(indices)
     var = var.select(indices)
     assert var.all_gt(0)

@@ -564,7 +564,14 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
   DIALS_ASSERT(block_start == n_param);
 
   scitbx::af::shared<double> sigmasq(n_refl);
-  for (std::size_t i = 0; i < n_refl; i++) {
+  // exp48: reflections are independent
+  long n_refl_l = (long)n_refl;
+#if defined(_OPENMP)
+  bool par = n_refl > 20000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) if (par)
+#endif
+  for (long ii = 0; ii < n_refl_l; ii++) {
+    std::size_t i = (std::size_t)ii;
     for (std::size_t p = start[i]; p < start[i + 1]; p++) {
       const double* var_cov_col = &var_cov[index[p] * n_param];
       double result = 0;
