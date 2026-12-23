@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import copy
 import logging
 import sys
@@ -209,9 +210,10 @@ def index(experiments, reflections, params):
     else:
         indexed_experiments = ExperimentList()
 
-        with concurrent.futures.ProcessPoolExecutor(
-            max_workers=params.indexing.nproc
-        ) as pool:
+        nproc = params.indexing.nproc
+        if nproc in (None, Auto):
+            nproc = min(len(os.sched_getaffinity(0)), len(experiments.imagesets()))
+        with concurrent.futures.ProcessPoolExecutor(max_workers=nproc) as pool:
             futures = {}
             # we might have multiple lattices per imageset, so need to select on imageset rather than experiment
             for iset_id, imgset in enumerate(experiments.imagesets()):
@@ -238,9 +240,9 @@ def index(experiments, reflections, params):
                 ] = iset_id
 
             tables_list = []
-            for future in concurrent.futures.as_completed(futures):
+            # Collect in imageset order, whatever order the jobs finish in
+            for future, iset_id in sorted(futures.items(), key=lambda kv: kv[1]):
                 try:
-                    iset_id = futures[future]
                     idx_expts, idx_refl = future.result()
                 except DialsIndexError as e:
                     logger.warning(str(e))

@@ -73,9 +73,10 @@ max_cell_estimation
 phil_str = (
     """\
 indexing {
-  nproc = 1
+  nproc = Auto
     .type = int(value_min=1)
-    .help = "The number of processes to use."
+    .help = "The number of processes to use. Auto: the number of CPUs available,"
+            "up to the number of imagesets indexed separately."
   mm_search_scope = 4.0
     .help = "Global radius of origin offset search."
     .type = float(value_min=0)
