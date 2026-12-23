@@ -12,6 +12,7 @@
 #include <cctbx/miller.h>
 #include <cctbx/sgtbx/reciprocal_space_asu.h>
 #include <scitbx/array_family/shared.h>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -339,11 +340,13 @@ inline scitbx::af::shared<std::size_t> normdev_outlier_rejection(
     std::vector<std::size_t> fill(start.begin(), start.end() - 1);
     for (std::size_t i = 0; i < n; ++i) rows[fill[group[i]]++] = i;
   }
-  scitbx::af::shared<std::size_t> outliers;
+  // (round, row) of each rejection, to report in the order the
+  // round-by-round implementation found them
+  std::vector<std::pair<std::size_t, std::size_t> > found;
   std::vector<std::size_t> members;
   for (std::size_t k = 0; k < n_groups; ++k) {
     members.assign(rows.begin() + start[k], rows.begin() + start[k + 1]);
-    while (members.size() > 2) {
+    for (std::size_t round = 0; members.size() > 2; ++round) {
       double s1 = 0, s2 = 0;
       for (std::size_t m = 0; m < members.size(); ++m) {
         std::size_t i = members[m];
@@ -370,10 +373,13 @@ inline scitbx::af::shared<std::size_t> normdev_outlier_rejection(
         }
       }
       if (worst == members.size()) break;
-      outliers.push_back(members[worst]);
+      found.push_back(std::make_pair(round, members[worst]));
       members.erase(members.begin() + worst);
     }
   }
+  std::sort(found.begin(), found.end());
+  scitbx::af::shared<std::size_t> outliers(found.size());
+  for (std::size_t m = 0; m < found.size(); ++m) outliers[m] = found[m].second;
   return outliers;
 }
 

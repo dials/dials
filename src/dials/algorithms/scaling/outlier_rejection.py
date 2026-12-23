@@ -376,7 +376,7 @@ class NormDevOutlierRejection(OutlierRejectionBase):
                 self._zmax,
             )
         )
-        rows = np.sort(rows.astype(np.int64))
+        rows = rows.astype(np.int64)
         self._outlier_indices = block.Ih_table["loc_indices"].to_numpy()[rows]
         self._datasets = block.Ih_table["dataset_id"].to_numpy()[rows]
 

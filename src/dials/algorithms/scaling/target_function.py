@@ -65,38 +65,23 @@ class ScalingTarget:
 
     @staticmethod
     def calculate_gradients(Ih_table):
-        """Return a gradient vector on length len(self.apm.x)."""
-        gsq = np.square(Ih_table.inverse_scale_factors) * Ih_table.weights
-        sumgsq = flumpy.from_numpy(Ih_table.sum_in_groups(gsq))
-        prefactor = (
-            -2.0
-            * Ih_table.weights
-            * (
-                Ih_table.intensities
-                - (Ih_table.Ih_values * Ih_table.inverse_scale_factors)
-            )
-        )
-        dIh = flumpy.from_numpy(
-            (
-                Ih_table.intensities
-                - (Ih_table.Ih_values * 2.0 * Ih_table.inverse_scale_factors)
-            )
-            * Ih_table.weights
-        )
-        dIh_by_dpi = calc_dIh_by_dpi(
-            dIh, sumgsq, Ih_table.h_index_matrix, Ih_table.derivatives.transpose()
-        )
-        term_1 = (
-            flumpy.from_numpy(prefactor * Ih_table.Ih_values) * Ih_table.derivatives
-        )
-        term_2 = (
-            flumpy.from_numpy(
-                Ih_table.sum_in_groups(prefactor * Ih_table.inverse_scale_factors)
-            )
-            * dIh_by_dpi
-        )
-        gradient = term_1 + term_2
-        return gradient
+        """Return a gradient vector on length len(self.apm.x).
+
+        With D the derivatives of the scales, the gradient is D^T c where
+        c_i = p_i Ih_i + (sum over the group of p g) * dIh_i / (sum over the
+        group of w g^2), p_i = -2 w_i (I_i - g_i Ih_i). This is the original
+        term_1 + term_2 with the dIh/dp matrix folded into c.
+        """
+        g = Ih_table.inverse_scale_factors
+        w = Ih_table.weights
+        Ih = Ih_table.Ih_values
+        intensity = Ih_table.intensities
+        sumgsq = Ih_table.sum_in_groups(np.square(g) * w)
+        prefactor = -2.0 * w * (intensity - (Ih * g))
+        dIh = (intensity - (Ih * 2.0 * g)) * w
+        per_group = Ih_table.sum_in_groups(prefactor * g) / sumgsq
+        c = prefactor * Ih + (Ih_table._csc_h_index_matrix @ per_group) * dIh
+        return flumpy.from_numpy(np.ascontiguousarray(c)) * Ih_table.derivatives
 
     @staticmethod
     def calculate_jacobian(Ih_table):
