@@ -59,7 +59,7 @@ def test_table_as_hdf5_file_no_sbox(dials_data, tmp_path):
     simple_test_equal(tables[1], split[1])
 
 
-def test_table_as_hdf5_file_compression(tmp_path):
+def test_table_as_hdf5_file_compression(tmp_path, monkeypatch):
     shoeboxes = flex.shoebox()
     for n in range(5):
         sbox = Shoebox(0, (0, 4, 0, 3, n, n + 2))
@@ -79,6 +79,8 @@ def test_table_as_hdf5_file_compression(tmp_path):
     table["entering"] = flex.bool(len(table), True)
     table["label"] = flex.std_string(len(table), "a")
 
+    # exp48: columns are uncompressed unless asked for
+    monkeypatch.setenv("DIALS_REFL_COMPRESSION", "bitshuffle")
     table.as_hdf5(tmp_path / "compressed.refl")
 
     # Numeric columns and the shoebox arrays use Bitshuffle with LZ4

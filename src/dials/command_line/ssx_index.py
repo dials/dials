@@ -161,6 +161,8 @@ def run(args: list[str] = None, phil: phil.scope = phil_scope) -> None:
 
     if params.nproc > 1:
         params.indexing.nproc = params.nproc
+    elif params.indexing.nproc is Auto:
+        params.indexing.nproc = 1
 
     logger.info(f"Using {params.indexing.nproc} processes for indexing")
 
