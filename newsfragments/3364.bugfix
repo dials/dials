@@ -1,0 +1,1 @@
+Speed up and save memory in dials.find_spots by changing how pixels are tallied in memory using a ring-buffer
