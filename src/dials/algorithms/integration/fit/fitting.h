@@ -202,36 +202,43 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(maxiter >= 1);
 
       // Compute the sums of the background and foreground
+      // exp48: unconditional loads + selects so the loops vectorise; the
+      // p >= 0 check is a masked minimum checked after the loop.
       double sumd = 0;
       double sumb = 0;
       double sump = 0;
+      double minp = 0;
       for (std::size_t i = 0; i < m.size(); ++i) {
-        if (m[i]) {
-          DIALS_ASSERT(p[i] >= 0);
-          sumd += d[i];
-          sumb += b[i];
-          sump += p[i];
-        }
+        const bool mi = m[i];
+        const double di = d[i], bi = b[i], pi = p[i];
+        sumd += mi ? di : 0.0;
+        sumb += mi ? bi : 0.0;
+        sump += mi ? pi : 0.0;
+        minp = std::min(minp, mi ? pi : 0.0);
       }
+      DIALS_ASSERT(minp >= 0);
       DIALS_ASSERT(sumb >= 0);
       DIALS_ASSERT(sumd >= 0);
       DIALS_ASSERT(sump > 0);
 
       // Iterate to calculate the intensity. Exit if intensity goes less
       // than zero or if the tolerance or number of iteration is reached.
+      // exp48: |I0 p| = |I0| p as p > 0 where used; w = p / v; unconditional
+      // loads + selects so the loop vectorises (a NaN in an unused pixel is
+      // discarded by the select; one in a used pixel fails sum2 > 0).
       double I0 = sumd - sumb;
       double I = 0.0;
       double V = 0.0;
       for (niter_ = 0; niter_ < maxiter; ++niter_) {
         double sum1 = 0.0;
         double sum2 = 0.0;
+        const double aI0 = std::abs(I0);
         for (std::size_t i = 0; i < p.size(); ++i) {
-          if (m[i] && p[i] > 0) {
-            double v = 1e-10 + std::abs(b[i]) + std::abs(I0 * p[i]);
-            DIALS_ASSERT(v > 0);
-            sum1 += (d[i] - b[i]) * p[i] / v;
-            sum2 += p[i] * p[i] / v;
-          }
+          const double di = d[i], bi = b[i], pi = p[i];
+          const bool use = m[i] && pi > 0;
+          const double w = pi / (1e-10 + std::abs(bi) + aI0 * pi);
+          sum1 += use ? (di - bi) * w : 0.0;
+          sum2 += use ? pi * w : 0.0;
         }
         DIALS_ASSERT(sum2 > 0);
         I = sum1 / sum2;
@@ -387,14 +394,16 @@ namespace dials { namespace algorithms {
                                const af::const_ref<bool>& m,
                                const af::const_ref<T>& p) const {
       // Compute the mean observed and predicted
+      // exp48: selects instead of branches, so the loops vectorise
+      const double I = intensity_[0];
       double xb = 0.0, yb = 0.0;
       std::size_t count = 0;
       for (std::size_t i = 0; i < p.size(); ++i) {
-        if (m[i]) {
-          xb += intensity_[0] * p[i] + b[i];
-          yb += d[i];
-          count++;
-        }
+        const bool mi = m[i];
+        const double xi = I * p[i] + b[i], yi = d[i];
+        xb += mi ? xi : 0.0;
+        yb += mi ? yi : 0.0;
+        count += mi;
       }
       DIALS_ASSERT(count > 0);
       xb /= count;
@@ -403,13 +412,13 @@ namespace dials { namespace algorithms {
       // Compute the variance
       double sdxdy = 0.0, sdx2 = 0.0, sdy2 = 0.0;
       for (std::size_t i = 0; i < p.size(); ++i) {
-        if (m[i]) {
-          double dx = (intensity_[0] * p[i] + b[i]) - xb;
-          double dy = d[i] - yb;
-          sdxdy += dx * dy;
-          sdx2 += dx * dx;
-          sdy2 += dy * dy;
-        }
+        const bool mi = m[i];
+        const double xi = I * p[i] + b[i], yi = d[i];
+        double dx = mi ? xi - xb : 0.0;
+        double dy = mi ? yi - yb : 0.0;
+        sdxdy += dx * dy;
+        sdx2 += dx * dx;
+        sdy2 += dy * dy;
       }
 
       // Compute the correlation
