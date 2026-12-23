@@ -11,11 +11,13 @@
 #ifndef DIALS_ALGORITHMS_IMAGE_CENTROID_CENTROID_MASKED_IMAGE_H
 #define DIALS_ALGORITHMS_IMAGE_CENTROID_CENTROID_MASKED_IMAGE_H
 
+#include <utility>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
 #include <scitbx/array_family/tiny_types.h>
 #include <scitbx/array_family/ref_reductions.h>
 #include <dials/error.h>
+#include <dials/model/data/mask_code.h>
 #include "centroid_points.h"
 
 namespace dials { namespace algorithms {
@@ -124,7 +126,53 @@ namespace dials { namespace algorithms {
         : centroid_algorithm_type(select_pixels(image, mask).const_ref(),
                                   generate_coords(image, mask).const_ref()) {}
 
+    /**
+     * Initialise from shoebox arrays, using the pixels that have all bits of
+     * code set, are not overlapped and have data - background > 0. If there
+     * are none, the object is empty().
+     */
+    CentroidMaskedImage3d(const af::const_ref<FloatType, af::c_grid<3> >& data,
+                          const af::const_ref<FloatType, af::c_grid<3> >& background,
+                          const af::const_ref<uint8_t, af::c_grid<3> >& mask,
+                          uint8_t code)
+        : CentroidMaskedImage3d(select_foreground(data, background, mask, code)) {}
+
   private:
+    typedef std::pair<af::shared<FloatType>, af::shared<coord_type> > points_type;
+
+    CentroidMaskedImage3d(const points_type& points)
+        : centroid_algorithm_type(points.first.const_ref(),
+                                  points.second.const_ref(),
+                                  false) {}
+
+    /**
+     * Select the background-subtracted pixels and their coordinates in one
+     * pass, in the order of select_pixels and generate_coords
+     */
+    static points_type select_foreground(
+      const af::const_ref<FloatType, af::c_grid<3> >& data,
+      const af::const_ref<FloatType, af::c_grid<3> >& background,
+      const af::const_ref<uint8_t, af::c_grid<3> >& mask,
+      uint8_t code) {
+      DIALS_ASSERT(data.accessor().all_eq(background.accessor()));
+      DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
+      points_type points;
+      std::size_t n = 0;
+      for (std::size_t k = 0; k < data.accessor()[0]; ++k) {
+        for (std::size_t j = 0; j < data.accessor()[1]; ++j) {
+          for (std::size_t i = 0; i < data.accessor()[2]; ++i, ++n) {
+            FloatType value = data[n] - background[n];
+            if (((mask[n] & code) == code)
+                && ((mask[n] & dials::model::Overlapped) == 0) && (value > 0)) {
+              points.first.push_back(value);
+              points.second.push_back(coord_type(i + 0.5, j + 0.5, k + 0.5));
+            }
+          }
+        }
+      }
+      return points;
+    }
+
     /**
      * Get the mask indices.
      * @param size The size of the image

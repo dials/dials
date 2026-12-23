@@ -418,35 +418,29 @@ namespace dials { namespace model {
      */
     Centroid centroid_masked_minus_background(uint8_t code) const {
       typedef CentroidMaskedImage3d<FloatType> Centroider;
-
-      // Calculate the foreground mask and data
       DIALS_ASSERT(data.size() == mask.size());
       DIALS_ASSERT(data.size() == background.size());
-      af::versa<bool, af::c_grid<3> > fg_mask_arr(mask.accessor());
-      af::versa<FloatType, af::c_grid<3> > fg_data_arr(data.accessor());
-      af::ref<FloatType, af::c_grid<3> > foreground_data = fg_data_arr.ref();
-      af::ref<bool, af::c_grid<3> > foreground_mask = fg_mask_arr.ref();
-      for (std::size_t i = 0; i < mask.size(); ++i) {
-        foreground_data[i] = data[i] - background[i];
-        foreground_mask[i] = ((mask[i] & code) == code) && ((mask[i] & Overlapped) == 0)
-                             && (foreground_data[i] > 0);
-      }
 
       // Calculate the centroid
       int zoff = flat ? (bbox[5] + bbox[4]) / 2 : bbox[4];
       vec3<double> offset(bbox[0], bbox[2], zoff);
-      Centroid result;
       try {
-        Centroider centroid(foreground_data, foreground_mask);
-        result = extract_centroid_object(centroid, offset);
+        Centroider centroid(
+          data.const_ref(), background.const_ref(), mask.const_ref(), code);
+        if (!centroid.empty()) {
+          return extract_centroid_object(centroid, offset);
+        }
       } catch (dials::error const&) {
-        double xmid = (bbox[1] + bbox[0]) / 2.0;
-        double ymid = (bbox[3] + bbox[2]) / 2.0;
-        double zmid = (bbox[5] + bbox[4]) / 2.0;
-        result.px.position = vec3<double>(xmid, ymid, zmid);
-        result.px.variance = vec3<double>(0, 0, 0);
-        result.px.std_err_sq = vec3<double>(0, 0, 0);
       }
+
+      // No pixels selected, or the centroid failed: use the bounding box centre
+      Centroid result;
+      double xmid = (bbox[1] + bbox[0]) / 2.0;
+      double ymid = (bbox[3] + bbox[2]) / 2.0;
+      double zmid = (bbox[5] + bbox[4]) / 2.0;
+      result.px.position = vec3<double>(xmid, ymid, zmid);
+      result.px.variance = vec3<double>(0, 0, 0);
+      result.px.std_err_sq = vec3<double>(0, 0, 0);
       return result;
     }
 
