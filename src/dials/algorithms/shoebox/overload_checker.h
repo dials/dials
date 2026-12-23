@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_SHOEBOX_OVERLOAD_CHECKER_H
 #define DIALS_ALGORITHMS_SHOEBOX_OVERLOAD_CHECKER_H
 
+#include <algorithm>
 #include <vector>
 #include <dials/array_family/scitbx_shared_and_versa.h>
 #include <dials/model/data/shoebox.h>
@@ -51,6 +52,19 @@ namespace dials { namespace algorithms { namespace shoebox {
         DIALS_ASSERT(data.size() == mask.size());
         bool result = false;
         double saturation = max_trusted_value_[panel];
+        // exp48: overloads are rare; a vectorised max first, and the masking
+        // loop only if some pixel is over (NaN pixels are ignored either way)
+        if (data.size() == 0) return false;
+        float_type vmax = data[0];
+        for (std::size_t i = 1; i < data.size(); ++i) {
+          vmax = std::max(vmax, data[i]);
+        }
+        if (!((double)vmax > saturation)) {
+          bool nan_first = !(data[0] == data[0]);
+          if (!nan_first) return false;
+          // data[0] NaN poisons nothing here (std::max keeps the left operand
+          // when the right is NaN, but a NaN left operand stays): fall through
+        }
         for (std::size_t i = 0; i < data.size(); ++i) {
           if (data[i] > saturation) {
             mask[i] &= ~Valid;
