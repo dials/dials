@@ -1,0 +1,1 @@
+`dials.ssx_index`: fix error handling to avoid termination caused by error in minimizer called by `NaveParameters` when using `refinement_protocol.mode=repredict_only`
