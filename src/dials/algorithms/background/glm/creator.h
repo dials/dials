@@ -12,6 +12,8 @@
 #ifndef DIALS_ALGORITHMS_BACKGROUND_GLM_CREATOR_H
 #define DIALS_ALGORITHMS_BACKGROUND_GLM_CREATOR_H
 
+#include <algorithm>
+#include <cmath>
 #include <scitbx/glmtbx/robust_glm.h>
 #include <dials/algorithms/background/glm/robust_poisson_mean.h>
 #include <dials/array_family/reflection_table.h>
@@ -32,8 +34,44 @@ namespace dials { namespace algorithms {
 
   namespace detail {
 
+    /**
+     * The element at position size() / 2 of the sorted values.
+     *
+     * Background pixels are usually counts: whole numbers in a small range.
+     * Those are counted into a histogram, which gives the same value as
+     * sorting with nth_element without copying or reordering the data. Any
+     * other values (fractions, negative, large or not a number) are handled
+     * by nth_element on a copy.
+     */
     template <typename T>
     T median(const af::const_ref<T>& x) {
+      const std::size_t max_bins = 1024;
+      std::size_t n = x.size();
+      std::size_t max_value = 0;
+      bool counts = n > 0;
+      for (std::size_t i = 0; i < n && counts; ++i) {
+        T v = x[i];
+        if (v >= 0 && v < (T)max_bins && v == std::floor(v)) {
+          max_value = std::max(max_value, (std::size_t)v);
+        } else {
+          counts = false;
+        }
+      }
+      if (counts) {
+        std::size_t histogram[max_bins];
+        std::fill(histogram, histogram + max_value + 1, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+          histogram[(std::size_t)x[i]]++;
+        }
+        std::size_t k = n / 2;
+        std::size_t below = 0;
+        for (std::size_t value = 0; value <= max_value; ++value) {
+          below += histogram[value];
+          if (below > k) {
+            return (T)value;
+          }
+        }
+      }
       af::shared<T> temp(x.begin(), x.end());
       std::nth_element(temp.begin(), temp.begin() + temp.size() / 2, temp.end());
       return temp[temp.size() / 2];
