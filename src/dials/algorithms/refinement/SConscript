@@ -45,6 +45,7 @@ sources = [
     "boost_python/gaussian_smoother.cc",
     "boost_python/gaussian_smoother_2D.cc",
     "boost_python/gaussian_smoother_3D.cc",
+    "boost_python/xyphi_gradients.cc",
     "boost_python/refinement_ext.cc",
 ]
 

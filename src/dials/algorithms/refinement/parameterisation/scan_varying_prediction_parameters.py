@@ -10,139 +10,6 @@ from dials.algorithms.refinement.parameterisation.prediction_parameters import (
     XYPhiPredictionParameterisation,
 )
 from dials.array_family import flex
-from dials_refinement_helpers_ext import (
-    build_reconstitute_derivatives_mat3,
-    build_reconstitute_derivatives_vec3,
-    intersection_i_seqs_unsorted,
-)
-
-
-class SparseFlex:
-    """A wrapper for flex arrays that allows sparse storage by recording the
-    values as a dense array, the length of the sparse array and the indices
-    of the values into the sparse array. This is designed as a simple means
-    to achieve sparse storage of flex mat3 and vec3 arrays and allows some
-    operations to be performed with flex arrays and other SparseFlex arrays.
-
-    The operations that can be performed are purposely limited. For example,
-    addition and subtraction are only performed between two SparseFlex arrays,
-    where it is assumed (not tested) that these have the same pattern of
-    structural zeroes."""
-
-    def __init__(self, dimension, elements, indices):
-        if len(elements) != len(indices):
-            raise ValueError(
-                "The arrays of elements and indices must be of equal length"
-            )
-        self._size = dimension
-        self._data = elements
-        self._indices = indices
-
-    def select(self, indices):
-        try:
-            indices = indices.iselection()
-        except AttributeError:
-            pass
-
-        if self._data is None:
-            return self
-
-        # New object must have the dimension of the selection
-        dimension = len(indices)
-
-        # Calculate the intersection of these indices
-        index_a, index_b = intersection_i_seqs_unsorted(self._indices, indices)
-
-        # The first set of indices select the data, while the second set
-        # provide their new indices
-        elements = self._data.select(index_a)
-        return SparseFlex(dimension, elements, index_b)
-
-    @property
-    def size(self):
-        return self._size
-
-    @property
-    def non_zeroes(self):
-        return len(self._data)
-
-    def as_dense_vector(self):
-        v = self._data.deep_copy()
-        v *= 0.0
-        v.resize(self._size)
-        v.set_selected(self._indices, self._data)
-        return v
-
-    @property
-    def data_and_indices(self):
-        return (self._data, self._indices)
-
-    def _extract_explicit_data(self, other):
-        """Return the flex array of explicit data elements if other is a flex
-        array or a SparseFlex"""
-
-        # Take only the explicit data if other is a SparseFlex
-        if isinstance(other, SparseFlex):
-            return other._data
-
-        # Otherwise select only explicit elements from a flex array
-        try:
-            other = other.select(self._indices)
-        except AttributeError:
-            pass
-
-        return other
-
-    def __mul__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data * other, self._indices)
-
-    def __rmul__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, other * self._data, self._indices)
-
-    def __truediv__(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data / other, self._indices)
-
-    def __add__(self, other):
-        if not isinstance(other, SparseFlex):
-            raise TypeError("Addition is only defined between two SparseFlex arrays")
-
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data + other, self._indices)
-
-    def __sub__(self, other):
-        if not isinstance(other, SparseFlex):
-            raise TypeError("Subtraction is only defined between two SparseFlex arrays")
-
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data - other, self._indices)
-
-    def dot(self, other):
-        other = self._extract_explicit_data(other)
-
-        return SparseFlex(self._size, self._data.dot(other), self._indices)
-
-    def rotate_around_origin(self, direction, angle):
-        angle = self._extract_explicit_data(angle)
-        direction = self._extract_explicit_data(direction)
-        return SparseFlex(
-            self._size, self._data.rotate_around_origin(direction, angle), self._indices
-        )
-
-    def parts(self):
-        x, y, z = self._data.parts()
-        return (
-            SparseFlex(self._size, x, self._indices),
-            SparseFlex(self._size, y, self._indices),
-            SparseFlex(self._size, z, self._indices),
-        )
 
 
 class StateDerivativeCache:
@@ -162,54 +29,15 @@ class StateDerivativeCache:
 
         self._nref = 0
 
-    def build_gradients(self, parameterisation, isel=None, imatch=None):
-        """Return an object mimicking a list of flex arrays containing state
-        gradients wrt each parameter of the parameterisation. In fact this is a
-        generator so that iterating over the elements of the list will return
-        control here so that the gradient array for a single parameter can be
-        reconstructed on the fly"""
+    def get_pairs(self, parameterisation):
+        """Return a list with, for each parameter of the parameterisation, the
+        list of cached pairs of a state derivative and the iselection of
+        reflections it affects"""
 
-        # Get the data from the cache
         entry = self._cache[parameterisation]
-
-        # Figure out the right flex array type from entries in the cache
-        shape = None
-        for e in entry:
-            if e:
-                shape = e[0].derivative.n
-                break
-        if shape is None:
+        if not any(entry):
             raise TypeError("No model state derivatives found")
-        if shape == (3, 1):
-            build = build_reconstitute_derivatives_vec3
-        elif shape == (3, 3):
-            build = build_reconstitute_derivatives_mat3
-        else:
-            raise TypeError("Unrecognised model state derivative type")
-
-        # Select the elements relevant to the current gradient calculation block,
-        # then those reflections from that block that are affected by this
-        # parameterisation
-        if imatch is not None and isel is not None:
-            sel = imatch.select(isel)
-        elif imatch is not None:
-            sel = imatch
-        else:
-            sel = isel
-
-        # Loop over the data for each parameter
-        for p_data in entry:
-            # Reconstitute full array from the cache and pack into a SparseFlex
-            total_nelem = sum(pair.iselection.size() for pair in p_data)
-            recon = build(total_nelem)
-            for pair in p_data:
-                recon.add_data(pair.derivative, pair.iselection)
-            ds_dp = SparseFlex(self._nref, recon.get_data(), recon.get_indices())
-
-            if sel is not None:
-                ds_dp = ds_dp.select(sel)
-
-            yield ds_dp
+        return entry
 
     def clear(self):
         """Clear all cached values"""
@@ -407,8 +235,8 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
         if "S_matrix" not in reflections:
             reflections["S_matrix"] = flex.mat3_double(nref)
 
-        # Clear the state derivative cache and set the number of reflections needed
-        # to reconstruct the derivative arrays later
+        # Clear the state derivative cache and record the number of composed
+        # reflections, which the cached iselections index
         self._derivative_cache.clear()
         self._derivative_cache.nref = nref
 
@@ -651,92 +479,104 @@ class ScanVaryingPredictionParameterisation(XYPhiPredictionParameterisation):
             "S": reflections["S_matrix"].select(isel),
         }
 
-    def _beam_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether ds0_dp was precalculated then call the base class
-        method"""
+    def _cached_gradients(self, isel, parameterisation, reflections, calculate):
+        """Gradients for each parameter of a scan-varying parameterisation, in
+        the form given by _located_gradients, from the cached state derivatives.
+        calculate is the gradient calculator method for the scan-varying model"""
+
+        # The rows of the composed reflections that isel refers to
+        if "imatch" in reflections:
+            sel = reflections["imatch"].select(isel)
+        else:
+            sel = isel
+
+        # Map rows of the composed reflections to rows of these reflections. Any
+        # row not in sel maps past the end of these reflections.
+        n = self._derivative_cache.nref
+        if len(sel):
+            n = max(n, flex.max(sel) + 1)
+        row_map = flex.size_t(n, self._nref)
+        row_map.set_selected(sel, isel)
+
+        return [
+            [(indices, g) for g in grads]
+            for indices, *grads in calculate(
+                self._derivative_cache.get_pairs(parameterisation), row_map
+            )
+        ]
+
+    def _beam_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated ds0_dp if the beam is scan-varying, otherwise call
+        the base class method"""
 
         if self._varying_beams:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            ds0_dxluc_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel, parameterisation, reflections, self._gradient_calculator.beam_sv
             )
-        else:
-            ds0_dxluc_p = None
 
-        return super()._beam_derivatives(isel, parameterisation, ds0_dxluc_p)
+        return super()._beam_gradients(isel, parameterisation, reflections)
 
-    def _xl_orientation_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dU_dp was precalculated then call the base class
-        method"""
+    def _xl_orientation_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dU_dp if the crystal orientation is scan-varying,
+        otherwise call the base class method"""
 
         if self._varying_xl_orientations:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dU_dxlo_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=True
+                ),
             )
-        else:
-            dU_dxlo_p = None
 
-        return super()._xl_orientation_derivatives(isel, parameterisation, dU_dxlo_p)
+        return super()._xl_orientation_gradients(isel, parameterisation, reflections)
 
-    def _xl_unit_cell_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dB_dp was precalculated then call the base class
-        method"""
+    def _xl_unit_cell_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dB_dp if the crystal unit cell is scan-varying,
+        otherwise call the base class method"""
 
         if self._varying_xl_unit_cells:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dB_dxluc_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                lambda *args: self._gradient_calculator.crystal_sv(
+                    *args, b_matrix=False
+                ),
             )
-        else:
-            dB_dxluc_p = None
 
-        return super()._xl_unit_cell_derivatives(isel, parameterisation, dB_dxluc_p)
+        return super()._xl_unit_cell_gradients(isel, parameterisation, reflections)
 
-    def _detector_derivatives(self, isel, panel_id, parameterisation, reflections):
-        """Determine whether dd_dp was precalculated then call the base class
-        method"""
+    def _detector_gradients(self, isel, panel_id, parameterisation, reflections):
+        """Use precalculated dd_dp if the detector is scan-varying, otherwise
+        call the base class method"""
 
         if self._varying_detectors:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dd_ddet_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                self._gradient_calculator.detector_sv,
             )
-        else:
-            dd_ddet_p = None
 
-        return super()._detector_derivatives(
-            isel, panel_id, parameterisation, dd_ddet_p
+        return super()._detector_gradients(
+            isel, panel_id, parameterisation, reflections
         )
 
-    def _goniometer_derivatives(self, isel, parameterisation, reflections):
-        """Determine whether dS_dp was precalculated then call the base class
-        method"""
+    def _goniometer_gradients(self, isel, parameterisation, reflections):
+        """Use precalculated dS_dp if the goniometer is scan-varying, otherwise
+        call the base class method"""
 
         if self._varying_goniometers:
-            if "imatch" in reflections:
-                imatch = reflections["imatch"]
-            else:
-                imatch = None
-            dS_dgon_p = self._derivative_cache.build_gradients(
-                parameterisation=parameterisation, isel=isel, imatch=imatch
+            return self._cached_gradients(
+                isel,
+                parameterisation,
+                reflections,
+                self._gradient_calculator.goniometer_sv,
             )
-        else:
-            dS_dgon_p = None
 
-        return super()._goniometer_derivatives(isel, parameterisation, dS_dgon_p)
+        return super()._goniometer_gradients(isel, parameterisation, reflections)
 
     def calculate_model_state_uncertainties(
         self, var_cov=None, obs_image_number=None, experiment_id=None
