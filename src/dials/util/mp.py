@@ -71,6 +71,21 @@ def multi_node_parallel_map(
     multiple processors on each node
     """
 
+    # On a single node, run every task through one scheduler with nproc slots, so
+    # that a new task starts as soon as any task finishes. Grouping the tasks
+    # into chunks of nproc (as below) makes each chunk wait for its slowest task.
+    if njobs == 1 and cluster_method == "multiprocessing":
+        return libtbx.easy_mp.parallel_map(
+            func=func,
+            iterable=iterable,
+            processes=nproc,
+            method="multiprocessing",
+            asynchronous=asynchronous,
+            callback=callback,
+            preserve_order=preserve_order,
+            preserve_exception_message=True,
+        )
+
     # The function to all on the cluster
     cluster_func = __cluster_function_wrapper(
         func=func,
