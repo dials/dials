@@ -176,7 +176,17 @@ namespace dials { namespace algorithms {
             DIALS_ASSERT(sbox.is_data_allocated() == false);
             DIALS_ASSERT(sbox.is_background_allocated() == false);
             if (!packed) {
-              sbox.allocate_data();
+              // exp48: a shoebox wholly on the image whose frames are all in
+              // this block has every element written below
+              bool covered = !flatten_ && sbox.bbox[0] >= 0 && sbox.bbox[2] >= 0
+                             && sbox.bbox[1] <= (int)data.accessor()[1]
+                             && sbox.bbox[3] <= (int)data.accessor()[0]
+                             && sbox.bbox[5] <= frame1_;
+              if (covered) {
+                sbox.allocate_data_uninitialised();
+              } else {
+                sbox.allocate_data();
+              }
             }
           } else if (compress_ && last && !packed) {
             // Decode the earlier slices, then write this one in place
@@ -250,10 +260,16 @@ namespace dials { namespace algorithms {
               }
             }
           } else {
+            // exp48: row pointers so the copy vectorises
+            const std::size_t nx = xe - xb;
             for (std::size_t y = yb; y < ye; ++y) {
-              for (std::size_t x = xb; x < xe; ++x) {
-                sdata(z, y, x) = data(y + y0, x + x0);
-                smask(z, y, x) = mask(y + y0, x + x0) ? Valid : 0;
+              const T* __restrict drow = &data(y + y0, xb + x0);
+              const bool* __restrict mrow = &mask(y + y0, xb + x0);
+              float_type* __restrict srow = &sdata(z, y, xb);
+              uint8_t* __restrict smrow = &smask(z, y, xb);
+              for (std::size_t x = 0; x < nx; ++x) {
+                srow[x] = (float_type)drow[x];
+                smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
               }
             }
           }
@@ -381,10 +397,16 @@ namespace dials { namespace algorithms {
               }
             }
           } else {
+            // exp48: row pointers so the copy vectorises
+            const std::size_t nx = xe - xb;
             for (std::size_t y = yb; y < ye; ++y) {
-              for (std::size_t x = xb; x < xe; ++x) {
-                sdata(z, y, x) = data(y + y0, x + x0);
-                smask(z, y, x) = mask(y + y0, x + x0) ? Valid : 0;
+              const T* __restrict drow = &data(y + y0, xb + x0);
+              const bool* __restrict mrow = &mask(y + y0, xb + x0);
+              float_type* __restrict srow = &sdata(z, y, xb);
+              uint8_t* __restrict smrow = &smask(z, y, xb);
+              for (std::size_t x = 0; x < nx; ++x) {
+                srow[x] = (float_type)drow[x];
+                smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
               }
             }
           }

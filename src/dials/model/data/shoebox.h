@@ -145,6 +145,19 @@ namespace dials { namespace model {
     }
 
     /**
+     * exp48: allocate the data and mask without initialising them, for a
+     * caller that overwrites every element.
+     */
+    void allocate_data_uninitialised() {
+      std::size_t zs = flat ? 1 : zsize();
+      af::c_grid<3> accessor(zs, ysize(), xsize());
+      data = af::versa<FloatType, af::c_grid<3> >(
+        accessor, af::init_functor_null<FloatType>());
+      mask = af::versa<uint8_t, af::c_grid<3> >(accessor,
+                                                af::init_functor_null<uint8_t>());
+    }
+
+    /**
      * Allocate the background from the bounding box
      */
     void allocate_background() {

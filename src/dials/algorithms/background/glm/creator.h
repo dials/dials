@@ -316,6 +316,61 @@ namespace dials { namespace algorithms {
     void compute_constant_3d(const af::const_ref<T, af::c_grid<3> >& data,
                              af::ref<T, af::c_grid<3> > background,
                              af::ref<uint8_t, af::c_grid<3> > mask) const {
+      // exp48: histogram the background pixels straight from the shoebox when
+      // they are small non-negative integers (photon counts)
+      {
+        const std::size_t max_bins = 1024;
+        uint32_t histogram[max_bins];
+        std::fill(histogram, histogram + max_bins, 0);
+        uint8_t code = Valid | Background;
+        std::size_t n = 0, max_value = 0;
+        bool counts = true;
+        for (std::size_t i = 0; i < mask.size(); ++i) {
+          if ((mask[i] & code) == code && ((mask[i] & Overlapped) == 0)) {
+            T v = data[i];
+            DIALS_ASSERT(v >= 0);
+            if (v < (T)max_bins && v == std::floor(v)) {
+              std::size_t b = (std::size_t)v;
+              histogram[b]++;
+              if (b > max_value) max_value = b;
+              n++;
+            } else {
+              counts = false;
+              break;
+            }
+          }
+        }
+        if (counts) {
+          DIALS_ASSERT(n >= min_pixels_);
+          af::shared<double> value, count;
+          double median = -1;
+          std::size_t below = 0;
+          for (std::size_t v = 0; v <= max_value; ++v) {
+            if (histogram[v] == 0) continue;
+            below += histogram[v];
+            if (median < 0 && below > n / 2) median = (double)v;
+            value.push_back((double)v);
+            count.push_back((double)histogram[v]);
+          }
+          if (median == 0) median = 1.0;
+          RobustPoissonMean result(value.const_ref(),
+                                   count.const_ref(),
+                                   median,
+                                   tuning_constant_,
+                                   1e-3,
+                                   max_iter_);
+          DIALS_ASSERT(result.converged());
+          double mean_background = result.mean();
+          for (std::size_t i = 0; i < background.size(); ++i) {
+            background[i] = mean_background;
+            if ((mask[i] & code) == code && ((mask[i] & Overlapped) == 0)) {
+              mask[i] |= BackgroundUsed;
+            }
+          }
+          return;
+        }
+      }
+
       // Compute number of background pixels
       std::size_t num_background = 0;
       uint8_t mask_code = Valid | Background;

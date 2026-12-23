@@ -75,7 +75,7 @@ namespace dials { namespace algorithms {
      * @returns The reflection intensity
      */
     FloatType intensity() const {
-      return sum_p_ - sum_b_;
+      return (FloatType)(sum_p_ - sum_b_);
     }
 
     /**
@@ -83,7 +83,7 @@ namespace dials { namespace algorithms {
      */
     FloatType variance() const {
       FloatType Is = intensity();
-      FloatType Ib = sum_b_;
+      FloatType Ib = (FloatType)sum_b_;
       FloatType m_n =
         n_background_ > 0 ? (FloatType)n_signal_ / (FloatType)n_background_ : 0.0;
       return std::abs(Is) + std::abs(Ib) * (1.0 + m_n);
@@ -93,7 +93,7 @@ namespace dials { namespace algorithms {
      * @returns The background
      */
     FloatType background() const {
-      return sum_b_;
+      return (FloatType)sum_b_;
     }
 
     /**
@@ -102,7 +102,7 @@ namespace dials { namespace algorithms {
     FloatType background_variance() const {
       FloatType m_n =
         n_background_ > 0 ? (FloatType)n_signal_ / (FloatType)n_background_ : 0.0;
-      return std::abs(sum_b_) * (1.0 + m_n);
+      return std::abs((FloatType)sum_b_) * (1.0 + m_n);
     }
 
     /**
@@ -162,8 +162,10 @@ namespace dials { namespace algorithms {
       }
     }
 
-    FloatType sum_p_;
-    FloatType sum_b_;
+    // exp48: accumulate in double, so the sums do not depend on how the
+    // compiler splits the loop into vector lanes
+    double sum_p_;
+    double sum_b_;
     std::size_t n_background_;
     std::size_t n_signal_;
     bool success_;
