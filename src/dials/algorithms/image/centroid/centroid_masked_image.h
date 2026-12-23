@@ -135,9 +135,70 @@ namespace dials { namespace algorithms {
                           const af::const_ref<FloatType, af::c_grid<3> >& background,
                           const af::const_ref<uint8_t, af::c_grid<3> >& mask,
                           uint8_t code)
-        : CentroidMaskedImage3d(select_foreground(data, background, mask, code)) {}
+        : centroid_algorithm_type(foreground_sums(data, background, mask, code)) {}
 
   private:
+    /**
+     * exp48: the sums of CentroidPoints over the selected pixels, computed
+     * straight from the shoebox in two passes without copying the pixels and
+     * coordinates out. Same pixel order and arithmetic as the copy.
+     */
+    static centroid_algorithm_type foreground_sums(
+      const af::const_ref<FloatType, af::c_grid<3> >& data,
+      const af::const_ref<FloatType, af::c_grid<3> >& background,
+      const af::const_ref<uint8_t, af::c_grid<3> >& mask,
+      uint8_t code) {
+      DIALS_ASSERT(data.accessor().all_eq(background.accessor()));
+      DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
+      typedef typename centroid_algorithm_type::sums_tag sums_tag;
+      const std::size_t nk = data.accessor()[0];
+      const std::size_t nj = data.accessor()[1];
+      const std::size_t ni = data.accessor()[2];
+      FloatType sp = 0, spsq = 0;
+      coord_type spc(0.0);
+      std::size_t count = 0;
+      for (std::size_t k = 0, n = 0; k < nk; ++k) {
+        for (std::size_t j = 0; j < nj; ++j) {
+          for (std::size_t i = 0; i < ni; ++i, ++n) {
+            FloatType value = data[n] - background[n];
+            if (((mask[n] & code) == code)
+                && ((mask[n] & dials::model::Overlapped) == 0) && (value > 0)) {
+              sp += value;
+              spsq += value * value;
+              spc += (value_type)value * coord_type(i + 0.5, j + 0.5, k + 0.5);
+              ++count;
+            }
+          }
+        }
+      }
+      coord_type zero(0.0);
+      if (count == 0) {
+        return centroid_algorithm_type(sums_tag(), 0, 0, zero, zero, zero);
+      }
+      value_type sum_pixels = (value_type)sp;
+      DIALS_ASSERT(sum_pixels > 0);
+      coord_type m = spc / sum_pixels;
+      coord_type dsq(0.0), dcross(0.0);
+      for (std::size_t k = 0, n = 0; k < nk; ++k) {
+        for (std::size_t j = 0; j < nj; ++j) {
+          for (std::size_t i = 0; i < ni; ++i, ++n) {
+            FloatType value = data[n] - background[n];
+            if (((mask[n] & code) == code)
+                && ((mask[n] & dials::model::Overlapped) == 0) && (value > 0)) {
+              coord_type c(i + 0.5, j + 0.5, k + 0.5);
+              coord_type d = c - m;
+              dsq += (value_type)value * coord_type(d[0] * d[0], d[1] * d[1], d[2] * d[2]);
+              dcross[0] += (value_type)value * d[0] * d[1];
+              dcross[1] += (value_type)value * d[0] * d[2];
+              dcross[2] += (value_type)value * d[1] * d[2];
+            }
+          }
+        }
+      }
+      return centroid_algorithm_type(
+        sums_tag(), sum_pixels, (value_type)spsq, spc, dsq, dcross);
+    }
+
     typedef std::pair<af::shared<FloatType>, af::shared<coord_type> > points_type;
 
     CentroidMaskedImage3d(const points_type& points)

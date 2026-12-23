@@ -95,6 +95,23 @@ namespace dials { namespace algorithms {
     }
 
     /** @returns The sum of the pixel counts. */
+    /**
+     * exp48: construct from sums already accumulated by the caller in the
+     * same order as the constructor above.
+     */
+    struct sums_tag {};
+    CentroidPoints(sums_tag,
+                   value_type sum_pixels,
+                   value_type sum_pixels_sq,
+                   coord_type sum_pixels_coords,
+                   coord_type sum_pixels_delta_sq,
+                   coord_type sum_pixels_delta_cross)
+        : sum_pixels_(sum_pixels),
+          sum_pixels_sq_(sum_pixels_sq),
+          sum_pixels_coords_(sum_pixels_coords),
+          sum_pixels_delta_sq_(sum_pixels_delta_sq),
+          sum_pixels_delta_cross_(sum_pixels_delta_cross) {}
+
     value_type sum_pixels() const {
       return sum_pixels_;
     }
