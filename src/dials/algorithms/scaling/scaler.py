@@ -59,7 +59,6 @@ from dials.array_family import flex
 from dials.util import tabulate
 from dials.util.observer import Subject
 from dials_scaling_ext import calc_sigmasq as cpp_calc_sigmasq
-from dials_scaling_ext import row_multiply
 
 logger = logging.getLogger("dials")
 
@@ -593,7 +592,6 @@ class SingleScaler(ScalerBase):
         n_start = 0
         all_scales = flex.double([])
         all_invsfvars = flex.double([])
-        n_param_tot = sum(c.n_params for c in self.components.values())
         for i in range(1, n_blocks + 1):  # do calc in blocks for speed/memory
             n_end = int(i * self.n_suitable_refl / n_blocks)
             block_isel = flex.size_t(range(n_start, n_end))
@@ -601,7 +599,6 @@ class SingleScaler(ScalerBase):
             scales = flex.double(block_isel.size(), 1.0)
             scales_list = []
             derivs_list = []
-            jacobian = sparse.matrix(block_isel.size(), n_param_tot)
             for component in self.components.values():
                 component.update_reflection_data(block_selections=[block_isel])
                 comp_scales, d = component.calculate_scales_and_derivatives(block_id=0)
@@ -611,17 +608,13 @@ class SingleScaler(ScalerBase):
                 scales *= comp_scales
             all_scales.extend(scales)
             if calc_cov and self.var_cov_matrix.non_zeroes > 0:
-                n_cumulative_param = 0
-                for j, component in enumerate(self.components):
-                    d_block = derivs_list[j]
-                    n_param = self.components[component].n_params
-                    for k, component_2 in enumerate(self.components):
-                        if component_2 != component:
-                            d_block = row_multiply(d_block, scales_list[k])
-                    jacobian.assign_block(d_block, 0, n_cumulative_param)
-                    n_cumulative_param += n_param
                 all_invsfvars.extend(
-                    cpp_calc_sigmasq(jacobian.transpose(), self._var_cov_matrix)
+                    cpp_calc_sigmasq(
+                        derivs_list,
+                        scales_list,
+                        [c.n_params for c in self.components.values()],
+                        self._var_cov_matrix,
+                    )
                 )
         scaled_isel = self.suitable_refl_for_scaling_sel.iselection()
         self.reflection_table["inverse_scale_factor"].set_selected(
@@ -1782,25 +1775,11 @@ class NullScaler(ScalerBase):
 
 def calc_sf_variances(components, var_cov):
     """Calculate the variances of the inverse scales."""
-    # note - can we do this calculation blockwise as well - takes quite a bit of memory?
-    n_param = 0
-    for component in components:
-        n_param += components[component].n_params
-        n_refl = sum(components[component].n_refl)  # should all be same
-    jacobian = sparse.matrix(n_refl, n_param)
-    n_cumulative_param = 0
     scales_list = []
     derivs_list = []
     for component in components:
         s, d = components[component].calculate_scales_and_derivatives(block_id=0)
         scales_list.append(s)
         derivs_list.append(d)
-    for i, component in enumerate(components):
-        d_block = derivs_list[i]
-        n_param = components[component].n_params
-        for j, component_2 in enumerate(components):
-            if component_2 != component:
-                d_block = row_multiply(d_block, scales_list[j])
-        jacobian.assign_block(d_block, 0, n_cumulative_param)
-        n_cumulative_param += n_param
-    return cpp_calc_sigmasq(jacobian.transpose(), var_cov)
+    n_params = [c.n_params for c in components.values()]
+    return cpp_calc_sigmasq(derivs_list, scales_list, n_params, var_cov)

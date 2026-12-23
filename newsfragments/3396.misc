@@ -1,0 +1,2 @@
+Scaling: speed up computation of the inverse scale factor variances by moving
+the whole computation into c++. Saved ~10% wall time on a scaling benchmark.

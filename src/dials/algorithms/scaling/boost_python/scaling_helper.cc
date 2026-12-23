@@ -56,7 +56,9 @@ namespace dials_scaling { namespace boost_python {
   }
 
   void export_calc_sigmasq() {
-    def("calc_sigmasq", &calc_sigmasq, (arg("jacobian_transpose"), arg("var_cov")));
+    def("calc_sigmasq",
+        &calc_sigmasq,
+        (arg("derivatives"), arg("scales"), arg("n_params"), arg("var_cov")));
   }
 
   void export_row_multiply() {
