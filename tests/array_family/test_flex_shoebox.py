@@ -125,6 +125,35 @@ def test_count_mask_values():
     assert shoebox.count_mask_values(value) == num
 
 
+def test_count_mask_values_multi():
+    from dials.array_family import flex
+    from dials.model.data import Shoebox
+
+    shoebox = flex.shoebox(10)
+    for i in range(10):
+        x0, y0, z0 = (random.randint(0, 90) for _ in range(3))
+        shoebox[i] = Shoebox(
+            (
+                x0,
+                x0 + random.randint(1, 10),
+                y0,
+                y0 + random.randint(1, 10),
+                z0,
+                z0 + random.randint(1, 10),
+            )
+        )
+        shoebox[i].allocate_data()
+        shoebox[i].allocate_background()
+        for j in range(len(shoebox[i].mask)):
+            shoebox[i].mask[j] = random.randint(0, 63)
+
+    codes = [1, 2, 4, 1 | 2, 1 | 4, 1 | 2 | 16]
+    counts = shoebox.count_mask_values_multi(codes)
+    assert len(counts) == len(codes)
+    for code, count in zip(codes, counts):
+        assert list(count) == list(shoebox.count_mask_values(code))
+
+
 def test_peak_coordinates_unique_maximum():
     from dials.array_family import flex
     from dials.model.data import Shoebox
