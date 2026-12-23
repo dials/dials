@@ -1,0 +1,1 @@
+``dials.refine``: the parameter ESDs are calculated once after Levenberg-Marquardt refinement, not twice.
