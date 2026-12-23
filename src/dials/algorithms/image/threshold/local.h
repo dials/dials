@@ -1300,11 +1300,7 @@ namespace dials { namespace algorithms {
 
       // Compute the eroded mask
       for (std::size_t k = 0; k < dst.size(); ++k) {
-        if (mask[k]) {
-          dst[k] = !(dst[k] && distance[k] >= erosion_distance);
-        } else {
-          dst[k] = false;
-        }
+        dst[k] = mask[k] & !(dst[k] & (distance[k] >= erosion_distance));
       }
     }
 
