@@ -44,8 +44,8 @@ refinery
     .type = choice
 
   max_iterations = None
-    .help = "Maximum number of iterations in refinement before termination."
-            "None implies the engine supplies its own default."
+    .help = "Maximum number of accepted iterations in refinement before"
+            "termination. None implies the engine supplies its own default."
     .type = int(value_min=1)
 
   log = None
@@ -273,7 +273,9 @@ class Refinery:
         )
         self.history.set_last_cell("objective", self._f)
         if "gradient" in self.history:
-            self.history.set_last_cell("gradient", self._g)
+            self.history.set_last_cell(
+                "gradient", list(self._g) if self._g is not None else None
+            )
         if "parameter_correlation" in self.history and self._jacobian is not None:
             resid_names = [s.replace("RMSD_", "") for s in self._target.rmsd_names]
             # split Jacobian into dense matrix blocks corresponding to each residual
@@ -486,16 +488,31 @@ class Refinery:
         """Calculate the structure of the Jacobian matrix and output as a table for
         display"""
         result = []
+        # Note: if self._jacobian holds a constrained Jacobian, nc < len(p_names)
+        # and labels can be misaligned.
         p_names = self._parameters.get_param_names()
-        for name, col in zip(p_names, self._jacobian.cols()):
-            result.append(
-                {
-                    "parameter": name,
-                    "nrows": col.size,
-                    "structural_zeroes": (col.size - col.non_zeroes),
-                    "all_zeroes": ((col.as_dense_vector() == 0.0).count(True)),
-                }
-            )
+        if isinstance(self._jacobian, sparse.matrix):
+            for name, col in zip(p_names, self._jacobian.cols()):
+                result.append(
+                    {
+                        "parameter": name,
+                        "nrows": col.size,
+                        "structural_zeroes": (col.size - col.non_zeroes),
+                        "all_zeroes": ((col.as_dense_vector() == 0.0).count(True)),
+                    }
+                )
+        else:
+            nr, nc = self._jacobian.all()
+            for idx, name in enumerate(p_names[:nc]):
+                col = self._jacobian.matrix_copy_column(idx)
+                result.append(
+                    {
+                        "parameter": name,
+                        "nrows": nr,
+                        "structural_zeroes": 0,
+                        "all_zeroes": (col == 0.0).count(True),
+                    }
+                )
         return result
 
 
@@ -518,8 +535,10 @@ class AdaptLbfgs(Refinery):
         )
 
         self._log_string = StringIO
+        self._last_evaluated_x = None
 
     def compute_functional_and_gradients(self):
+        self._last_evaluated_x = self.x.deep_copy()
         L, dL_dp, _ = self.compute_functional_gradients_and_curvatures()
         self._f = L
         self._g = dL_dp
@@ -600,6 +619,8 @@ class AdaptLbfgs(Refinery):
             termination_params=self._termination_params,
             log=ref_log,
         )
+        if self._last_evaluated_x is None or not self.x.all_eq(self._last_evaluated_x):
+            self.prepare_for_step()
 
         log = ref_log.getvalue()
         if self._log:
@@ -634,6 +655,7 @@ class LBFGScurvs(AdaptLbfgs):
         return self.run_lbfgs(curvatures=True)
 
     def compute_functional_gradients_diag(self):
+        self._last_evaluated_x = self.x.deep_copy()
         L, dL_dp, curvs = self.compute_functional_gradients_and_curvatures()
         self._f = L
         self._g = dL_dp
@@ -686,6 +708,14 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
 
     def parameter_vector_norm(self):
         return self.x.norm()
+
+    @property
+    def dof(self) -> int:
+        return int(self.n_equations) - len(self.x)
+
+    def chi_sq(self) -> float:
+        dof = self.dof
+        return 2.0 * self.objective() / dof if dof > 0 else float("inf")
 
     def build_up(self, objective_only=False):
         """Build the normal equations from the current predictions. These are
@@ -800,10 +830,9 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def calculate_esds(self):
         """Calculate ESDs of parameters"""
 
-        # it is possible to get here with zero steps taken by the minimiser. For
-        # example by failing for the MAX_TRIAL_ITERATIONS reason before any forward
-        # steps are taken with the LevMar engine. If so the below is invalid,
-        # so return early
+        # it is possible to get here with zero steps recorded in the journal (for
+        # example when refinement terminates early for DOF_TOO_LOW). If so the
+        # below is invalid, so return early
         if self.history.get_nrows() == 0:
             return None
 
@@ -870,6 +899,14 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
         # adopt any overrides of the defaults above
         libtbx.adopt_optional_init_args(self, kwds)
 
+    def had_too_small_a_step(self):
+        eps_2 = self.step_threshold
+        if eps_2 is None:
+            return False
+        x = self.history["parameter_vector_norm"][-1]
+        h = self.history["solution_norm"][-1]
+        return h <= eps_2 * (x + eps_2)
+
     def run(self):
         self.n_iterations = 0
 
@@ -895,6 +932,8 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
 
             # solve the normal equations
             self.solve()
+            prev_cf = self.cf
+            self.set_cholesky_factor()
 
             # standard journalling
             self.update_journal()
@@ -908,11 +947,21 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
 
             # extra journalling post solve
             if "solution" in self.history:
-                self.history.set_last_cell("solution", self.actual.step().deep_copy())
+                self.history.set_last_cell("solution", list(self.step()))
             self.history.set_last_cell("solution_norm", self.step().norm())
             self.history.set_last_cell("reduced_chi_squared", self.chi_sq())
 
             # test termination criteria
+            if self.test_objective_increasing_but_not_nref():
+                self.history.reason_for_termination = OBJECTIVE_INCREASE
+                if self.step_backward():
+                    self.history.del_last_row()
+                    self.cf = prev_cf
+                    self.history.reason_for_termination += (
+                        ". Parameters set back one step"
+                    )
+                break
+
             if self.test_for_termination():
                 self.history.reason_for_termination = TARGET_ACHIEVED
                 break
@@ -925,14 +974,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
                 self.history.reason_for_termination = STEP_TOO_SMALL
                 break
 
-            if self.test_objective_increasing_but_not_nref():
-                self.history.reason_for_termination = OBJECTIVE_INCREASE
-                if self.step_backward():
-                    self.history.reason_for_termination += (
-                        ". Parameters set back one step"
-                    )
-                break
-
             if self.n_iterations == self._max_iterations:
                 self.history.reason_for_termination = MAX_ITERATIONS
                 break
@@ -942,7 +983,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
             self.n_iterations += 1
             self.build_up()
 
-        self.set_cholesky_factor()
         self.calculate_esds()
 
 
@@ -968,7 +1008,7 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
     def add_constant_to_diagonal(self, mu):
         """Add the constant value mu to the diagonal of the normal matrix"""
         a = self.normal_matrix_packed_u()
-        a.matrix_packed_u_diagonal_add_in_place(self.mu)
+        a.matrix_packed_u_diagonal_add_in_place(mu)
 
     def report_progress(self, objective):
         """Callback within the refinement main loop that can be overridden to
@@ -1009,6 +1049,10 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             return
 
         self.setup_mu()
+        accepted_cf = None
+        accepted_mu = None
+        accepted_step_norm = 0.0
+        accepted_step = None
 
         while True:
             # set functional and gradients for the step
@@ -1030,6 +1074,13 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             # it here ensures the normal equations are solved (cholesky_factor_packed_u
             # can only be called if that is the case)
             self.set_cholesky_factor()
+            if nu == 2:
+                accepted_cf = self.cf
+                accepted_mu = self.mu
+                accepted_step_norm = self.step().norm()
+                accepted_step = (
+                    list(self.step()) if "solution" in self.history else None
+                )
 
             # standard journalling
             self.update_journal()
@@ -1045,7 +1096,7 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
             self.history.set_last_cell("mu", self.mu)
             self.history.set_last_cell("nu", nu)
             if "solution" in self.history:
-                self.history.set_last_cell("solution", self.actual.step().deep_copy())
+                self.history.set_last_cell("solution", list(self.step()))
             self.history.set_last_cell("solution_norm", self.step().norm())
             self.history.set_last_cell("reduced_chi_squared", self.chi_sq())
 
@@ -1069,21 +1120,27 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
                 self.history.reason_for_termination = OBJECTIVE_FLAT
                 break
             self.step_forward()
-            self.n_iterations += 1
             self.build_up(objective_only=True)
             objective_new = self.objective()
             self.report_progress(objective_new)
             actual_decrease = self._f - objective_new
             rho = actual_decrease / expected_decrease
             if rho > 0:
+                self.n_iterations += 1
                 self.mu *= max(1 / 3, 1 - (2 * rho - 1) ** 3)
                 nu = 2
             else:
                 self.step_backward()
-                self.history.del_last_row()
                 if nu >= 8192:
+                    self.cf = accepted_cf
+                    self.history.set_last_cell("mu", accepted_mu)
+                    self.history.set_last_cell("nu", 2)
+                    self.history.set_last_cell("solution_norm", accepted_step_norm)
+                    if "solution" in self.history:
+                        self.history.set_last_cell("solution", accepted_step)
                     self.history.reason_for_termination = MAX_TRIAL_ITERATIONS
                     break
+                self.history.del_last_row()
                 self.mu *= nu
                 nu *= 2
 

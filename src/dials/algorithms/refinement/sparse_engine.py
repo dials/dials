@@ -61,6 +61,17 @@ class AdaptLstbxSparse(DisableMPmixin, AdaptLstbxBase, non_linear_ls_eigen_wrapp
 
         non_linear_ls_eigen_wrapper.__init__(self, n_parameters=len(self.x))
 
+    def solve(self):
+        # Ensure the Eigen normal matrix is formed (idempotent; no-op if already done)
+        non_linear_ls_eigen_wrapper.add_constant_to_diagonal(self, 0.0)
+        super().solve()
+
+    def set_cholesky_factor(self):
+        """Override that disables this method of the base AdaptLstbx. For
+        sparse, large matrices this is numerically unstable; not to mention it
+        is not implemented for the Eigen wrapper"""
+        pass
+
 
 class GaussNewtonIterations(AdaptLstbxSparse, GaussNewtonIterationsBase):
     """Refinery implementation, using lstbx Gauss Newton iterations"""
@@ -97,12 +108,6 @@ class SparseLevenbergMarquardtIterations(
 ):
     """Levenberg Marquardt with Sparse matrix algebra"""
 
-    def set_cholesky_factor(self):
-        """Override that disables this method of the base AdaptLstbx. For
-        sparse, large matrices this is numerically unstable; not to mention it
-        is not implemented for the Eigen wrapper"""
-        pass
-
     def setup_mu(self):
         """Override that works with the Eigen wrapper"""
         a_diag = self.get_normal_matrix_diagonal()
@@ -110,7 +115,7 @@ class SparseLevenbergMarquardtIterations(
 
     def add_constant_to_diagonal(self, mu):
         """Delegate to the method of non_linear_ls_eigen_wrapper"""
-        non_linear_ls_eigen_wrapper.add_constant_to_diagonal(self, self.mu)
+        non_linear_ls_eigen_wrapper.add_constant_to_diagonal(self, mu)
 
     def report_progress(self, objective):
         """Override for the Eigen wrapper to provide live feedback of progress
@@ -131,5 +136,6 @@ class SparseLevenbergMarquardtIterations(
         # no attempt here to calculate esd's based on the variance covariance
         # matrix.
 
-        logger.info(self.get_eigen_summary())
+        if self.solved():
+            logger.info(self.get_eigen_summary())
         return
