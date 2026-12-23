@@ -20,6 +20,10 @@ namespace dials { namespace algorithms { namespace boost_python {
   void local_threshold_suite() {
     def("niblack", &niblack<FloatType>, (arg("image"), arg("size"), arg("n_sigma")));
 
+    def("lookup_threshold",
+        &lookup_threshold<FloatType>,
+        (arg("image"), arg("mask"), arg("lookup"), arg("threshold")));
+
     def(
       "sauvola", &sauvola<FloatType>, (arg("image"), arg("size"), arg("k"), arg("r")));
 

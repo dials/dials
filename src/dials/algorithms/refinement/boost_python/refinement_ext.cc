@@ -15,6 +15,8 @@ namespace dials { namespace refinement { namespace boost_python {
   void export_gaussian_smoother();
   void export_gaussian_smoother_2D();
   void export_gaussian_smoother_3D();
+  void export_xyphi_gradients();
+  void export_sparse_jacobian();
 
   BOOST_PYTHON_MODULE(dials_refinement_helpers_ext) {
     export_parameterisation_helpers();
@@ -26,5 +28,7 @@ namespace dials { namespace refinement { namespace boost_python {
     export_gaussian_smoother();
     export_gaussian_smoother_2D();
     export_gaussian_smoother_3D();
+    export_xyphi_gradients();
+    export_sparse_jacobian();
   }
 }}}  // namespace dials::refinement::boost_python

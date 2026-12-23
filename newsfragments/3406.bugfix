@@ -1,0 +1,1 @@
+``dials.refine``: Reflections are no longer reported as both excluded from and used in refinement after more than one macrocycle, e.g. with the default static then scan-varying refinement.

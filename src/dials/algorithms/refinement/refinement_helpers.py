@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 import math
 import random
+import re
 
 import scitbx.matrix
 from scitbx.array_family import flex
 
+from dials.algorithms.refinement import DialsRefineConfigError
 from dials_refinement_helpers_ext import CrystalOrientationCompose as xloc_cpp
 from dials_refinement_helpers_ext import PanelGroupCompose as pgc_cpp
 from dials_refinement_helpers_ext import dR_from_axis_and_angle as dR_cpp
@@ -32,6 +34,12 @@ def ordinal_number(array_index=None, cardinal_number=None):
     return str(i) + {1: "st", 2: "nd", 3: "rd"}.get(
         4 if 10 <= i % 100 < 20 else i % 10, "th"
     )
+
+
+def ordered_oscillation_range(scan, deg: bool = False) -> tuple[float, float]:
+    """Return scan.get_oscillation_range(deg=deg) ordered as (low, high)."""
+    a, b = scan.get_oscillation_range(deg=deg)
+    return (a, b) if a <= b else (b, a)
 
 
 class PanelGroupCompose(pgc_cpp):
@@ -247,18 +255,26 @@ def string_sel(l, full_names, prefix=""):
 
     # expand elements of the list that are comma separated strings and remove
     # braces/brackets
-    l = (s.strip("(){}[]") for e in l for s in str(e).split(","))
+    l = (s.strip().strip("(){}[]").strip() for e in l for s in str(e).split(","))
     l = (e for e in l if e != "")
     for e in l:
         try:
             i = int(e)
-            sel[i] = True
-            continue
         except ValueError:
             pass
-        except IndexError:
-            pass
-        sel = [True if e in name else s for (name, s) in zip(full_names, sel)]
+        else:
+            if not 0 <= i < len(sel):
+                target = f" for {prefix}" if prefix else ""
+                raise DialsRefineConfigError(
+                    f"Parameter index {i} out of range{target} "
+                    f"({len(sel)} parameters: {', '.join(full_names)})"
+                )
+            sel[i] = True
+            continue
+        pattern = re.compile(re.escape(e) + (r"(?![0-9])" if e[-1].isdigit() else ""))
+        sel = [
+            True if pattern.search(name) else s for (name, s) in zip(full_names, sel)
+        ]
 
     return sel
 

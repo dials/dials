@@ -44,10 +44,6 @@ namespace dials { namespace algorithms {
     scitbx::af::shared<double> get_medians() {
       scitbx::af::shared<double> median;
       for (std::size_t i = 0; i < n_bins_; i++) {
-        if (!is_sorted[i]) {
-          std::sort(binned_values[i].begin(), binned_values[i].end());
-          is_sorted[i] = true;
-        }
         std::size_t n = binned_values[i].size();
 
         if (n == 0)
@@ -58,11 +54,13 @@ namespace dials { namespace algorithms {
           median.push_back((binned_values[i][0] + binned_values[i][1]) / 2);
         else {
           double* const k = binned_values[i].begin() + n / 2;
+          std::nth_element(binned_values[i].begin(), k, binned_values[i].end());
           if (n % 2)
             median.push_back(*k);
           else {
-            double* const k1 = binned_values[i].begin() + n / 2 - 1;
-            median.push_back((*k + *k1) / 2);
+            // The next lower value is the largest one left of the partition
+            double k1 = *std::max_element(binned_values[i].begin(), k);
+            median.push_back((*k + k1) / 2);
           }
         }
       }
@@ -73,11 +71,9 @@ namespace dials { namespace algorithms {
       // https://stackoverflow.com/questions/11964552/finding-quartiles
       scitbx::af::shared<double> iqr;
       for (std::size_t i = 0; i < n_bins_; i++) {
-        if (!is_sorted[i]) {
-          std::sort(binned_values[i].begin(), binned_values[i].end());
-          is_sorted[i] = true;
-        }
         std::size_t n = binned_values[i].size();
+        double* const v = binned_values[i].begin();
+        double* const end = binned_values[i].end();
 
         if (n == 0)
           iqr.push_back(0);
@@ -88,17 +84,23 @@ namespace dials { namespace algorithms {
           double id = (n - 1) * 0.25;
           std::size_t lo = floor(id);
           std::size_t hi = ceil(id);
-          double qs = binned_values[i][lo];
+          std::nth_element(v, v + lo, end);
+          double qs = v[lo];
           double h = (id - lo);
-          double q1 = (1.0 - h) * qs + h * binned_values[i][hi];
+          // The next higher value is the smallest one right of the partition
+          double q1 =
+            (1.0 - h) * qs + h * (hi == lo ? qs : *std::min_element(v + hi, end));
 
           // q3
           id = (n - 1) * 0.75;
           lo = floor(id);
           hi = ceil(id);
-          qs = binned_values[i][lo];
+          std::nth_element(v, v + lo, end);
+          qs = v[lo];
           h = (id - lo);
-          double q3 = (1.0 - h) * qs + h * binned_values[i][hi];
+          // The next higher value is the smallest one right of the partition
+          double q3 =
+            (1.0 - h) * qs + h * (hi == lo ? qs : *std::min_element(v + hi, end));
 
           iqr.push_back(q3 - q1);
         }

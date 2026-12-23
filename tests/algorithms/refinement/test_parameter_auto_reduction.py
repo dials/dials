@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
+from copy import deepcopy
+
 import pytest
 
-from dxtbx.model import Detector
+from dxtbx.model import Detector, ExperimentList
 
 from dials.algorithms.refinement import DialsRefineConfigError
 from dials.algorithms.refinement.parameterisation.autoreduce import AutoReduce
@@ -11,19 +14,32 @@ from dials.algorithms.refinement.parameterisation.autoreduce import (
 )
 from dials.algorithms.refinement.parameterisation.detector_parameters import (
     DetectorParameterisationMultiPanel,
+    DetectorParameterisationSinglePanel,
 )
 from dials.algorithms.refinement.parameterisation.prediction_parameters_stills import (
     StillsPredictionParameterisation,
 )
+from dials.algorithms.refinement.parameterisation.scan_varying_crystal_parameters import (
+    ScanVaryingCrystalOrientationParameterisation,
+    ScanVaryingCrystalUnitCellParameterisation,
+)
+from dials.algorithms.refinement.parameterisation.scan_varying_prediction_parameters import (
+    ScanVaryingPredictionParameterisation,
+)
 from dials.algorithms.refinement.prediction.managed_predictors import (
+    ScansExperimentsPredictor,
     StillsExperimentsPredictor,
 )
-from dials.algorithms.refinement.reflection_manager import ReflectionManagerFactory
+from dials.algorithms.refinement.reflection_manager import (
+    BlockCalculator,
+    ReflectionManagerFactory,
+)
 from dials.algorithms.refinement.reflection_manager import (
     phil_scope as refman_phil_scope,
 )
 
 from .test_multi_panel_detector_parameterisation import make_panel_in_array
+from .test_scan_varying_prediction_parameters import _Test as _SVTest
 from .test_stills_prediction_parameters import _Test
 
 
@@ -217,3 +233,136 @@ def test_ignore(tc):
     assert xl_ori_params[0].num_free() == n_xlo
     assert xl_uc_params[0].num_free() == n_xluc
     assert len(tc.refman.get_matches()) == 823
+
+
+def _make_two_crystal_sv_case(xlo1_intervals: int = 1):
+    sv = _SVTest()
+    sv.create_models()
+    refs0 = sv.generate_reflections()
+    # Experiment 1 has only 1 reflection -> under-determined for min_nref_per_parameter=3
+    exp1 = deepcopy(sv.experiments[0])
+    expts = ExperimentList([sv.experiments[0], exp1])
+    refs1 = deepcopy(refs0[:1])
+    refs1["id"] = refs1["id"] + 1
+    all_refs = deepcopy(refs0)
+    all_refs.extend(refs1)
+    ScansExperimentsPredictor(expts)(all_refs)
+
+    rm_params = refman_phil_scope.extract()
+    rm_params.outlier.algorithm = "null"
+    refman = ReflectionManagerFactory.from_parameters_reflections_experiments(
+        rm_params, all_refs, expts
+    )
+    refman.finalise()
+    BlockCalculator(expts, refman.get_obs()).per_width(2.0, deg=True)
+
+    ar = expts[0].scan.get_array_range()
+    det_p = DetectorParameterisationSinglePanel(
+        expts[0].detector, experiment_ids=[0, 1]
+    )
+    det_p.model_identifier = "Detector1"
+    xlo1 = ScanVaryingCrystalOrientationParameterisation(
+        expts[0].crystal, ar, xlo1_intervals, experiment_ids=[0]
+    )
+    xlo1.model_identifier = "Crystal1"
+    xlo2 = ScanVaryingCrystalOrientationParameterisation(
+        expts[1].crystal, ar, 1, experiment_ids=[1]
+    )
+    xlo2.model_identifier = "Crystal2"
+    xluc1 = ScanVaryingCrystalUnitCellParameterisation(
+        expts[0].crystal, ar, 1, experiment_ids=[0]
+    )
+    xluc1.model_identifier = "Crystal1"
+    xluc2 = ScanVaryingCrystalUnitCellParameterisation(
+        expts[1].crystal, ar, 1, experiment_ids=[1]
+    )
+    xluc2.model_identifier = "Crystal2"
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        expts,
+        detector_parameterisations=[det_p],
+        xl_orientation_parameterisations=[xlo1, xlo2],
+        xl_unit_cell_parameterisations=[xluc1, xluc2],
+    )
+    return refman, pred_param, det_p, xlo1, xlo2, xluc1, xluc2
+
+
+def test_scan_varying_auto_reduce_fix(caplog):
+    """AutoReduce.check_and_fix fixes scan-varying parameter sets without leaving
+    0-free-parameter models broken during subsequent gradient calculation."""
+    refman, pred_param, _, xlo1, xlo2, xluc1, xluc2 = _make_two_crystal_sv_case()
+    n_obs_before = len(refman.get_obs())
+    options = ar_phil_scope.extract()
+    options.min_nref_per_parameter = 3
+    ar = AutoReduce(options, pred_param=pred_param, reflection_manager=refman)
+    with caplog.at_level(logging.WARNING):
+        ar.check_and_fix()
+
+    assert "entire parameter set(s)" in caplog.text
+    assert "Crystal2Phi1" in caplog.text
+    assert xlo1.num_free() > 0 and xluc1.num_free() > 0
+    assert xlo2.num_free() == 0 and xluc2.num_free() == 0
+    assert len(refman.get_obs()) == n_obs_before
+    # Verify get_gradients does not raise TypeError on 0-free-parameter SV models
+    pred_param.compose(refman.get_obs())
+    grads = pred_param.get_gradients(refman.get_obs())
+    assert len(grads) == len(pred_param)
+
+
+def test_scan_varying_auto_reduce_remove(caplog):
+    """AutoReduce.check_and_remove terminates cleanly, removes under-determined
+    reflections, and refreshes param_names across iterations."""
+    refman, pred_param, _, _, xlo2, _, xluc2 = _make_two_crystal_sv_case()
+    n_obs_before = len(refman.get_obs())
+    options = ar_phil_scope.extract()
+    options.min_nref_per_parameter = 3
+    ar = AutoReduce(options, pred_param=pred_param, reflection_manager=refman)
+    with caplog.at_level(logging.WARNING):
+        ar.check_and_remove()
+
+    assert "entire parameter set(s)" in caplog.text
+    assert xlo2.num_free() == 0 and xluc2.num_free() == 0
+    assert len(refman.get_obs()) == n_obs_before - 1
+    assert ar.param_names == pred_param.get_param_names()
+    assert all("Crystal2" not in name for name in ar.param_names)
+
+
+def test_scan_varying_auto_reduce_fixes_whole_set_when_one_sample_underdetermined(
+    caplog,
+):
+    """When only an edge sample of a scan-varying parameter set falls below
+    min_nref_per_parameter (while interior samples exceed it), the whole set is
+    fixed (`any` semantics rather than `all`) while well-determined sets stay free."""
+    refman, pred_param, det_p, xlo1, xlo2, xluc1, xluc2 = _make_two_crystal_sv_case(
+        xlo1_intervals=5
+    )
+    probe_opts = ar_phil_scope.extract()
+    probe = AutoReduce(probe_opts, pred_param=pred_param, reflection_manager=refman)
+    counts = list(probe._nref_per_param())
+    names = probe.param_names
+
+    xlo1_phi1_counts = [
+        c for n, c in zip(names, counts) if n.startswith("Crystal1Phi1_sample")
+    ]
+    xluc1_counts = [
+        c for n, c in zip(names, counts) if n.startswith("Crystal1g_param_")
+    ]
+    min_phi1, max_phi1 = min(xlo1_phi1_counts), max(xlo1_phi1_counts)
+    assert min_phi1 < max_phi1
+    threshold = min_phi1 + 1
+    assert threshold <= max_phi1
+    assert threshold <= min(xluc1_counts)
+
+    options = ar_phil_scope.extract()
+    options.min_nref_per_parameter = threshold
+    ar = AutoReduce(options, pred_param=pred_param, reflection_manager=refman)
+    with caplog.at_level(logging.WARNING):
+        ar.check_and_fix()
+
+    # Some samples of xlo1 were >= threshold, yet the entire xlo1 orientation sets are fixed
+    assert xlo1.num_free() == 0
+    # xluc1 (1 interval, all samples >= threshold) and static det_p remain completely free
+    assert xluc1.num_free() > 0
+    assert det_p.num_free() == 6
+    assert xlo2.num_free() == 0 and xluc2.num_free() == 0
+    assert "Crystal1Phi1" in caplog.text

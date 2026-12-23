@@ -8,6 +8,7 @@ import math
 import random
 
 import libtbx
+from dxtbx.model import Scan
 from dxtbx.model.experiment_list import ExperimentList
 from libtbx.phil import parse
 from scitbx import matrix
@@ -21,6 +22,7 @@ from dials.algorithms.refinement.outlier_detection.outlier_base import (
 )
 from dials.algorithms.refinement.refinement_helpers import (
     calculate_frame_numbers,
+    ordered_oscillation_range,
     set_obs_s1,
 )
 from dials.array_family import flex
@@ -153,14 +155,9 @@ class BlockCalculator:
             nblocks = int(abs(stop - start) / width) + 1
             # ensure width has the right sign and is wide enough that all reflections
             # get assigned a block
-            if stop > start:
-                _width = width + 1e-11
-            elif stop == start:
-                _width = 1e-11
-            else:
-                _width = -width + 1e-11
-
-            half_width = width * (0.5 - 1e-11)  # ensure round down behaviour
+            sign = -1.0 if stop < start else 1.0
+            _width = 1e-11 if stop == start else sign * (width + 1e-11)
+            half_width = sign * width * (0.5 - 1e-11)  # ensure round down behaviour
 
             block_starts = [start + n * _width for n in range(nblocks)]
             block_centres = [
@@ -169,9 +166,8 @@ class BlockCalculator:
             ]
 
             for b_num, (b_start, b_cent) in enumerate(zip(block_starts, block_centres)):
-                sub_isel = isel.select(
-                    (b_start <= exp_phi) & (exp_phi <= (b_start + _width))
-                )
+                low, high = sorted((b_start, b_start + _width))
+                sub_isel = isel.select((low <= exp_phi) & (exp_phi <= high))
                 self._reflections["block"].set_selected(sub_isel, b_num)
                 self._reflections["block_centre"].set_selected(sub_isel, b_cent)
 
@@ -566,10 +562,12 @@ class ReflectionManager:
         ]
         self._s0vecs = [matrix.col(e.beam.get_s0()) for e in self._experiments]
 
-        # unset the refinement flags (creates flags field if needed)
+        # unset the refinement flags (creates flags field if needed). Exclusion is
+        # recalculated below, so clear any left over from an earlier macrocycle.
         reflections.unset_flags(
             flex.size_t_range(len(reflections)),
-            flex.reflection_table.flags.used_in_refinement,
+            flex.reflection_table.flags.used_in_refinement
+            | flex.reflection_table.flags.excluded_for_refinement,
         )
 
         # check that the observed beam vectors are stored: if not, compute them
@@ -766,7 +764,19 @@ class ReflectionManager:
             passed1 = p_vol > self._close_to_spindle_cutoff
 
             # second test: reject reflections that lie outside the scan range
-            passed2 = exp.scan.is_angle_valid(phi, deg=False)
+            if exp.scan.get_oscillation(deg=False)[1] >= 0:
+                passed2 = exp.scan.is_angle_valid(phi, deg=False)
+            else:
+                # TODO: remove this forward-Scan wrapper once dxtbx Scan.is_angle_valid
+                # orders reverse oscillation ranges internally.
+                osc_low, osc_high = ordered_oscillation_range(exp.scan, deg=False)
+                span = osc_high - osc_low
+                # Guard against floating-point subtraction leaving osc_low + span
+                # 1 ULP below osc_high (which would reject angles right at osc_high).
+                if osc_low + span < osc_high:
+                    span = math.nextafter(span, math.inf)
+                fwd_scan = Scan((1, 1), (osc_low, span), deg=False)
+                passed2 = fwd_scan.is_angle_valid(phi, deg=False)
 
             # sanity check to catch a mutilated scan that does not make sense
             if passed2.count(True) == 0:
@@ -781,10 +791,11 @@ class ReflectionManager:
             # third test: reject reflections close to the centres of the first and
             # last images in the scan
             if self._scan_margin > 0.0:
-                edge1, edge2 = (e + 0.5 for e in exp.scan.get_image_range())
-                edge1 = exp.scan.get_angle_from_image_index(edge1, deg=False)
+                edge1, edge2 = sorted(
+                    exp.scan.get_angle_from_image_index(e + 0.5, deg=False)
+                    for e in exp.scan.get_image_range()
+                )
                 edge1 += self._scan_margin
-                edge2 = exp.scan.get_angle_from_image_index(edge2, deg=False)
                 edge2 -= self._scan_margin
                 passed3 = (edge1 <= phi) & (phi <= edge2)
 
@@ -1053,10 +1064,12 @@ class LaueReflectionManager(ReflectionManager):
             matrix.col(g.get_rotation_axis()) if g else None for g in goniometers
         ]
 
-        # unset the refinement flags (creates flags field if needed)
+        # unset the refinement flags (creates flags field if needed). Exclusion is
+        # recalculated below, so clear any left over from an earlier macrocycle.
         reflections.unset_flags(
             flex.size_t_range(len(reflections)),
-            flex.reflection_table.flags.used_in_refinement,
+            flex.reflection_table.flags.used_in_refinement
+            | flex.reflection_table.flags.excluded_for_refinement,
         )
 
         # check that the observed beam vectors are stored: if not, compute them

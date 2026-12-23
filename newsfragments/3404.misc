@@ -1,0 +1,1 @@
+``dials.refine``: build the sparse Jacobian directly from the gradients, which makes scan-varying and multi-experiment refinement faster and use less memory.

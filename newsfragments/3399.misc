@@ -1,0 +1,2 @@
+Scaling performance: speed up some array operations. ~5% performance gain
+on the 8BXT benchmark from dials/dials#3360.
