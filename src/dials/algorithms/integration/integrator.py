@@ -367,8 +367,8 @@ class Parameters:
         """
 
         def __init__(self):
-            self.sigma_b_multiplier = 1.0
-            self.min_added_volume = 3600
+            self.sigma_b_multiplier = 2.0
+            self.min_added_volume = 4400
             self.margin_range = (3, 16)
             self.background_region_method = "min_added_volume"
 
@@ -463,6 +463,7 @@ class Parameters:
         result.bbox.sigma_b_multiplier = params.bbox.sigma_b_multiplier
         result.bbox.min_added_volume = params.bbox.min_added_volume
         result.bbox.margin_range = params.bbox.margin_range
+        result.bbox.background_region_method = params.bbox.background_region_method
 
         # Set the frame slicing parameter
         result.frame_slice_shoeboxes = params.frame_slice_shoeboxes

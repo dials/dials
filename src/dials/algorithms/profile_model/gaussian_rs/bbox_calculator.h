@@ -412,13 +412,13 @@ namespace dials { namespace algorithms { namespace profile_model {
      * @param margin_min        Minimum number of pixels to add to each side (default 3)
      * @param margin_max        Maximum number of pixels to add to each side (default
      * 16)
-     * @param min_added_volume  Target minimum total pixel volume (default 4096)
+     * @param min_added_volume  Minimum number of pixels to add (default 4400)
      * @returns                 New array of inflated bounding boxes
      */
     af::shared<int6> inflate_bboxes(const af::const_ref<int6>& bbox,
                                     int margin_min = 3,
                                     int margin_max = 16,
-                                    int min_added_volume = 3600) {
+                                    int min_added_volume = 4400) {
       DIALS_ASSERT(margin_min >= 0);
       DIALS_ASSERT(margin_max >= margin_min);
       DIALS_ASSERT(min_added_volume > 0);
