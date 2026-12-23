@@ -254,6 +254,8 @@ class TwoThetaPredictionParameterisation(PredictionParameterisation):
         """Loop over all crystal unit cell parameterisations, calculate gradients
         and extend the results"""
 
+        # NB: writes directly into dict entries; update if a sparse two-theta
+        # parameterisation is ever introduced (self._collect_located).
         # loop over the crystal unit cell parameterisations
         for xlucp in self._xl_unit_cell_parameterisations:
             if xlucp.num_free() == 0:

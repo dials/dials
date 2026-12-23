@@ -1,0 +1,1 @@
+``dials.refine``: Fix scan-angle validation, ``scan_margin`` trimming, scan-edge padding, scan-varying block assignment, and ``predict_for_indexed`` for rotation scans with negative oscillation width.

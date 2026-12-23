@@ -1,0 +1,1 @@
+``dials.refine``: Document that a ``fix_list`` replaces, rather than adds to, the effect of ``fix=all`` (or ``crystal.fix=cell`` etc.), so parameters it does not match are refined. This long-standing behaviour is kept so that existing processing, such as ``dials.stills_process`` with ``detector.fix_list``, is unchanged.
