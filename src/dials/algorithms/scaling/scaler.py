@@ -32,7 +32,11 @@ from dials.algorithms.scaling.combine_intensities import (
 )
 from dials.algorithms.scaling.error_model.engine import run_error_model_refinement
 from dials.algorithms.scaling.error_model.error_model import extract_error_model_groups
-from dials.algorithms.scaling.Ih_table import IhTable
+from dials.algorithms.scaling.Ih_table import (
+    IhTable,
+    get_sorted_asu_indices,
+    map_indices_to_asu,
+)
 from dials.algorithms.scaling.outlier_rejection import (
     determine_Esq_outlier_index_arrays,
     determine_outlier_index_arrays,
@@ -1527,41 +1531,6 @@ class MultiScalerBase(ScalerBase):
                     if self._free_Ih_table:
                         self._free_Ih_table.update_weights(error_model, dataset_id=i)
 
-
-class MultiScaler(MultiScalerBase):
-    """Scaler for multiple datasets where all datasets are being minimised."""
-
-    id_ = "multi"
-
-    def __init__(self, single_scalers):
-        """
-        Initialise a multiscaler from a list of single scalers.
-
-        Create a global_Ih_table, an Ih_table to use for minimisation and update
-        the data in the model components.
-        """
-        logger.info("Configuring a MultiScaler to handle the individual Scalers. \n")
-        super().__init__(single_scalers)
-        logger.info("Determining symmetry equivalent reflections across datasets.\n")
-        self._active_scalers = self.single_scalers
-        self.n_initial_active_scalers = len(self._active_scalers)
-        self._global_Ih_table, self._free_Ih_table = self._create_global_Ih_table(
-            self.params.anomalous
-        )
-        # now select reflections from across the datasets
-        self._select_reflections_for_scaling()
-        self._create_Ih_table()
-        # now add data to scale components from datasets
-        self._update_model_data()
-        logger.info("Completed configuration of MultiScaler. \n\n" + "=" * 80 + "\n")
-        log_memory_usage()
-
-    def fix_initial_parameter(self):
-        for scaler in self.active_scalers:
-            fixed = scaler.experiment.scaling_model.fix_initial_parameter(self.params)
-            if fixed:
-                return fixed
-
     def combine_intensities(self):
         """Combine reflection intensities, either jointly or separately."""
         if self.params.reflection_selection.combine.joint_analysis:
@@ -1609,7 +1578,7 @@ class MultiScaler(MultiScalerBase):
                 if self._free_Ih_table:
                     self._free_Ih_table.calc_Ih()
         else:
-            for i, scaler in enumerate(self.single_scalers):
+            for i, scaler in enumerate(self.active_scalers):
                 scaler.combine_intensities()
                 intensity = scaler.reflection_table["intensity"].select(
                     scaler.suitable_refl_for_scaling_sel
@@ -1643,6 +1612,41 @@ class MultiScaler(MultiScalerBase):
                 self._free_Ih_table.calc_Ih()
 
 
+class MultiScaler(MultiScalerBase):
+    """Scaler for multiple datasets where all datasets are being minimised."""
+
+    id_ = "multi"
+
+    def __init__(self, single_scalers):
+        """
+        Initialise a multiscaler from a list of single scalers.
+
+        Create a global_Ih_table, an Ih_table to use for minimisation and update
+        the data in the model components.
+        """
+        logger.info("Configuring a MultiScaler to handle the individual Scalers. \n")
+        super().__init__(single_scalers)
+        logger.info("Determining symmetry equivalent reflections across datasets.\n")
+        self._active_scalers = self.single_scalers
+        self.n_initial_active_scalers = len(self._active_scalers)
+        self._global_Ih_table, self._free_Ih_table = self._create_global_Ih_table(
+            self.params.anomalous
+        )
+        # now select reflections from across the datasets
+        self._select_reflections_for_scaling()
+        self._create_Ih_table()
+        # now add data to scale components from datasets
+        self._update_model_data()
+        logger.info("Completed configuration of MultiScaler. \n\n" + "=" * 80 + "\n")
+        log_memory_usage()
+
+    def fix_initial_parameter(self):
+        for scaler in self.active_scalers:
+            fixed = scaler.experiment.scaling_model.fix_initial_parameter(self.params)
+            if fixed:
+                return fixed
+
+
 class TargetScaler(MultiScalerBase):
     """A target scaler for scaling datasets against already scaled data."""
 
@@ -1668,7 +1672,20 @@ class TargetScaler(MultiScalerBase):
         self._global_Ih_table, self._free_Ih_table = self._create_global_Ih_table(
             self.params.anomalous
         )
+        self.is_model_reference = any(
+            s.experiment.scaling_model.configdict.get("is_model_reference", False)
+            for s in scaled_scalers
+        )
+        self.use_target_variances_in_weights = False
+        self._target_scale_factor = 1.0
         self._select_reflections_for_scaling()
+        self._build_target_Ih_table()
+        self._create_Ih_table()
+        self._update_model_data()
+        logger.info("Completed initialisation of TargetScaler. \n\n" + "=" * 80 + "\n")
+        log_memory_usage()
+
+    def _build_target_Ih_table(self):
         tables = [
             s.reflection_table.select(s.suitable_refl_for_scaling_sel).select(
                 s.scaling_selection
@@ -1681,26 +1698,397 @@ class TargetScaler(MultiScalerBase):
             nblocks=1,
             anomalous=self.params.anomalous,
         )  # Keep in one table for matching below
-        self._create_Ih_table()
-        self._update_model_data()
-        logger.info("Completed initialisation of TargetScaler. \n\n" + "=" * 80 + "\n")
-        log_memory_usage()
 
     @property
     def target_Ih_table(self):
         """An Ih_table containing data for the target."""
         return self._target_Ih_table
 
+    @staticmethod
+    def _get_linear_scale_component(scaler):
+        fixed = set(scaler.experiment.scaling_model.fixed_components)
+        if "scale" in scaler.components and "scale" not in fixed:
+            return scaler.components["scale"]
+        if scaler.experiment.scaling_model.id_ == "array":
+            for name in ("decay", "absorption", "modulation"):
+                if name in scaler.components and name not in fixed:
+                    return scaler.components[name]
+        return None
+
+    def precondition_target_scale(self):
+        """
+        Temporarily rescale target intensities onto the mean experimental data
+        scale when a large scale factor difference (>10x) exists, preventing
+        severe Hessian ill-conditioning in LBFGS refinement of multi-component
+        scaling models. Exact absolute target scale is restored by
+        restore_target_scale().
+        """
+        if (
+            self._target_scale_factor != 1.0
+            or not self.single_scalers
+            or not self.active_scalers
+        ):
+            return
+        if any(
+            self._get_linear_scale_component(s) is None for s in self.active_scalers
+        ):
+            return
+        target_means = []
+        target_counts = []
+        for ts in self.single_scalers:
+            t_refl = ts.reflection_table.select(ts.suitable_refl_for_scaling_sel)
+            pos = t_refl["intensity"] > 0
+            if "inverse_scale_factor" in t_refl:
+                pos &= t_refl["inverse_scale_factor"] > 0
+            if pos.count(True) > 0:
+                vals = t_refl["intensity"].select(pos)
+                if "inverse_scale_factor" in t_refl:
+                    vals = vals / t_refl["inverse_scale_factor"].select(pos)
+                target_means.append(float(flex.mean(vals)))
+                target_counts.append(pos.count(True))
+        obs_means = []
+        obs_counts = []
+        for s in self.active_scalers:
+            o_refl = s.get_valid_reflections()
+            pos = o_refl["intensity"] > 0
+            if pos.count(True) > 0:
+                obs_means.append(float(flex.mean(o_refl["intensity"].select(pos))))
+                obs_counts.append(pos.count(True))
+        if not target_counts or not obs_counts:
+            return
+        mean_target = sum(m * n for m, n in zip(target_means, target_counts)) / sum(
+            target_counts
+        )
+        mean_obs = sum(m * n for m, n in zip(obs_means, obs_counts)) / sum(obs_counts)
+        if mean_target <= 0 or mean_obs <= 0:
+            return
+        ratio = mean_target / mean_obs
+        if (
+            self.is_model_reference
+            and self.params.scaling_options.reference_model.sigma_a_weighting
+        ):
+            self.use_target_variances_in_weights = True
+        if 0.1 <= ratio <= 10.0:
+            if self.use_target_variances_in_weights:
+                self._create_Ih_table()
+                self._update_model_data()
+            return
+        self._target_scale_factor = ratio
+        for ts in self.single_scalers:
+            ts.reflection_table["intensity"] = ts.reflection_table["intensity"] / ratio
+            ts.reflection_table["variance"] = ts.reflection_table["variance"] / (
+                ratio**2
+            )
+        self._build_target_Ih_table()
+        self._create_Ih_table()
+        self._update_model_data()
+        logger.info(
+            "Preconditioned target intensities by 1/%.4g to match experimental intensity scale.",
+            ratio,
+        )
+
+    def restore_target_scale(self, rebuild_Ih=True):
+        """Restore unnormalized target intensities and rescale linear scale parameters."""
+        if self._target_scale_factor == 1.0:
+            return
+        ratio = self._target_scale_factor
+        self._target_scale_factor = 1.0
+        for ts in self.single_scalers:
+            ts.reflection_table["intensity"] = ts.reflection_table["intensity"] * ratio
+            ts.reflection_table["variance"] = ts.reflection_table["variance"] * (
+                ratio**2
+            )
+        for s in self.active_scalers:
+            comp = self._get_linear_scale_component(s)
+            if comp is not None:
+                comp.parameters = comp.parameters / ratio
+                if comp.parameter_esds is not None:
+                    comp.parameter_esds = comp.parameter_esds / ratio
+        self.expand_scales_to_all_reflections(calc_cov=False)
+        self._build_target_Ih_table()
+        if rebuild_Ih:
+            self._create_Ih_table()
+            self._update_model_data()
+
     def _create_Ih_table(self):
         super()._create_Ih_table()
         for block in self._Ih_table.blocked_data_list:
             # this step reduces the number of reflections in each block
-            block.match_Ih_values_to_target(self._target_Ih_table)
+            block.match_Ih_values_to_target(
+                self._target_Ih_table,
+                include_target_variance=self.use_target_variances_in_weights,
+            )
         self.Ih_table.generate_block_selections()
 
+    def resolve_targeted_outlier_mode(self) -> str:
+        mode = self.params.scaling_options.targeted_outlier_rejection
+        if mode in (None, "none"):
+            return "none"
+        if mode == "auto":
+            if all(s.is_still for s in self.active_scalers):
+                return "target"
+            return "both"
+        return mode
+
+    @Subject.notify_event(event="performed_outlier_rejection")
     def round_of_outlier_rejection(self):
-        """Perform a round of targeted outlier rejection."""
-        self._round_of_outlier_rejection(target=self._target_Ih_table)
+        """Perform outlier rejection according to targeted_outlier_rejection policy."""
+        mode = self.resolve_targeted_outlier_mode()
+        if mode == "none":
+            for scaler in self.active_scalers:
+                scaler.outliers = flex.bool(scaler.n_suitable_refl, False)
+            return
+        if mode == "internal":
+            self._round_of_outlier_rejection(target=None)
+        elif mode == "target":
+            self._round_of_outlier_rejection(target=self._target_Ih_table)
+        elif mode == "both":
+            self._round_of_outlier_rejection(target=None)
+            if self.params.scaling_options.outlier_rejection:
+                if not self.global_Ih_table:
+                    self._global_Ih_table, self._free_Ih_table = (
+                        self._create_global_Ih_table(anomalous=self.params.anomalous)
+                    )
+                internal_counts = [s.outliers.count(True) for s in self.active_scalers]
+                target_zmax = self.params.scaling_options.targeted_outlier_zmax
+                target_outlier_arrays = determine_outlier_index_arrays(
+                    self.global_Ih_table,
+                    "target",
+                    target_zmax,
+                    target=self._target_Ih_table,
+                )
+                for outlier_indices, scaler in zip(
+                    target_outlier_arrays, self.active_scalers
+                ):
+                    scaler.outliers.set_selected(
+                        flumpy.from_numpy(outlier_indices), True
+                    )
+                if self._free_Ih_table:
+                    free_target_outlier_arrays = determine_outlier_index_arrays(
+                        self._free_Ih_table,
+                        "target",
+                        target_zmax,
+                        target=self._target_Ih_table,
+                    )
+                    for outlier_indices, scaler in zip(
+                        free_target_outlier_arrays, self.active_scalers
+                    ):
+                        scaler.outliers.set_selected(
+                            flumpy.from_numpy(outlier_indices), True
+                        )
+                total_counts = [s.outliers.count(True) for s in self.active_scalers]
+                n_internal = sum(internal_counts)
+                n_total = sum(total_counts)
+                logger.info(
+                    "Combined internal + targeted outlier rejection "
+                    "(zmax=%.1f / targeted_zmax=%.1f): %d total outliers "
+                    "(%d internal, %d additional from target).\n",
+                    self.params.scaling_options.outlier_zmax,
+                    target_zmax,
+                    n_total,
+                    n_internal,
+                    n_total - n_internal,
+                )
+        else:
+            raise ValueError(f"Unknown targeted_outlier_rejection mode: {mode}")
+
+    def update_model_reference_variances(self):
+        """
+        Empirically calibrate resolution-dependent model-error variances (analogous
+        to Read sigma_A uncertainty) on calculated reference intensities using the
+        discrepancy between current scaled experimental observations and I_target.
+        Requires redundant experimental observations (multiplicity >= 2) above
+        min_partiality so single-shot partiality noise is not mistaken for model error.
+        """
+        from ordered_set import OrderedSet
+
+        if not self.single_scalers:
+            return
+        space_group = self.active_scalers[0].experiment.crystal.get_space_group()
+        min_part = self.params.reflection_selection.min_partiality
+        tables = []
+        valid_scalers = []
+        for s in self.active_scalers:
+            valid_refl = s.get_valid_reflections().select(~s.outliers)
+            if "partiality" in valid_refl and min_part:
+                valid_refl = valid_refl.select(valid_refl["partiality"] >= min_part)
+            if valid_refl.size() > 0:
+                tables.append(valid_refl)
+                valid_scalers.append(s)
+        if not tables:
+            return
+
+        exp_Ih_table = IhTable(
+            tables,
+            space_group,
+            nblocks=1,
+            anomalous=self.params.anomalous,
+        )
+        for i, s in enumerate(valid_scalers):
+            if s._experiment.scaling_model.error_model:
+                exp_Ih_table.update_weights(
+                    error_model=s._experiment.scaling_model.error_model,
+                    dataset_id=i,
+                )
+        exp_block = exp_Ih_table.blocked_data_list[0]
+        if exp_block.size == 0:
+            return
+
+        g = exp_block.inverse_scale_factors
+        w = exp_block.weights
+        group_mult = exp_block.group_multiplicities()
+        sumgsq = exp_block.sum_in_groups(np.square(g) * w)
+        sumgI = exp_block.sum_in_groups(g * exp_block.intensities * w)
+        nz = (sumgsq > 1e-20) & (group_mult >= 2)
+        Ih_exp = np.where(nz, sumgI / np.maximum(sumgsq, 1e-20), 0.0)
+        var_exp = np.where(nz, 1.0 / np.maximum(sumgsq, 1e-20), 0.0)
+
+        sorted_asu, _ = get_sorted_asu_indices(
+            exp_block.asu_miller_index,
+            space_group,
+            anomalous=self.params.anomalous,
+        )
+        unique_hkls = list(OrderedSet(sorted_asu))
+        exp_dict = {
+            h: (float(Ih_exp[j]), float(var_exp[j]))
+            for j, h in enumerate(unique_hkls)
+            if nz[j]
+        }
+        if len(exp_dict) < 20:
+            return
+
+        min_frac = max(
+            float(self.params.scaling_options.reference_model.min_fractional_error),
+            1e-3,
+        )
+        if all(s.is_still for s in self.active_scalers):
+            zmax = max(float(self.params.scaling_options.outlier_zmax), 1.0)
+            max_frac = max(min_frac, 0.5 / zmax)
+        else:
+            max_frac = max(min_frac, 0.5)
+        for target_scaler in self.single_scalers:
+            if not target_scaler.experiment.scaling_model.configdict.get(
+                "is_model_reference", False
+            ):
+                continue
+            t_refl = target_scaler.reflection_table
+            t_asu = map_indices_to_asu(
+                t_refl["miller_index"], space_group, anomalous=self.params.anomalous
+            )
+            t_int = flumpy.to_numpy(t_refl["intensity"])
+            t_d = flumpy.to_numpy(t_refl["d"])
+            t_inv_d2 = 1.0 / np.square(np.maximum(t_d, 1e-3))
+
+            m_inv_d2 = []
+            m_iexp = []
+            m_vexp = []
+            m_imod = []
+            for idx in range(t_refl.size()):
+                if t_int[idx] <= 0:
+                    continue
+                h = t_asu[idx]
+                if h in exp_dict:
+                    ie, ve = exp_dict[h]
+                    if ve > 0:
+                        m_inv_d2.append(t_inv_d2[idx])
+                        m_iexp.append(ie)
+                        m_vexp.append(ve)
+                        m_imod.append(t_int[idx])
+
+            n_matched = len(m_imod)
+            if n_matched < 20:
+                continue
+
+            m_inv_d2_arr = np.asarray(m_inv_d2)
+            m_iexp_arr = np.asarray(m_iexp)
+            m_vexp_arr = np.asarray(m_vexp)
+            m_imod_arr = np.asarray(m_imod)
+
+            n_bins = max(1, min(20, n_matched // 40))
+            edges = np.quantile(m_inv_d2_arr, np.linspace(0.0, 1.0, n_bins + 1))
+            edges[0] -= 1e-6
+            edges[-1] += 1e-6
+
+            bin_x = []
+            bin_floor = []
+            bin_rel = []
+            for b in range(n_bins):
+                sel = (m_inv_d2_arr >= edges[b]) & (m_inv_d2_arr < edges[b + 1])
+                if not np.any(sel):
+                    continue
+                io_b = m_iexp_arr[sel]
+                vo_b = m_vexp_arr[sel]
+                im_b = m_imod_arr[sel]
+                pos = (io_b > 0) & (im_b > 0)
+                if np.any(pos):
+                    r_b = float(
+                        np.clip(
+                            np.median(io_b[pos])
+                            / np.maximum(np.median(im_b[pos]), 1e-12),
+                            0.1,
+                            10.0,
+                        )
+                    )
+                else:
+                    r_b = 1.0
+                y_b = io_b / r_b
+                vy_b = vo_b / (r_b**2)
+                diff = y_b - im_b
+
+                if len(im_b) >= 12:
+                    med_im = float(np.median(im_b))
+                    low_s = im_b <= med_im
+                    high_s = im_b > med_im
+                    if not np.any(high_s):
+                        high_s = low_s
+                else:
+                    low_s = np.ones(len(im_b), dtype=bool)
+                    high_s = low_s
+
+                rel_res = np.abs(diff[high_s]) / np.maximum(im_b[high_s], 1e-6)
+                mad_rel = 1.4826 * float(np.median(rel_res))
+                med_vy_rel = float(
+                    np.median(vy_b[high_s] / np.square(np.maximum(im_b[high_s], 1e-6)))
+                )
+                rel_sd = float(
+                    np.clip(
+                        np.sqrt(max(min_frac**2, mad_rel**2 - med_vy_rel)),
+                        min_frac,
+                        max_frac,
+                    )
+                )
+
+                mad_low = 1.4826 * float(np.median(np.abs(diff[low_s])))
+                med_vy_low = float(np.median(vy_b[low_s]))
+                med_im_low = float(np.median(im_b[low_s]))
+                floor_sd = float(
+                    np.sqrt(
+                        max(0.0, mad_low**2 - med_vy_low - (rel_sd * med_im_low) ** 2)
+                    )
+                )
+
+                bin_x.append(float(np.mean(m_inv_d2_arr[sel])))
+                bin_floor.append(floor_sd)
+                bin_rel.append(rel_sd)
+
+            if not bin_x:
+                continue
+            bin_floor = np.maximum.accumulate(bin_floor).tolist()
+            bin_rel = np.maximum.accumulate(bin_rel).tolist()
+            fl_interp = np.interp(t_inv_d2, bin_x, bin_floor)
+            rl_interp = np.interp(t_inv_d2, bin_x, bin_rel)
+            new_var = np.square(fl_interp) + np.square(
+                rl_interp * np.maximum(t_int, 1e-3)
+            )
+            t_refl["variance"] = flumpy.from_numpy(np.maximum(new_var, 1e-6))
+            logger.info(
+                "Calibrated empirical sigma_A model-error variances across %d resolution "
+                "shells (median fractional sigma(I_model)/I_model = %.3f)",
+                len(bin_x),
+                float(np.median(bin_rel)),
+            )
+
+        self._build_target_Ih_table()
 
     def update_for_minimisation(self, apm, block_id):
         """Calculate the new parameters but don't calculate a new Ih."""

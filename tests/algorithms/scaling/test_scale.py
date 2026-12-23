@@ -13,7 +13,7 @@ import pytest
 
 import iotbx.merging_statistics
 import iotbx.mtz
-from cctbx import uctbx
+from cctbx import miller, uctbx
 from dxtbx.model import Beam, Crystal, Detector, Experiment, Goniometer, Scan
 from dxtbx.model.experiment_list import ExperimentList
 from dxtbx.serialize import load
@@ -1212,3 +1212,64 @@ def test_few_reflections(dials_data):
     )
     # Run dials.report on scaling output.
     analyse(scaled_refl, scaled_expt)
+
+
+def test_targeted_scaling_against_model_mtz_with_free_set(dials_data, tmp_path):
+    """Test targeted scaling against calculated model columns (FC_ALL_LS,PHIC_ALL_LS)
+    with FreeR test-set exclusion, sigma_A variance calibration, intensity combination,
+    and sweep-safe internal outlier rejection."""
+    location = dials_data("l_cysteine_4_sweeps_scaled")
+    refl_ref = location / "scaled_35.refl"
+    expt_ref = location / "scaled_35.expt"
+    result = subprocess.run(
+        [shutil.which("dials.scale"), refl_ref, expt_ref, "merged_mtz=ref_merged.mtz"],
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert not result.returncode and not result.stderr
+
+    # Build a Refmac-like MTZ containing experimental IMEAN/SIGIMEAN, calculated
+    # complex structure factors (FC_ALL_LS, PHIC_ALL_LS), and a FreeR_flag column.
+    ref_mtz_obj = iotbx.mtz.object(os.fspath(tmp_path / "ref_merged.mtz"))
+    imean = next(
+        ma for ma in ref_mtz_obj.as_miller_arrays() if ma.info().labels[0] == "IMEAN"
+    )
+    pos_i = flex.double([max(x, 0.0) for x in imean.data()])
+    f_amp = flex.sqrt(pos_i)
+    fc_complex = miller.array(
+        imean.set(),
+        data=flex.complex_double(f_amp, flex.double(f_amp.size(), 0.0)),
+    )
+    free_flags = miller.array(
+        imean.set(),
+        data=flex.int([i % 10 for i in range(imean.size())]),
+    )
+    ds = imean.as_mtz_dataset(column_root_label="IMEAN")
+    ds.add_miller_array(fc_complex, column_root_label="FC_ALL_LS")
+    ds.add_miller_array(free_flags, column_root_label="FreeR_flag")
+    mtz_out = ds.mtz_object()
+    mtz_out.get_column("PHIFC_ALL_LS").set_label("PHIC_ALL_LS")
+    model_mtz = tmp_path / "refmac_like.mtz"
+    mtz_out.write(os.fspath(model_mtz))
+
+    data_dir = dials_data("l_cysteine_dials_output")
+    refl_target = data_dir / "20_integrated.pickle"
+    expt_target = data_dir / "20_integrated_experiments.json"
+    command = [
+        shutil.which("dials.scale"),
+        refl_target,
+        expt_target,
+        f"reference={os.fspath(model_mtz)}",
+        "mtz_labels=FC_ALL_LS,PHIC_ALL_LS",
+        "unmerged_mtz=unmerged_model_scaled.mtz",
+    ]
+    res = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert not res.returncode and not res.stderr
+    assert "Excluded " in res.stdout and "FreeR test-set reflections" in res.stdout
+    assert "Calibrated empirical sigma_A model-error variances" in res.stdout
+    assert "Combined internal + targeted outlier rejection" in res.stdout
+
+    stats = get_merging_stats(tmp_path / "unmerged_model_scaled.mtz")
+    assert stats.overall.cc_one_half > 0.995
+    assert stats.overall.r_pim < 0.025
+    assert stats.overall.n_obs > 2300
