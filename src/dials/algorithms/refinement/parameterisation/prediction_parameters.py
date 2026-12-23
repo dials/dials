@@ -90,6 +90,7 @@ class PredictionParameterisation:
         self._xl_orientation_parameterisations = xl_orientation_parameterisations
         self._xl_unit_cell_parameterisations = xl_unit_cell_parameterisations
         self._goniometer_parameterisations = goniometer_parameterisations
+        self._collect_located = False
 
         self._update()
 
@@ -254,14 +255,10 @@ class PredictionParameterisation:
             elif set_fix:
                 current_fixes = model.get_fixed()
                 free_indices = [i for i, e in enumerate(current_fixes) if not e]
-                if len(free_indices) != model.num_free():
-                    logger.warning(
-                        "Unable to fix parameters for parameterisation with prefix %s",
-                        model.model_identifier,
-                    )
-                    continue
-                for i, fix in zip(free_indices, tmp):
-                    if fix:
+                n_samples = getattr(model, "num_samples", lambda: 1)()
+                assert len(free_indices) * n_samples == model.num_free()
+                for j, i in enumerate(free_indices):
+                    if any(tmp[j * n_samples : (j + 1) * n_samples]):
                         current_fixes[i] = True
                 model.set_fixed(current_fixes)
 
@@ -559,9 +556,13 @@ class PredictionParameterisation:
 
     def _set_gradients(self, result, grads):
         """Set the gradients of one parameter, as given by _located_gradients,
-        in its results dictionary"""
+        in its results dictionary (or append them directly when
+        _collect_located is True)"""
 
         if grads is None:
+            return
+        if self._collect_located:
+            result.append(grads)
             return
         for key, g in zip(self._grad_names, grads):
             if g is not None:
@@ -573,6 +574,8 @@ class PredictionParameterisation:
 
         # loop over the detector parameterisations
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
@@ -585,9 +588,12 @@ class PredictionParameterisation:
             panel = reflections["panel"].select(isel)
 
             # Extend derivative vectors for this detector parameterisation
-            results = self._extend_gradient_vectors(
-                results, self._nref, dp.num_free(), keys=self._grad_names
-            )
+            if self._collect_located:
+                results.extend([] for _ in range(dp.num_free()))
+            else:
+                results = self._extend_gradient_vectors(
+                    results, self._nref, dp.num_free(), keys=self._grad_names
+                )
 
             # loop through the panels in this detector
             for panel_id, _ in enumerate(detector):
@@ -630,15 +636,20 @@ class PredictionParameterisation:
     ):
         # loop over the parameterisations
         for p in parameterisations:
+            if p.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in p.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])
 
             # Extend derivative vectors for this parameterisation
-            results = self._extend_gradient_vectors(
-                results, self._nref, p.num_free(), keys=self._grad_names
-            )
+            if self._collect_located:
+                results.extend([] for _ in range(p.num_free()))
+            else:
+                results = self._extend_gradient_vectors(
+                    results, self._nref, p.num_free(), keys=self._grad_names
+                )
 
             if len(isel) == 0:
                 # if no reflections are in this experiment, skip calculation of
@@ -727,6 +738,22 @@ class SparseGradientVectorMixin:
         results.extend(new_results)
 
         return results
+
+    def get_located_gradients(self, reflections):
+        """As get_gradients, but return for each parameter the list of chunks of
+        gradients in the form given by _located_gradients, without storing them
+        in sparse vectors. build_sparse_jacobian assembles the Jacobian from
+        these directly.
+
+        Any subclass overriding _grads_*_loop that mixes in
+        SparseGradientVectorMixin must honour self._collect_located.
+        """
+
+        self._collect_located = True
+        try:
+            return self.get_gradients(reflections)
+        finally:
+            self._collect_located = False
 
 
 class XYPhiPredictionParameterisation(PredictionParameterisation):
@@ -1197,11 +1224,15 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
         each parameter's gradients as soon as they are complete. The ToF
         gradients are filled in here and the callback is applied afterwards."""
 
+        # NB: writes directly into dict entries; update if a sparse ToF
+        # parameterisation is ever introduced (self._collect_located).
         iparam_start = self._iparam
         results = super()._grads_detector_loop(reflections, results, callback=None)
 
         iparam = iparam_start
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])

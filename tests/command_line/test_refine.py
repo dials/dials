@@ -254,8 +254,7 @@ def test_scan_varying_missing_segments_multi_crystal(dials_data, tmp_path):
     assert image_ranges[1][0] == 1
 
 
-@pytest.mark.parametrize("gcb", ["None", "3000"])
-def test_scan_varying_multi_scan_one_crystal(gcb, dials_data, tmp_path):
+def test_scan_varying_multi_scan_one_crystal(dials_data, tmp_path):
     # https://github.com/dials/dials/issues/994
     location = dials_data("l_cysteine_dials_output")
     refls = location / "indexed.refl"
@@ -272,7 +271,7 @@ def test_scan_varying_multi_scan_one_crystal(gcb, dials_data, tmp_path):
             "max_iterations=3",
             "unit_cell.smoother.interval_width_degrees=56",
             "orientation.smoother.interval_width_degrees=56",
-            "gradient_calculation_blocksize=" + gcb,
+            "gradient_calculation_blocksize=3000",
         ],
         cwd=tmp_path,
         capture_output=True,

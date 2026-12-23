@@ -10,6 +10,9 @@ from libtbx.phil import parse
 from scitbx import sparse
 from scitbx.array_family import flex
 
+from dials.algorithms.refinement.refinement_helpers import ordered_oscillation_range
+from dials_refinement_helpers_ext import build_sparse_jacobian
+
 phil_str = """
     rmsd_cutoff = *fraction_of_bin_size absolute
       .help = "Method to choose rmsd cutoffs. This is currently either as a"
@@ -224,9 +227,9 @@ class Target:
         if len(refs) == 0:
             return refs
 
-        return self._predict_core(refs)
+        return self._predict_core(refs, skip_derivatives=True)
 
-    def predict_for_reflection_table(self, reflections, skip_derivatives=False):
+    def predict_for_reflection_table(self, reflections, skip_derivatives=True):
         """perform prediction for all reflections in the supplied table"""
 
         if "entering" not in reflections:
@@ -251,7 +254,7 @@ class Target:
 
             # trim reflections outside the scan range
             phi = reflections["xyzobs.mm.value"].parts()[2]
-            phi_min, phi_max = exp.scan.get_oscillation_range(deg=False)
+            phi_min, phi_max = ordered_oscillation_range(exp.scan, deg=False)
             passed = (phi >= phi_min) & (phi <= phi_max)
             to_keep.set_selected(sel, passed)
 
@@ -398,11 +401,6 @@ class Target:
 
         self.update_matches()
 
-        # Need to be able to track the indices of the original matches table for
-        # scan-varying gradient calculations. A simple and robust (but slightly
-        # expensive) way to do this is to add an index column to the matches table
-        self._matches["imatch"] = flex.size_t_range(len(self._matches))
-
         if self._gradient_calculation_blocksize:
             nblocks = int(
                 math.floor(
@@ -477,15 +475,12 @@ class Target:
             return None
 
     @staticmethod
-    def _build_jacobian(
-        grads_each_dim, nelem=None, nparam=None
-    ) -> sparse.matrix | flex.double:
+    def _build_jacobian(grads_each_dim, nelem=None, nparam=None) -> flex.double:
         """construct Jacobian from lists of gradient vectors. The elements of
         grads_each_dim refer to the gradients of each dimension of the problem
         (e.g. dX, dY, dZ). The elements for a single dimension give the arrays
         of gradients of the associated residual for each parameter. Each vector
-        is released from grads_each_dim once it is copied. This method may be
-        overridden for the case where these vectors use sparse storage"""
+        is released from grads_each_dim once it is copied."""
 
         # paste each gradient vector as a contiguous row of the transpose
         jacobian_t = flex.double(flex.grid(nparam, nelem))
@@ -670,33 +665,27 @@ class LeastSquaresPositionalResidualWithRmsdCutoff(Target):
 
 
 class SparseGradientsMixin:
-    """Mixin class to build a sparse Jacobian from gradients of the prediction
-    formula stored as sparse vectors, and allow concatenation of gradient vectors
-    that employed sparse storage."""
+    """Mixin class to build a sparse Jacobian directly from located gradients of
+    the prediction formula, and allow concatenation of gradient vectors that
+    employed sparse storage."""
 
-    @staticmethod
-    def _build_jacobian(grads_each_dim, nelem=None, nparam=None):
-        """construct Jacobian from lists of sparse gradient vectors."""
+    def compute_residuals_and_gradients(self, block=None):
+        """return the vector of residuals plus their gradients and weights for
+        non-linear least squares methods, building the sparse Jacobian directly
+        from the located gradients of each parameter without first storing them
+        in sparse vectors."""
 
-        nref = int(nelem / len(grads_each_dim))
+        self.update_matches()
+        matches = block if block is not None else self._matches
+        located = self._prediction_parameterisation.get_located_gradients(matches)
+        assert len(located) == len(self._prediction_parameterisation)
 
-        blocks = [sparse.matrix(nref, nparam) for _ in grads_each_dim]
-        jacobian = sparse.matrix(nelem, nparam)
-
-        # loop over parameters, building full width blocks of the full Jacobian
-        for i in range(nparam):
-            for j, block in enumerate(blocks):
-                grad = grads_each_dim[j]
-                block[:, i] = grad[i]
-                # Having copied this block, delete the source data
-                grads_each_dim[j][i] = None
-
-        # set the blocks in the Jacobian
-        for i, block in enumerate(blocks):
-            jacobian.assign_block(block, (i * nref), 0)
-            blocks[i] = None
-
-        return jacobian
+        jacobian = build_sparse_jacobian(
+            nref=len(matches), ndim=len(self._grad_names), located=located
+        )
+        del located
+        residuals, weights = self._extract_residuals_and_weights(matches)
+        return (residuals, jacobian, weights)
 
     @staticmethod
     def _concatenate_gradients(grads):
