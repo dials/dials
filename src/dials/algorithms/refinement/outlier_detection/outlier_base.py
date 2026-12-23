@@ -88,20 +88,21 @@ class CentroidOutlier:
         for col in self._cols:
             assert col in reflections
 
-        sel = reflections.get_flags(reflections.flags.predicted)
-        all_data = reflections.select(sel)
-        all_data_indices = sel.iselection()
-        nexp = flex.max(all_data["id"]) + 1
+        # split the indices of the predicted reflections into jobs
+        all_data_indices = reflections.get_flags(
+            reflections.flags.predicted
+        ).iselection()
+        nexp = flex.max(reflections["id"].select(all_data_indices)) + 1
 
         jobs = []
         if self._separate_experiments:
             # split the data set by experiment id
+            ids = reflections["id"].select(all_data_indices)
             for iexp in range(nexp):
-                sel = all_data["id"] == iexp
+                sel = ids == iexp
                 job = {
                     "id": iexp,
                     "panel": "all",
-                    "data": all_data.select(sel),
                     "indices": all_data_indices.select(sel),
                 }
                 jobs.append(job)
@@ -110,7 +111,6 @@ class CentroidOutlier:
             job = {
                 "id": "all",
                 "panel": "all",
-                "data": all_data,
                 "indices": all_data_indices,
             }
             jobs.append(job)
@@ -119,15 +119,14 @@ class CentroidOutlier:
         if self._separate_panels:
             # split further by panel id
             for job in jobs:
-                data = job["data"]
                 iexp = job["id"]
                 indices = job["indices"]
-                for ipanel in range(flex.max(data["panel"]) + 1):
-                    sel = data["panel"] == ipanel
+                panels = reflections["panel"].select(indices)
+                for ipanel in range(flex.max(panels) + 1):
+                    sel = panels == ipanel
                     job = {
                         "id": iexp,
                         "panel": ipanel,
-                        "data": data.select(sel),
                         "indices": indices.select(sel),
                     }
                     jobs2.append(job)
@@ -139,11 +138,10 @@ class CentroidOutlier:
         if self.get_block_width() is not None:
             # split into equal-sized phi ranges
             for job in jobs2:
-                data = job["data"]
                 iexp = job["id"]
                 ipanel = job["panel"]
                 indices = job["indices"]
-                phi = data["xyzobs.mm.value"].parts()[2]
+                phi = reflections["xyzobs.mm.value"].select(indices).parts()[2]
                 if len(phi) == 0:  # detect no data in the job
                     jobs3.append(job)
                     continue
@@ -169,7 +167,6 @@ class CentroidOutlier:
                     job = {
                         "id": iexp,
                         "panel": ipanel,
-                        "data": data.select(sel),
                         "indices": indices.select(sel),
                         "phi_start": math.degrees(phi_low + block_start),
                         "phi_end": math.degrees(phi_low + block_end),
@@ -180,7 +177,6 @@ class CentroidOutlier:
                 job = {
                     "id": iexp,
                     "panel": ipanel,
-                    "data": data.select(sel),
                     "indices": indices.select(sel),
                     "phi_start": math.degrees(phi_low + block_end),
                     "phi_end": math.degrees(phi_low + phi_range),
@@ -188,24 +184,24 @@ class CentroidOutlier:
                 jobs3.append(job)
         elif self._separate_images:
             for job in jobs2:
-                data = job["data"]
                 iexp = job["id"]
                 ipanel = job["panel"]
                 indices = job["indices"]
-                images = data["xyzobs.px.value"].parts()[2].iround()
+                images = (
+                    reflections["xyzobs.px.value"].select(indices).parts()[2].iround()
+                )
                 if len(images) == 0:  # detect no data in the job
                     jobs3.append(job)
                     continue
+                phi_job = reflections["xyzobs.mm.value"].select(indices).parts()[2]
                 images_low = flex.min(images)
                 images_high = flex.max(images)
                 for iblock in range(images_low, images_high + 1):
                     sel = images == iblock
-                    image_refs = data.select(sel)
-                    phi = image_refs["xyzobs.mm.value"].parts()[2]
+                    phi = phi_job.select(sel)
                     job = {
                         "id": iexp,
                         "panel": ipanel,
-                        "data": image_refs,
                         "indices": indices.select(sel),
                         "phi_start": flex.min(phi),
                         "phi_end": flex.max(phi),
@@ -226,7 +222,12 @@ class CentroidOutlier:
         header.extend(["Nref", "Nout", "%out"])
         rows = []
 
-        # Now loop over the lowest level of splits and run outlier detection
+        # Now loop over the lowest level of splits and run outlier detection,
+        # passing each job only the columns the detector uses
+        for job in jobs3:
+            job["data"] = {
+                col: reflections[col].select(job["indices"]) for col in self._cols
+            }
         if self.nproc > 1:
             with concurrent.futures.ProcessPoolExecutor(max_workers=self.nproc) as pool:
                 outlier_detection_runs = [

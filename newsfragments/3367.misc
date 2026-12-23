@@ -1,0 +1,1 @@
+Faster refinement: fewer selections of the reflection table and of scan-varying derivatives, no repeated predictions, and outlier rejection jobs that carry only the columns they use. The Gauss-Newton and Levenberg-Marquardt engines predict at the start of ``run`` and whenever the parameter vector changes, and ``build_up`` uses the current predictions.
