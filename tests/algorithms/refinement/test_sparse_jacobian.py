@@ -8,7 +8,7 @@ import copy
 
 import pytest
 
-from dxtbx.model.experiment_list import ExperimentListFactory
+from dxtbx.model.experiment_list import ExperimentList, ExperimentListFactory
 from libtbx import phil
 from scitbx import sparse
 
@@ -110,6 +110,12 @@ def test_sparse_jacobian_stills(dials_data):
     reflections = flex.reflection_table.from_file(
         data_dir / "cspad_reflections_step7_300.pickle"
     )
+    # The first 10 of the 300 crystals already put reflections on all 64 panels,
+    # and keep the dense comparison Jacobian small
+    n_crystals = 10
+    experiments = ExperimentList(list(experiments)[:n_crystals])
+    reflections = reflections.select(reflections["id"] < n_crystals)
+    assert len(set(reflections["panel"])) == len(experiments[0].detector)
     _check_jacobians(
         experiments,
         reflections,
