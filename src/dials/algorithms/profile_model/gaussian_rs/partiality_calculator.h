@@ -29,7 +29,7 @@ namespace dials { namespace algorithms { namespace profile_model {
   namespace gaussian_rs {
 
     // Use a load of stuff from other namespaces
-    using boost::math::erf;
+    using std::erf;  // exp48: double precision (boost promotes to long double)
     using dxtbx::model::BeamBase;
     using dxtbx::model::Detector;
     using dxtbx::model::Goniometer;

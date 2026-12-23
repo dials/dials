@@ -826,15 +826,17 @@ namespace dials { namespace af { namespace boost_python {
   af::shared<double> mean_modelled_background(const const_ref<Shoebox<FloatType> >& a) {
     af::shared<double> result(a.size());
     for (std::size_t i = 0; i < result.size(); ++i) {
-      af::versa<FloatType, af::c_grid<3> > data = a[i].background;
-      af::versa<uint8_t, af::c_grid<3> > mask = a[i].mask;
+      // exp48: branch-free so the loop vectorises
+      const FloatType* data = a[i].background.begin();
+      const uint8_t* mask = a[i].mask.begin();
+      std::size_t n = a[i].background.size();
+      DIALS_ASSERT(a[i].mask.size() == n);
       double mean = 0.0;
       std::size_t count = 0;
-      for (std::size_t j = 0; j < data.size(); ++j) {
-        if (mask[j] & BackgroundUsed) {
-          mean += data[j];
-          count += 1;
-        }
+      for (std::size_t j = 0; j < n; ++j) {
+        bool used = (mask[j] & BackgroundUsed) != 0;
+        mean += used ? (double)data[j] : 0.0;
+        count += used ? 1 : 0;
       }
       if (count > 0) {
         mean /= count;

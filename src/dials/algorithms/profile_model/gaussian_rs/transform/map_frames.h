@@ -28,7 +28,7 @@
 namespace dials { namespace algorithms { namespace profile_model {
   namespace gaussian_rs { namespace transform {
 
-    using boost::math::erf;
+    using std::erf;  // exp48: double precision (boost promotes to long double)
     using scitbx::vec2;
 
     /**

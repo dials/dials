@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_MASK_FOREGROUND_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_MASK_FOREGROUND_H
 
+#include <vector>
 #include <memory>
 #include <scitbx/vec2.h>
 #include <scitbx/vec3.h>
@@ -374,30 +375,38 @@ namespace dials { namespace algorithms { namespace profile_model {
           }
         }
 
+        // exp48: the rotation term depends only on the frame and the in-plane
+        // term only on the pixel, so compute each once and walk the mask in
+        // memory order. Same arithmetic as before.
+        std::vector<double> dxy_min((std::size_t)ysize * xsize);
         for (int j = 0; j < ysize; ++j) {
           for (int i = 0; i < xsize; ++i) {
             double dxy1 = dxy_array(j, i);
             double dxy2 = dxy_array(j + 1, i);
             double dxy3 = dxy_array(j, i + 1);
             double dxy4 = dxy_array(j + 1, i + 1);
-            double dxy = std::min(std::min(dxy1, dxy2), std::min(dxy3, dxy4));
-            for (std::size_t k = 0; k < zsize; ++k) {
-              if (z0 + (int)k >= index0_ && z0 + (int)k < index1_) {
-                double gz1 =
-                  cs.from_rotation_angle_fast(phi0_ + (z0 + k - index0_) * dphi_);
-                double gz2 =
-                  cs.from_rotation_angle_fast(phi0_ + (z0 + k + 1 - index0_) * dphi_);
-                double gz = std::abs(gz1) < std::abs(gz2) ? gz1 : gz2;
-                double gzc2 = gz * gz * delta_m_r2;
-                /* int mask_value = (dxy + gzc2 <= 1.0) ? Foreground : Background; */
-                if (!adjacent) {
-                  uint8_t mask_value = (dxy <= 1.0) ? Foreground : Background;
-                  mask(k, j, i) |= mask_value;
-                } else {
-                  if (dxy + gzc2 <= 1.0) {
-                    mask(k, j, i) |= Overlapped;
-                  }
-                }
+            dxy_min[(std::size_t)j * xsize + i] =
+              std::min(std::min(dxy1, dxy2), std::min(dxy3, dxy4));
+          }
+        }
+        for (std::size_t k = 0; k < zsize; ++k) {
+          if (!(z0 + (int)k >= index0_ && z0 + (int)k < index1_)) {
+            continue;
+          }
+          uint8_t* mk = &mask(k, 0, 0);
+          if (!adjacent) {
+            for (std::size_t n = 0; n < dxy_min.size(); ++n) {
+              mk[n] |= (dxy_min[n] <= 1.0) ? Foreground : Background;
+            }
+          } else {
+            double gz1 = cs.from_rotation_angle_fast(phi0_ + (z0 + k - index0_) * dphi_);
+            double gz2 =
+              cs.from_rotation_angle_fast(phi0_ + (z0 + k + 1 - index0_) * dphi_);
+            double gz = std::abs(gz1) < std::abs(gz2) ? gz1 : gz2;
+            double gzc2 = gz * gz * delta_m_r2;
+            for (std::size_t n = 0; n < dxy_min.size(); ++n) {
+              if (dxy_min[n] + gzc2 <= 1.0) {
+                mk[n] |= Overlapped;
               }
             }
           }
