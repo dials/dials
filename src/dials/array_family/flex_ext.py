@@ -636,60 +636,14 @@ class _:
         x2, y2, z2 = other["xyzcal.px"].parts()
         p2 = other["panel"]
 
-        class Match:
-            def __init__(self):
-                self.a = []
-                self.b = []
-
-        # Create the match lookup
-        lookup = collections.defaultdict(Match)
-        for i in range(len(self)):
-            item = h1[i] + (e1[i], i1[i], p1[i])
-            lookup[item].a.append(i)
-
-        # Add matches from input reflections
-        for i in range(len(other)):
-            item = h2[i] + (e2[i], i2[i], p2[i])
-            if item in lookup:
-                lookup[item].b.append(i)
-
-        # Create the list of matches
-        match1 = []
-        match2 = []
-        for item, value in lookup.items():
-            if len(value.b) == 0:
-                continue
-            elif len(value.a) == 1 and len(value.b) == 1:
-                match1.append(value.a[0])
-                match2.append(value.b[0])
-            else:
-                matched = {}
-                for i in value.a:
-                    d = []
-                    for j in value.b:
-                        dx = x1[i] - x2[j]
-                        dy = y1[i] - y2[j]
-                        dz = z1[i] - z2[j]
-                        d.append((i, j, dx**2 + dy**2 + dz**2))
-                    i, j, d = min(d, key=lambda x: x[2])
-                    if j not in matched:
-                        matched[j] = (i, d)
-                    elif d < matched[j][1]:
-                        matched[j] = (i, d)
-                for key1, value1 in matched.items():
-                    match1.append(value1[0])
-                    match2.append(key1)
-
-        # Select everything which matches
-        sind = cctbx.array_family.flex.size_t(match1)
-        oind = cctbx.array_family.flex.size_t(match2)
-
-        # Sort by self index
-        sort_index = cctbx.array_family.flex.size_t(
-            sorted(range(len(sind)), key=lambda x: sind[x])
+        match1, match2 = _match_keys_numpy(
+            (h1, e1, i1, p1, x1, y1, z1), (h2, e2, i2, p2, x2, y2, z2)
         )
-        sind = sind.select(sort_index)
-        oind = oind.select(sort_index)
+
+        # Select everything which matches, sorted by self index
+        order = np.argsort(match1, kind="stable")
+        sind = flumpy.from_numpy(np.ascontiguousarray(match1[order]))
+        oind = flumpy.from_numpy(np.ascontiguousarray(match2[order]))
 
         s2 = self.select(sind)
         o2 = other.select(oind)
@@ -1616,3 +1570,80 @@ class reflection_table_selector:
         else:
             mask1 = mask2
         return mask1
+
+
+def _match_keys_numpy(first, second):
+    """Pair rows of two tables with equal (miller index, entering, id, panel).
+
+    Where a key occurs once in each table the rows pair directly. Otherwise each
+    row of the first table takes its nearest row (by xyzcal.px) of the second,
+    and each row of the second keeps the nearest of the rows that took it, ties
+    going to the earlier row: the rule of the original per-row Python loop.
+    """
+    h1, e1, i1, p1, x1, y1, z1 = first
+    h2, e2, i2, p2, x2, y2, z2 = second
+
+    def keys(h, e, i, p):
+        hkl = h.as_vec3_double().as_numpy_array().astype(np.int64)
+        return np.column_stack(
+            [
+                hkl,
+                e.as_numpy_array().astype(np.int64),
+                i.as_numpy_array().astype(np.int64),
+                p.as_numpy_array().astype(np.int64),
+            ]
+        )
+
+    k1, k2 = keys(h1, e1, i1, p1), keys(h2, e2, i2, p2)
+    n1 = len(k1)
+    k = np.concatenate([k1, k2])
+    lo = k.min(axis=0) if len(k) else np.zeros(6, dtype=np.int64)
+    span = (k.max(axis=0) - lo + 1) if len(k) else np.ones(6, dtype=np.int64)
+    if np.prod(span.astype(float)) < 2.0**62:
+        # pack each key into one integer (mixed radix) for a fast 1-D unique
+        stride = np.concatenate([np.cumprod(span[::-1])[::-1][1:], [1]])
+        _, inv = np.unique((k - lo) @ stride, return_inverse=True)
+    else:
+        _, inv = np.unique(k, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    g1, g2 = inv[:n1], inv[n1:]
+    ng = int(inv.max()) + 1 if inv.size else 0
+    c1 = np.bincount(g1, minlength=ng)
+    c2 = np.bincount(g2, minlength=ng)
+    # rows of each group in row order
+    o1 = np.argsort(g1, kind="stable")
+    o2 = np.argsort(g2, kind="stable")
+    s1 = np.concatenate([[0], np.cumsum(c1)])
+    s2 = np.concatenate([[0], np.cumsum(c2)])
+    single = (c1 == 1) & (c2 == 1)
+    match1 = [o1[s1[:-1][single]]]
+    match2 = [o2[s2[:-1][single]]]
+    multi = np.flatnonzero((c1 >= 1) & (c2 >= 1) & ~single)
+    if multi.size:
+        xyz1 = np.column_stack(
+            [x1.as_numpy_array(), y1.as_numpy_array(), z1.as_numpy_array()]
+        )
+        xyz2 = np.column_stack(
+            [x2.as_numpy_array(), y2.as_numpy_array(), z2.as_numpy_array()]
+        )
+        m1, m2 = [], []
+        for g in multi:
+            a = o1[s1[g] : s1[g + 1]]
+            b = o2[s2[g] : s2[g + 1]]
+            d = ((xyz1[a, None, :] - xyz2[None, b, :]) ** 2).sum(axis=2)
+            best = d.argmin(axis=1)  # first minimum, as min() did
+            matched = {}
+            for row, (ia, jb) in enumerate(zip(a, best)):
+                dist = d[row, jb]
+                j = b[jb]
+                if j not in matched or dist < matched[j][1]:
+                    matched[j] = (ia, dist)
+            for j, (ia, _) in matched.items():
+                m1.append(ia)
+                m2.append(j)
+        match1.append(np.array(m1, dtype=np.int64))
+        match2.append(np.array(m2, dtype=np.int64))
+    return (
+        np.concatenate(match1).astype(np.uint64),
+        np.concatenate(match2).astype(np.uint64),
+    )

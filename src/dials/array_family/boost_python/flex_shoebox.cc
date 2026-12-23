@@ -21,6 +21,7 @@
 #include <dials/model/data/observation.h>
 #include <dials/algorithms/image/connected_components/connected_components.h>
 #include <dials/algorithms/spot_prediction/pixel_to_miller_index.h>
+#include <scitbx/math/r3_rotation.h>
 #include <dials/config.h>
 
 #include <dxtbx/array_family/ref_pickle_double_buffered.h>
@@ -1050,11 +1051,73 @@ namespace dials { namespace af { namespace boost_python {
                                      const Goniometer& goniometer,
                                      const Scan& scan,
                                      const CrystalBase& crystal) {
+    // exp48: same arithmetic as PixelToMillerIndex::h (the matrix product
+    // A^-1 F^-1 R^T S^-1 is formed first, then applied to r), but the matrix
+    // is built once per image plane rather than twice per pixel, the pixel
+    // s1 once per (x, y) rather than per plane, and shoeboxes run in parallel.
     DIALS_ASSERT(self.size() == hkl.size());
-    af::shared<bool> modified(self.size());
-    PixelToMillerIndex compute_miller_index(beam, detector, goniometer, scan, crystal);
-    for (std::size_t i = 0; i < self.size(); ++i) {
-      modified[i] = mask_neighbouring_single(self[i], hkl[i], compute_miller_index);
+    vec3<double> m2 = goniometer.get_rotation_axis_datum();
+    DIALS_ASSERT(!(m2[0] == 0 && m2[1] == 0 && m2[2] == 0));
+    vec3<double> s0 = beam.get_s0();
+    double s0_length = s0.length();
+    scitbx::mat3<double> S_inv = goniometer.get_setting_rotation().inverse();
+    scitbx::mat3<double> F_inv = goniometer.get_fixed_rotation().inverse();
+    scitbx::mat3<double> A_inv = crystal.get_A().inverse();
+    af::shared<bool> modified(self.size(), false);
+    long n = self.size();
+#pragma omp parallel for schedule(dynamic, 64)
+    for (long i = 0; i < n; ++i) {
+      Shoebox<FloatType>& sbox = self[i];
+      int x0 = sbox.bbox[0], x1 = sbox.bbox[1];
+      int y0 = sbox.bbox[2], y1 = sbox.bbox[3];
+      int z0 = sbox.bbox[4], z1 = sbox.bbox[5];
+      DIALS_ASSERT(x0 < x1);
+      DIALS_ASSERT(y0 < y1);
+      DIALS_ASSERT(z0 < z1);
+      DIALS_ASSERT(sbox.is_consistent());
+      std::size_t xsize = sbox.xsize(), ysize = sbox.ysize(), zsize = sbox.zsize();
+      const dxtbx::model::Panel& panel = detector[sbox.panel];
+      std::vector<scitbx::mat3<double> > M(zsize + 1);
+      for (std::size_t z = 0; z <= zsize; ++z) {
+        double angle = scan.get_angle_from_array_index(double(z0) + double(z));
+        scitbx::mat3<double> R = scitbx::math::r3_rotation::axis_and_angle_as_matrix(m2, angle);
+        M[z] = A_inv * F_inv * R.transpose() * S_inv;
+      }
+      std::vector<vec3<double> > r(xsize * ysize);
+      for (std::size_t y = 0; y < ysize; ++y) {
+        for (std::size_t x = 0; x < xsize; ++x) {
+          vec3<double> s1 =
+            panel.get_pixel_lab_coord(scitbx::vec2<double>(x0 + x + 0.5, y0 + y + 0.5))
+              .normalize()
+            * s0_length;
+          r[y * xsize + x] = s1 - s0;
+        }
+      }
+      // in_h[z][xy]: whether the pixel corner plane z rounds to this hkl
+      cctbx::miller::index<> h0 = hkl[i];
+      std::vector<char> in_h((zsize + 1) * xsize * ysize);
+      for (std::size_t z = 0; z <= zsize; ++z) {
+        for (std::size_t j = 0; j < xsize * ysize; ++j) {
+          vec3<double> ph = M[z] * r[j];
+          in_h[z * xsize * ysize + j] = (int)std::floor(ph[0] + 0.5) == h0[0]
+                                        && (int)std::floor(ph[1] + 0.5) == h0[1]
+                                        && (int)std::floor(ph[2] + 0.5) == h0[2];
+        }
+      }
+      bool mod = false;
+      uint8_t mask_code = Valid | Background;
+      for (std::size_t z = 0; z < zsize; ++z) {
+        for (std::size_t y = 0; y < ysize; ++y) {
+          for (std::size_t x = 0; x < xsize; ++x) {
+            std::size_t j = y * xsize + x;
+            if (!(in_h[z * xsize * ysize + j] && in_h[(z + 1) * xsize * ysize + j])) {
+              sbox.mask(z, y, x) = mask_code;
+              mod = true;
+            }
+          }
+        }
+      }
+      modified[i] = mod;
     }
     return modified;
   }

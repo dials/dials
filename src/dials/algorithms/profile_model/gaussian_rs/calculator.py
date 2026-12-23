@@ -72,7 +72,13 @@ class ComputeEsdBeamDivergence:
                 panel = shoebox[r].panel
                 s1_centroid.append(detector[panel].get_pixel_lab_coord(xyz[r][0:2]))
         else:
-            s1_centroid = reflections["s1"]
+            from dials_algorithms_profile_model_gaussian_rs_ext import (
+                beam_direction_variances,
+            )
+
+            return beam_direction_variances(
+                shoebox, reflections["s1"], detector
+            ).as_numpy_array()
 
         for r in range(len(reflections)):
             # Get the coordinates and values of valid shoebox pixels
@@ -412,6 +418,10 @@ class ComputeEsdReflectingRange:
 
             # Calculate the zeta list
             zeta = reflections["zeta"]
+
+            from dials_algorithms_profile_model_gaussian_rs_ext import tau_and_zeta
+
+            return tau_and_zeta(sbox, phi, zeta, scan)
 
             # Calculate the list of tau values
             tau = []

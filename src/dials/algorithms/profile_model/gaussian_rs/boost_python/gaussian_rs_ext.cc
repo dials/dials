@@ -18,6 +18,7 @@
 #include <dials/algorithms/profile_model/gaussian_rs/ideal_profile.h>
 #include <dials/algorithms/profile_model/gaussian_rs/coordinate_system.h>
 #include <dials/algorithms/profile_model/gaussian_rs/modeller.h>
+#include <dials/algorithms/profile_model/gaussian_rs/sigma_estimation.h>
 #include <dials/algorithms/profile_model/modeller/boost_python/empirical_profile_modeller_wrapper.h>
 
 namespace dials { namespace algorithms { namespace profile_model {
@@ -169,6 +170,12 @@ namespace dials { namespace algorithms { namespace profile_model {
 
     BOOST_PYTHON_MODULE(dials_algorithms_profile_model_gaussian_rs_ext) {
       export_modeller();
+      def("beam_direction_variances",
+          &beam_direction_variances,
+          (arg("shoebox"), arg("s1"), arg("detector")));
+      def("tau_and_zeta",
+          &tau_and_zeta,
+          (arg("shoebox"), arg("phi"), arg("zeta"), arg("scan")));
 
       class_<BBoxCalculatorIface, boost::noncopyable>("BBoxCalculatorIface", no_init)
         .def("__call__",
