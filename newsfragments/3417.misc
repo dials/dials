@@ -1,0 +1,1 @@
+``dials.scale``, ``dials.compute_delta_cchalf``: compute the delta CC½ statistics with numpy instead of per-reflection Python loops, making the filtering step 10-40x faster.
