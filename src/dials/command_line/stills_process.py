@@ -395,6 +395,11 @@ def sync_geometry(src, dest):
     nodes and leaf-panel local frames) onto `dest`, which requires the two trees
     to have the same shape. A `ValueError` is raised if the shapes differ, rather
     than silently mis-pairing nodes (which the previous `zip`-by-child copy did).
+
+    A lens distortion model (dxtbx Optics) of a `src` panel is copied with
+    the frame, replacing any parallax correction of `dest`: its optical axis
+    is a position on the panel, and for electrons the geometry and the
+    distortion change together between sessions.
     """
     if src.is_panel() != dest.is_panel():
         raise ValueError(
@@ -410,6 +415,13 @@ def sync_geometry(src, dest):
     dest.set_local_frame(
         src.get_local_fast_axis(), src.get_local_slow_axis(), src.get_local_origin()
     )
+    if src.is_panel() and src.get_px_mm_strategy().name() == "OpticsPxMmStrategy":
+        if dest.get_px_mm_strategy().name().startswith("Offset"):
+            raise ValueError(
+                "The images have dx, dy maps, which cannot be combined with the "
+                "lens distortion model of the reference geometry"
+            )
+        dest.set_px_mm_strategy(src.get_px_mm_strategy())
     if not src.is_panel():
         for src_child, dest_child in zip(src, dest):
             sync_geometry(src_child, dest_child)
