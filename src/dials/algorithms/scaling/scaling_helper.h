@@ -133,21 +133,54 @@ scitbx::sparse::matrix<double> elementwise_square(scitbx::sparse::matrix<double>
 scitbx::af::shared<double> limit_outlier_weights(
   scitbx::af::shared<double> weights,
   scitbx::sparse::matrix<double> h_index_mat) {
-  scitbx::math::median_functor med;
-  for (int i = 0; i < h_index_mat.n_cols(); ++i) {
+  // exp48: groups gathered serially into CSR form, then each group's median
+  // (exact, same value as median_functor) and cap applied in parallel. Each
+  // reflection belongs to one group, so groups write disjoint weights.
+  long n_groups = h_index_mat.n_cols();
+  std::vector<std::size_t> offsets(n_groups + 1, 0);
+  std::vector<std::size_t> members;
+  members.reserve(weights.size());
+  for (long i = 0; i < n_groups; ++i) {
     const col_type column = h_index_mat.col(i);
-    scitbx::af::shared<double> theseweights;
     for (col_type::const_iterator it = column.begin(); it != column.end(); ++it) {
-      int refl_idx = it.index();
-      theseweights.push_back(weights[refl_idx]);
+      std::size_t r = it.index();
+      DIALS_ASSERT(r < weights.size());
+      members.push_back(r);
     }
-    // now get the median
-    double median = med(theseweights.ref());
-    double ceil = 10.0 * median;
-    for (col_type::const_iterator it = column.begin(); it != column.end(); ++it) {
-      int refl_idx = it.index();
-      if (weights[refl_idx] > ceil) {
-        weights[refl_idx] = ceil;
+    offsets[i + 1] = members.size();
+  }
+  double* w = weights.begin();
+#if defined(_OPENMP)
+  bool par = n_groups > 1000 && scitbx::omp_fork_safe();
+#pragma omp parallel if (par)
+#endif
+  {
+    std::vector<double> these;
+#if defined(_OPENMP)
+#pragma omp for schedule(dynamic, 256)
+#endif
+    for (long i = 0; i < n_groups; ++i) {
+      std::size_t b = offsets[i], e = offsets[i + 1], n = e - b;
+      if (n == 0) continue;  // median_functor asserts; not reached in practice
+      these.resize(n);
+      for (std::size_t k = 0; k < n; ++k) these[k] = w[members[b + k]];
+      double median;
+      if (n == 1) {
+        median = these[0];
+      } else if (n == 2) {
+        median = (these[0] + these[1]) / 2;
+      } else {
+        std::nth_element(these.begin(), these.begin() + n / 2, these.end());
+        double k = these[n / 2];
+        if (n % 2) {
+          median = k;
+        } else {
+          median = (k + *std::max_element(these.begin(), these.begin() + n / 2)) / 2;
+        }
+      }
+      double ceil = 10.0 * median;
+      for (std::size_t k = b; k < e; ++k) {
+        if (w[members[k]] > ceil) w[members[k]] = ceil;
       }
     }
   }
