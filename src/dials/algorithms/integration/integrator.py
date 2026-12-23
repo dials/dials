@@ -126,7 +126,7 @@ def generate_phil_scope():
       use_dynamic_mask = True
         .type = bool
         .help = "Use dynamic mask if available"
-      compress_shoeboxes = True
+      compress_shoeboxes = False
         .type = bool
         .help = "Keep the pixels of each 3D shoebox compressed in memory until"
                 "all of its frames have been read. This reduces the memory"
