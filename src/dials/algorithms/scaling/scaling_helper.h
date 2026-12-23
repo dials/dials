@@ -714,47 +714,52 @@ matrix<double> create_sph_harm_table(
 }
 
 boost::python::list create_sph_harm_lookup_table(int lmax, int points_per_degree) {
+  // exp48: every (l, m) table is filled in parallel over grid points
+  // (boost::math::spherical_harmonic is a pure function); tables are
+  // allocated serially and appended to the Python list afterwards.
   nss_spherical_harmonics<double> nsssphe(
     lmax, 50000, log_factorial_generator<double>((2 * lmax) + 1));
   boost::python::list coefficients_list;
   double sqrt2 = 1.414213562;
   int n_items = 360 * 180 * points_per_degree * points_per_degree;
+  std::vector<scitbx::af::shared<double> > tables;
+  std::vector<int> ls, ms;
   for (int l = 1; l < lmax + 1; l++) {
     for (int m = -1 * l; m < l + 1; m++) {
-      scitbx::af::shared<double> coefficients(n_items);
-      if (m < 0) {
-        double prefactor = sqrt2 * pow(-1.0, m);
-        for (int i = 0; i < n_items; i++) {
-          double theta = (floor(i / (360.0 * points_per_degree)) * scitbx::constants::pi
-                          / (180.0 * points_per_degree));
-          double phi = ((i % (360 * points_per_degree)) * scitbx::constants::pi
-                        / (180.0 * points_per_degree));
-          coefficients[i] =
-            prefactor
-            * (nsssphe.spherical_harmonic_direct(l, -1 * m, theta, phi).imag());
-        }
-      } else if (m == 0) {
-        for (int i = 0; i < n_items; i++) {
-          double theta = (floor(i / (360.0 * points_per_degree)) * scitbx::constants::pi
-                          / (180.0 * points_per_degree));
-          double phi = ((i % (360 * points_per_degree)) * scitbx::constants::pi
-                        / (180.0 * points_per_degree));
-          coefficients[i] = nsssphe.spherical_harmonic_direct(l, 0, theta, phi).real();
-        }
-      } else {
-        double prefactor = sqrt2 * pow(-1.0, m);
-        for (int i = 0; i < n_items; i++) {
-          double theta = (floor(i / (360.0 * points_per_degree)) * scitbx::constants::pi
-                          / (180.0 * points_per_degree));
-          double phi = ((i % (360 * points_per_degree)) * scitbx::constants::pi
-                        / (180.0 * points_per_degree));
-          coefficients[i] =
-            prefactor * (nsssphe.spherical_harmonic_direct(l, m, theta, phi).real());
-        }
-      }
-      coefficients_list.append(coefficients);
+      tables.push_back(scitbx::af::shared<double>(
+        n_items, scitbx::af::init_functor_null<double>()));
+      ls.push_back(l);
+      ms.push_back(m);
     }
   }
+  std::vector<double*> out(tables.size());
+  for (std::size_t t = 0; t < tables.size(); ++t) out[t] = tables[t].begin();
+  long n_tables = static_cast<long>(tables.size());
+  long n_total = n_tables * n_items;
+  bool par = scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) if (par)
+  for (long k = 0; k < n_total; ++k) {
+    long t = k / n_items;
+    int i = static_cast<int>(k % n_items);
+    int l = ls[t];
+    int m = ms[t];
+    double theta = (floor(i / (360.0 * points_per_degree)) * scitbx::constants::pi
+                    / (180.0 * points_per_degree));
+    double phi = ((i % (360 * points_per_degree)) * scitbx::constants::pi
+                  / (180.0 * points_per_degree));
+    double v;
+    if (m < 0) {
+      double prefactor = sqrt2 * pow(-1.0, m);
+      v = prefactor * (nsssphe.spherical_harmonic_direct(l, -1 * m, theta, phi).imag());
+    } else if (m == 0) {
+      v = nsssphe.spherical_harmonic_direct(l, 0, theta, phi).real();
+    } else {
+      double prefactor = sqrt2 * pow(-1.0, m);
+      v = prefactor * (nsssphe.spherical_harmonic_direct(l, m, theta, phi).real());
+    }
+    out[t][i] = v;
+  }
+  for (std::size_t t = 0; t < tables.size(); ++t) coefficients_list.append(tables[t]);
   return coefficients_list;
 }
 
