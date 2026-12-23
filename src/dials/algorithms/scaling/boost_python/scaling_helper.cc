@@ -18,6 +18,12 @@ namespace dials_scaling { namespace boost_python {
         (arg("h_index_matrix"), arg("z_scores"), arg("zmax")));
   }
 
+  void export_normdev_outlier_rejection() {
+    def("normdev_outlier_rejection",
+        &normdev_outlier_rejection,
+        (arg("group"), arg("intensity"), arg("g"), arg("w"), arg("zmax")));
+  }
+
   void export_elementwise_square() {
     def("elementwise_square", &elementwise_square, (arg("m")));
   }

@@ -12,6 +12,7 @@ namespace dials_scaling { namespace boost_python {
   void export_calc_sigmasq();
   void export_row_multiply();
   void export_determine_outlier_indices();
+  void export_normdev_outlier_rejection();
   void export_calc_dIh_by_dpi();
   void export_calc_jacobian();
   void export_calculate_harmonic_tables_from_selections();
@@ -34,6 +35,7 @@ namespace dials_scaling { namespace boost_python {
     export_calc_sigmasq();
     export_row_multiply();
     export_determine_outlier_indices();
+    export_normdev_outlier_rejection();
     export_calc_dIh_by_dpi();
     export_calc_jacobian();
     export_calculate_harmonic_tables_from_selections();

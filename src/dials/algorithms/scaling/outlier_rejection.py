@@ -20,7 +20,11 @@ from scitbx.array_family import flex
 
 from dials.algorithms.scaling.Ih_table import IhTable
 from dials.util.normalisation import quasi_normalisation
-from dials_scaling_ext import determine_outlier_indices, limit_outlier_weights
+from dials_scaling_ext import (
+    determine_outlier_indices,
+    limit_outlier_weights,
+    normdev_outlier_rejection,
+)
 
 logger = logging.getLogger("dials")
 
@@ -356,7 +360,28 @@ class NormDevOutlierRejection(OutlierRejectionBase):
         )
 
     def _do_outlier_rejection(self):
-        """Add indices (w.r.t. the Ih_table data) to self._outlier_indices."""
+        """Add indices (w.r.t. the Ih_table data) to self._outlier_indices.
+
+        All rounds at once in C++: each group is rejected from independently.
+        """
+        block = self._Ih_table_block
+        csr = block._csc_h_index_matrix.tocsr()
+        assert csr.indices.size == block.size  # one group per reflection
+        rows = flumpy.to_numpy(
+            normdev_outlier_rejection(
+                flumpy.from_numpy(csr.indices.astype(np.uint64)),
+                flumpy.from_numpy(np.ascontiguousarray(block.intensities)),
+                flumpy.from_numpy(np.ascontiguousarray(block.inverse_scale_factors)),
+                flumpy.from_numpy(np.ascontiguousarray(self.weights)),
+                self._zmax,
+            )
+        )
+        rows = np.sort(rows.astype(np.int64))
+        self._outlier_indices = block.Ih_table["loc_indices"].to_numpy()[rows]
+        self._datasets = block.Ih_table["dataset_id"].to_numpy()[rows]
+
+    def _do_outlier_rejection_rounds(self):
+        """The original round-by-round implementation, kept for reference."""
         self._round_of_outlier_rejection()
         n_outliers = self._outlier_indices.size
         n_new_outliers = n_outliers

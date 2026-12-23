@@ -313,6 +313,70 @@ scitbx::af::shared<std::size_t> calc_lookup_index(
   return lookup_index;
 }
 
+/**
+ * The whole iterative normalised-deviation outlier rejection in one pass.
+ * Each symmetry group is independent: repeatedly compute each member's
+ * deviation from the weighted mean of the other members, and reject the
+ * worst while it exceeds zmax and the group has more than two members.
+ * Same rule as NormDevOutlierRejection, without rebuilding the table between
+ * rounds. Returns the rejected row indices.
+ */
+inline scitbx::af::shared<std::size_t> normdev_outlier_rejection(
+  scitbx::af::const_ref<std::size_t> const& group,
+  scitbx::af::const_ref<double> const& intensity,
+  scitbx::af::const_ref<double> const& g,
+  scitbx::af::const_ref<double> const& w,
+  double zmax) {
+  std::size_t n = group.size();
+  DIALS_ASSERT(intensity.size() == n && g.size() == n && w.size() == n);
+  std::size_t n_groups = 0;
+  for (std::size_t i = 0; i < n; ++i) n_groups = std::max(n_groups, group[i] + 1);
+  // rows of each group, in row order (counting sort)
+  std::vector<std::size_t> start(n_groups + 1, 0), rows(n);
+  for (std::size_t i = 0; i < n; ++i) start[group[i] + 1]++;
+  for (std::size_t k = 0; k < n_groups; ++k) start[k + 1] += start[k];
+  {
+    std::vector<std::size_t> fill(start.begin(), start.end() - 1);
+    for (std::size_t i = 0; i < n; ++i) rows[fill[group[i]]++] = i;
+  }
+  scitbx::af::shared<std::size_t> outliers;
+  std::vector<std::size_t> members;
+  for (std::size_t k = 0; k < n_groups; ++k) {
+    members.assign(rows.begin() + start[k], rows.begin() + start[k + 1]);
+    while (members.size() > 2) {
+      double s1 = 0, s2 = 0;
+      for (std::size_t m = 0; m < members.size(); ++m) {
+        std::size_t i = members[m];
+        s1 += w[i] * g[i] * intensity[i];
+        s2 += w[i] * g[i] * g[i];
+      }
+      double max_z = zmax;
+      std::size_t worst = members.size();
+      for (std::size_t m = 0; m < members.size(); ++m) {
+        std::size_t i = members[m];
+        double o1 = s1 - w[i] * g[i] * intensity[i];
+        double o2 = s2 - w[i] * g[i] * g[i];
+        DIALS_ASSERT(w[i] > 0);
+        double z;
+        if (o2 == 0.0) {
+          z = 1000;  // as in the Python: force rejection
+        } else {
+          z = std::abs((intensity[i] - g[i] * o1 / o2)
+                       / std::sqrt(1.0 / w[i] + g[i] * g[i] / o2));
+        }
+        if (z > max_z) {
+          max_z = z;
+          worst = m;
+        }
+      }
+      if (worst == members.size()) break;
+      outliers.push_back(members[worst]);
+      members.erase(members.begin() + worst);
+    }
+  }
+  return outliers;
+}
+
 boost::python::tuple determine_outlier_indices(
   scitbx::sparse::matrix<double> h_index_mat,
   scitbx::af::shared<double> z_scores,
