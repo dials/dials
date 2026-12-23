@@ -80,6 +80,50 @@ namespace dials { namespace algorithms {
   }  // namespace detail
 
   /**
+   * exp48: robust Poisson mean of Y, fitting on a histogram when every value
+   * is a small non-negative integer (photon counts), as quicken does; the
+   * median comes from the same histogram.
+   */
+  template <typename RPM>
+  RPM robust_mean_of(const af::const_ref<double>& Y,
+                     double tuning_constant,
+                     std::size_t max_iter) {
+    const std::size_t max_bins = 1024;
+    std::size_t n = Y.size();
+    std::size_t max_value = 0;
+    bool counts = n > 0;
+    for (std::size_t i = 0; i < n && counts; ++i) {
+      double v = Y[i];
+      if (v >= 0 && v < (double)max_bins && v == std::floor(v)) {
+        max_value = std::max(max_value, (std::size_t)v);
+      } else {
+        counts = false;
+      }
+    }
+    if (!counts) {
+      double median = detail::median(Y);
+      if (median == 0) median = 1.0;
+      return RPM(Y, median, tuning_constant, 1e-3, max_iter);
+    }
+    std::size_t histogram[max_bins];
+    std::fill(histogram, histogram + max_value + 1, 0);
+    for (std::size_t i = 0; i < n; ++i) histogram[(std::size_t)Y[i]]++;
+    af::shared<double> value, count;
+    double median = -1;
+    std::size_t below = 0;
+    for (std::size_t v = 0; v <= max_value; ++v) {
+      if (histogram[v] == 0) continue;
+      below += histogram[v];
+      if (median < 0 && below > n / 2) median = (double)v;
+      value.push_back((double)v);
+      count.push_back((double)histogram[v]);
+    }
+    if (median == 0) median = 1.0;
+    return RPM(value.const_ref(), count.const_ref(), median, tuning_constant, 1e-3,
+               max_iter);
+  }
+
+  /**
    * A class to create the background model
    */
   class GLMBackgroundCreator {
@@ -243,15 +287,9 @@ namespace dials { namespace algorithms {
         }
         DIALS_ASSERT(l == Y.size());
 
-        // Compute the median value for the starting value
-        double median = detail::median(Y.const_ref());
-        if (median == 0) {
-          median = 1.0;
-        }
-
-        // Compute the result
-        RobustPoissonMean result(
-          Y.const_ref(), median, tuning_constant_, 1e-3, max_iter_);
+        // Compute the result (starting from the median)
+        RobustPoissonMean result = robust_mean_of<RobustPoissonMean>(
+          Y.const_ref(), tuning_constant_, max_iter_);
         DIALS_ASSERT(result.converged());
 
         // Compute the background
@@ -300,15 +338,9 @@ namespace dials { namespace algorithms {
       }
       DIALS_ASSERT(j == Y.size());
 
-      // Compute the median value for the starting value
-      double median = detail::median(Y.const_ref());
-      if (median == 0) {
-        median = 1.0;
-      }
-
-      // Compute the result
-      RobustPoissonMean result(
-        Y.const_ref(), median, tuning_constant_, 1e-3, max_iter_);
+      // Compute the result (starting from the median)
+      RobustPoissonMean result = robust_mean_of<RobustPoissonMean>(
+        Y.const_ref(), tuning_constant_, max_iter_);
       DIALS_ASSERT(result.converged());
 
       // Compute the background

@@ -59,6 +59,28 @@ namespace dials { namespace algorithms {
     /**
      * @returns The poisson mean
      */
+    /**
+     * exp48: the same fit from a histogram of the observations: value[i]
+     * occurs count[i] times. Each iteration costs the number of distinct
+     * values instead of the number of pixels.
+     */
+    RobustPoissonMean(const af::const_ref<double>& value,
+                      const af::const_ref<double>& count,
+                      double mean0,
+                      double c,
+                      double tolerance,
+                      std::size_t max_iter)
+        : niter_(0), error_(0), c_(c), tolerance_(tolerance), max_iter_(max_iter) {
+      SCITBX_ASSERT(value.size() > 0);
+      SCITBX_ASSERT(value.size() == count.size());
+      SCITBX_ASSERT(mean0 > 0);
+      SCITBX_ASSERT(c > 0);
+      SCITBX_ASSERT(tolerance > 0);
+      SCITBX_ASSERT(max_iter > 0);
+      beta_ = std::log(mean0);
+      compute_weighted(value, count);
+    }
+
     double mean() const {
       DIALS_ASSERT(beta_ > -300 && beta_ < 300);
       return std::exp(beta_);
@@ -137,6 +159,40 @@ namespace dials { namespace algorithms {
         beta_ += U;
 
         // If error is within tolerance then break
+        error_ = std::sqrt(sum_delta_sq / std::max(1e-10, sum_beta_sq));
+        if (error_ < tolerance_) {
+          break;
+        }
+      }
+    }
+
+    void compute_weighted(const af::const_ref<double>& value,
+                          const af::const_ref<double>& count) {
+      double n_obs = 0;
+      for (std::size_t i = 0; i < count.size(); ++i) n_obs += count[i];
+      for (niter_ = 0; niter_ < max_iter_; ++niter_) {
+        double U = 0;
+        double w = 1.0;
+        double eta = beta_;
+        double mu = family::linkinv(eta);
+        double var = family::variance(mu);
+        double dmu = family::dmu_deta(eta);
+        double phi = family::dispersion();
+        SCITBX_ASSERT(phi > 0);
+        SCITBX_ASSERT(var > 0);
+        double svar = std::sqrt(phi * var);
+        scitbx::glmtbx::expectation<family> epsi(mu, svar, c_);
+        double b = epsi.epsi2 * w * dmu * dmu / svar;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+          double res = (value[i] - mu) / svar;
+          double psi = scitbx::glmtbx::huber(res, c_);
+          U += count[i] * ((psi - epsi.epsi1) * w * dmu / svar);
+        }
+        double H = n_obs * b;
+        U = U / H;
+        double sum_delta_sq = U * U;
+        double sum_beta_sq = beta_ * beta_;
+        beta_ += U;
         error_ = std::sqrt(sum_delta_sq / std::max(1e-10, sum_beta_sq));
         if (error_ < tolerance_) {
           break;
