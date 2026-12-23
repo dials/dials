@@ -1,0 +1,2 @@
+Save 11ms per image read of Eiger 16M data by directly processing the native
+integer type
