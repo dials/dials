@@ -6,13 +6,10 @@ import logging
 import sys
 import warnings
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
 import optuna
-import scipy.spatial.distance as ssd
-from scipy.cluster import hierarchy
-from sklearn.cluster import OPTICS
-from sklearn.metrics import silhouette_score
 
 import iotbx.phil
 from dxtbx.model import ExperimentList
@@ -35,6 +32,9 @@ from dials.util import tabulate
 from dials.util.exclude_images import get_selection_for_valid_image_ranges
 from dials.util.filter_reflections import filtered_arrays_from_experiments_reflections
 from dials.util.multi_dataset_handling import select_datasets_on_identifiers
+
+if TYPE_CHECKING:
+    from sklearn.cluster import OPTICS
 
 logger = logging.getLogger("dials.algorithms.correlation.analysis")
 
@@ -317,6 +317,9 @@ class CorrelationMatrix:
 
         """
 
+        import scipy.spatial.distance as ssd
+        from scipy.cluster import hierarchy
+
         logger.info("\nCalculating Correlation Matrix (rij matrix - see dials.cosym)")
         logger.info(
             f"Hierarchical clustering performed using the {linkage_method} linkage method"
@@ -361,6 +364,10 @@ class CorrelationMatrix:
             cos_linkage_matrix(numpy.ndarray): linkage matrix describing clustering of cos angle matrix in dendrogram-style
 
         """
+
+        import scipy.spatial.distance as ssd
+        from scipy.cluster import hierarchy
+
         logger.info(
             "\nCalculating Cos Angle Matrix from optimised cosym coordinates (see dials.cosym)"
         )
@@ -404,6 +411,9 @@ class CorrelationMatrix:
             study.best_trial.user_attrs["labels"](np.ndarray): OPTICS classification of cosym_coordinates from best trial
             study.best_trial.usser_attrs["model"](OPTICS): The OPTICS model from the best trial
         """
+
+        from sklearn.cluster import OPTICS
+        from sklearn.metrics import silhouette_score
 
         logger.info("Optimising Minimum Samples using OPTUNA.....")
 
@@ -695,6 +705,9 @@ class CorrelationMatrix:
         """
         Cluster cosine coords using the OPTICS algorithm to determine significant clusters.
         """
+
+        from sklearn.cluster import OPTICS
+        from sklearn.metrics import silhouette_score
 
         logger.info("Using OPTICS Algorithm (M. Ankerst et al, 1999, ACM SIGMOD)")
 

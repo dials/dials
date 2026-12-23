@@ -6,8 +6,6 @@ import json
 import logging
 import math
 
-import scipy.stats
-
 import libtbx
 from cctbx import crystal, sgtbx
 from scitbx.array_family import flex
@@ -441,6 +439,8 @@ class ScoreCorrelationCoefficient:
         )
 
     def _compute_p_cc_given_not_s(self):
+        import scipy.integrate
+
         sump = scipy.integrate.quad(self._numerator, 0, 1)[0]
         sumw = scipy.integrate.quad(self._denominator, 0, 1)[0]
         self._p_cc_given_not_s = sump / sumw
@@ -833,6 +833,8 @@ def trunccauchy_pdf(x, a, b, loc=0, scale=1):
     Returns:
       float: The value of the probability density function.
     """
+    import scipy.stats
+
     assert b > a
     rv = scipy.stats.cauchy(loc=loc, scale=scale)
     return rv.pdf(x) / (rv.cdf(b) - rv.cdf(a))

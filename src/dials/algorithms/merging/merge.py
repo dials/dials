@@ -9,7 +9,6 @@ from io import StringIO
 
 import gemmi
 import numpy as np
-import pandas as pd
 
 import iotbx.mtz
 from cctbx import miller, r_free_utils, sgtbx, uctbx
@@ -344,6 +343,8 @@ class MergedMTZCreator:
             miller_set.indices().extend(indices.select(missing_isel))
 
         self.indices = miller_set.indices()
+
+        import pandas as pd
 
         self.mtz_data = pd.DataFrame(
             flumpy.to_numpy(self.indices).astype("float32"),

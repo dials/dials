@@ -1,0 +1,1 @@
+Defer some expensive imports and other startup tasks. Saves 1-1.5s per program.

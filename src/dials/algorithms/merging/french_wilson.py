@@ -5,7 +5,6 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import interpolate, stats
 
 from cctbx import miller
 from cctbx.french_wilson import (
@@ -122,6 +121,9 @@ def compute_expected_intensities(
     bins: int | list[int | float],
     m_estimator="mean",
 ) -> np.ndarray:
+
+    from scipy import interpolate, stats
+
     # Compute the mean intensities binned according to x
     bin_means, bin_edges, binnumber = stats.binned_statistic(
         x, intensities, statistic=m_estimator, bins=bins
@@ -156,6 +158,9 @@ def compute_posterior_moments_acentric(
     expected_intensities: np.ndarray,
     h_min: int = -4,
 ) -> PosteriorMoments:
+
+    from scipy import interpolate
+
     h = (intensities / sigmas) - np.abs(sigmas / expected_intensities)
     logger.debug(f"h range: {h.min():.4f} - {h.max():.4f}")
     i_sig_min = h_min + 0.3
@@ -203,6 +208,9 @@ def compute_posterior_moments_centric(
     expected_intensities: np.ndarray,
     h_min: int = -4,
 ) -> PosteriorMoments:
+
+    from scipy import interpolate
+
     h = (intensities / sigmas) - np.abs(sigmas / (2 * expected_intensities))
     logger.debug(f"h range: {h.min():.4f} - {h.max():.4f}")
     i_sig_min = h_min + 0.3

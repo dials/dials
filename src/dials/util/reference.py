@@ -2,14 +2,6 @@ from __future__ import annotations
 
 from iotbx import cif, mtz, pdb
 
-try:
-    from mmtbx.command_line.fmodel import (
-        fmodel_from_xray_structure_master_params as fmodel_phil,
-    )
-except ImportError:
-    from mmtbx.programs.fmodel import master_phil as fmodel_phil
-from mmtbx.utils import fmodel_from_xray_structure
-
 reference_phil_str = """
 reference_model {
   k_sol = 0.35
@@ -137,6 +129,16 @@ def _mmtbx_intensity_from_structure(
     xray_structure, d_min, wavelength=None, k_sol=0.35, b_sol=46.0
 ):
     """Use the mmtbx methods for quick calculation of fs from model."""
+
+    from mmtbx.utils import fmodel_from_xray_structure
+
+    try:
+        from mmtbx.command_line.fmodel import (
+            fmodel_from_xray_structure_master_params as fmodel_phil,
+        )
+    except ImportError:
+        from mmtbx.programs.fmodel import master_phil as fmodel_phil
+
     if wavelength:
         xray_structure.set_inelastic_form_factors(photon=wavelength, table="sasaki")
     params = fmodel_phil.extract()

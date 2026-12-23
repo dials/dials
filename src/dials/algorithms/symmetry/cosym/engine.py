@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 
-import scipy.optimize
-
 import scitbx.lbfgs
 from scitbx.array_family import flex
 
@@ -95,6 +93,9 @@ class lbfgs_with_curvs:
 def minimize_scitbx_lbfgs(
     target, coords, use_curvatures=True, max_iterations=100, max_calls=None
 ):
+
+    import scipy.optimize
+
     termination_params = scitbx.lbfgs.termination_parameters(
         max_iterations=max_iterations,
         max_calls=max_calls,
@@ -125,6 +126,9 @@ def minimize_scipy(
       coords (np.array): The starting coordinates for
         minimisation.
     """
+
+    import scipy.optimize
+
     options = {}
     if max_iterations:
         options.update(maxiter=max_iterations)

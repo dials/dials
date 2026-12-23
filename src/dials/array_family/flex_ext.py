@@ -15,7 +15,6 @@ import os
 import pickle
 
 import numpy as np
-import pandas as pd
 from annlib_ext import AnnAdaptorSelfInclude
 
 import boost_adaptbx.boost.python
@@ -32,7 +31,6 @@ import dials.util.ext
 import dials_array_family_flex_ext
 from dials.algorithms.centroid import centroid_px_to_mm_panel
 from dials.util.exclude_images import expand_exclude_multiples, set_invalid_images
-from dials.util.table_as_hdf5_file import HDF5TableFile
 
 __all__ = ["real", "reflection_table_selector"]
 
@@ -378,12 +376,15 @@ class _:
 
     def as_hdf5(self, filename):
         """Write the reflection table as a hdf5 file."""
+        from dials.util.table_as_hdf5_file import HDF5TableFile
 
         with HDF5TableFile(filename, "w") as handle:
             handle.add_tables([self])
 
     @classmethod
     def from_hdf5(cls, filename):
+        from dials.util.table_as_hdf5_file import HDF5TableFile
+
         with HDF5TableFile(filename, "r") as handle:
             tables = handle.get_tables()
         if len(tables) > 1:
@@ -453,6 +454,7 @@ class _:
                         convert; the default is to convert every column.
         :return: A pandas DataFrame of the requested columns
         """
+        import pandas as pd
 
         if columns is None:
             columns = list(self.keys())
@@ -570,6 +572,7 @@ class _:
         Returns:
             Indices in self, indices in other for matches
         """
+        import pandas as pd
 
         hkl = self["miller_index"].as_vec3_double().parts()
         hkl = (part.as_numpy_array().astype(int) for part in hkl)

@@ -5,7 +5,7 @@ filename = "CHANGELOG.rst"
 issue_format = "`#{issue} <https://github.com/dials/dials/issues/{issue}>`_"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "C4", "I"]
+select = ["E", "F", "W", "C4", "I", "TID253"]
 unfixable = ["F841"]
 # E501 line too long (handled by formatter)
 # E741 Ambiguous variable name (We have lots of meaningful I, L, l)
@@ -14,6 +14,10 @@ ignore = ["E501", "E741"]
 [tool.ruff.lint.per-file-ignores]
 "installer/**.py" = ["I"]
 "**/__init__.py" = ["F401"]
+"tests/**.py" = ["TID253"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+banned-module-level-imports = ["pandas", "scipy", "sklearn"]
 
 [tool.ruff.format]
 exclude = ["installer/*.py"]

@@ -5,7 +5,6 @@ import warnings
 
 import gemmi
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 import iotbx.phil
 from dxtbx.model import Crystal
@@ -218,6 +217,9 @@ class Indexer:
         Returns:
             iter_UB: an interable of crystal bases as numpy arrays
         """
+
+        from scipy.spatial.transform import Rotation
+
         q = rlps
         q_len = norm2(q, keepdims=True)  # length of q if lambda is 1A
 

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import logging
 
-import scipy.stats
-
 from cctbx import miller
 from dxtbx.model import ExperimentList
 
@@ -321,6 +319,8 @@ class IntensityDist:
 
     def _probplot_data(self):
         """Generate the data for a normal probability plot of z-scores."""
+
+        import scipy.stats
 
         for key, rtable in self.rtables.items():
             order = flex.sort_permutation(rtable["intensity.z_score"])

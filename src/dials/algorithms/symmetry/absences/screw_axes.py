@@ -7,7 +7,6 @@ import math
 
 import numpy as np
 from jinja2 import ChoiceLoader, Environment, PackageLoader
-from scipy.stats import norm
 
 from scitbx.array_family import flex
 
@@ -257,6 +256,8 @@ class ScrewAxis(Subject):
     def score_axis_direct(self, reflection_table, significance_level=0.95):
         """Score the axis given a reflection table of data."""
 
+        from scipy.special import ndtri
+
         self.get_all_suitable_reflections(reflection_table)
 
         expected_sel = self.miller_axis_vals.iround() % self.axis_repeat == 0
@@ -288,7 +289,7 @@ class ScrewAxis(Subject):
         # sanity check - is most of intensity in 'expected' channel?
         intensity_test = self.mean_I_sigma > (20.0 * self.mean_I_sigma_abs)
 
-        cutoff = norm.ppf(significance_level)
+        cutoff = ndtri(significance_level)
 
         if z_score_absent > cutoff and not intensity_test:
             # z > 1.65 in only 5% of cases for normal dist

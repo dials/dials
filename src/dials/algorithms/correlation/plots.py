@@ -5,7 +5,6 @@ import sys
 from collections import OrderedDict
 
 import numpy as np
-from scipy.cluster import hierarchy
 
 from dials.algorithms.clustering.plots import scipy_dendrogram_to_plotly_json
 from dials.util.plotly_utils import round_for_json
@@ -19,6 +18,9 @@ def linkage_matrix_to_dict(linkage_matrix: np.ndarray) -> OrderedDict:
     Returns:
             link_dict(collections.OrderedDict): linkage matrix converted to dictionary format
     """
+
+    from scipy.cluster import hierarchy
+
     tree = hierarchy.to_tree(linkage_matrix, rd=False)
 
     d = {}
@@ -198,6 +200,8 @@ def to_plotly_json(
     Returns:
         d(dict): heatmap and dendrogram plot expressed as a dictionary for future graphical display
     """
+
+    from scipy.cluster import hierarchy
 
     if matrix_type not in ("correlation", "cos_angle"):
         sys.exit(

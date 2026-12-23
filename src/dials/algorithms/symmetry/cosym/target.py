@@ -8,7 +8,6 @@ import logging
 
 import numpy as np
 from ordered_set import OrderedSet
-from scipy import sparse
 
 import cctbx.sgtbx.cosets
 from cctbx import miller, sgtbx
@@ -56,6 +55,8 @@ def _compute_rij_matrix_one_row_block(
     min_pairs=3,
 ):
     ## Calculate the upper half-triangle of the rij matrix for row-block i.
+
+    from scipy import sparse
 
     n_lattices = len(lattices)
     space_group_type = data.space_group().type()

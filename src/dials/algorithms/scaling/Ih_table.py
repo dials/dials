@@ -7,10 +7,10 @@ symmetry equivalent reflections, as required for scaling.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import pandas as pd
 from ordered_set import OrderedSet
-from scipy.sparse import csc_matrix
 
 from cctbx import crystal, miller, sgtbx, uctbx
 from dxtbx import flumpy
@@ -18,6 +18,10 @@ from scitbx import sparse
 
 from dials.algorithms.scaling.error_model.error_model import BasicErrorModel
 from dials.array_family import flex
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from scipy.sparse import csc_matrix
 
 
 def map_indices_to_asu(miller_indices, space_group, anomalous=False):
@@ -331,6 +335,9 @@ class IhTable:
         indices_array: flex.size_t | None = None,
         additional_cols: list[str] | None = None,
     ) -> None:
+
+        import pandas as pd
+
         sorted_asu_indices, perm = get_sorted_asu_indices(
             reflections["asu_miller_index"], self.space_group, self.anomalous
         )
@@ -389,6 +396,9 @@ class IhTable:
 
     def extract_free_set(self) -> None:
         """Extract a free set from all blocks."""
+
+        import pandas as pd
+
         assert not self.free_Ih_table
         free_reflection_table = pd.DataFrame()
         free_indices = np.array([], dtype=int).reshape((0,))
@@ -514,6 +524,9 @@ class IhTableBlock:
 
     def __init__(self, n_groups: int, n_refl: int, n_datasets: int = 1):
         """Create empty datastructures to which data can later be added."""
+
+        import pandas as pd
+
         self.Ih_table = pd.DataFrame()
         self.block_selections = [None] * n_datasets
         self.h_index_matrix = sparse.matrix(int(n_refl), n_groups)
@@ -542,6 +555,9 @@ class IhTableBlock:
         Add data to the Ih_table, write data to the h_index_matrix and
         add the loc indices to the block_selections list.
         """
+
+        import pandas as pd
+
         assert not self._setup_info["setup_complete"], """
 No further data can be added to the IhTableBlock as setup marked complete."""
         assert (
@@ -583,6 +599,8 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
 
     def _complete_setup(self) -> None:
         """Finish the setup of the Ih_table once all data has been added."""
+        from scipy.sparse import csc_matrix
+
         self.h_index_matrix.compact()
         assert self._setup_info["next_row"] == self.h_index_matrix.n_rows, """
 Not all rows of h_index_matrix appear to be filled in IhTableBlock setup."""
