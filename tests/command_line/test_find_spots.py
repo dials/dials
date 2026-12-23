@@ -408,3 +408,19 @@ def test_find_spots_radial_profile(dials_data, blur, expected_nref, run_in_tmp_p
         return_results=True,
     )
     assert len(reflections) == expected_nref
+
+
+def test_find_spots_persistent_workers(dials_data, run_in_tmp_path):
+    images = [
+        os.fspath(f) for f in dials_data("centroid_test_data").glob("centroid*.cbf")
+    ]
+    results = [
+        dials.command_line.find_spots.run(
+            ["nproc=3", "mp.chunksize=2", f"mp.persistent_workers={persistent}"]
+            + images,
+            return_results=True,
+        )
+        for persistent in (False, True)
+    ]
+    for column in ("bbox", "xyzobs.px.value", "intensity.sum.value"):
+        assert list(results[0][column]) == list(results[1][column])

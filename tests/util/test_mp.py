@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import os
+
+import pytest
+
+from dials.util.mp import batch_multi_node_parallel_map, persistent_parallel_map
 from dials.util.system import CPU_COUNT
 
 
@@ -32,3 +37,34 @@ def test_multi_node_parallel_map_single_node():
     )
     assert results == [0, 1, 4, 9, 16]
     assert seen == [0, 1, 4, 9, 16]
+
+
+def _square(x):
+    return x * x
+
+
+@pytest.mark.parametrize("persistent_workers", [False, True])
+def test_batch_multi_node_parallel_map(persistent_workers):
+    results = []
+    batch_multi_node_parallel_map(
+        func=_square,
+        iterable=list(range(23)),
+        nproc=3,
+        chunksize=4,
+        callback=results.append,
+        persistent_workers=persistent_workers,
+    )
+    assert results == [x * x for x in range(23)]
+
+
+def _pid(x):
+    return os.getpid()
+
+
+def test_persistent_parallel_map_reuses_workers():
+    pids = []
+    persistent_parallel_map(
+        func=_pid, iterable=range(40), nproc=2, callback=pids.append
+    )
+    assert len(pids) == 40
+    assert len(set(pids)) <= 2

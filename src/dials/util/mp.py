@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import multiprocessing
 
 import libtbx.easy_mp
 
@@ -135,6 +136,39 @@ def multi_node_parallel_map(
     return [item for rlist in result for item in rlist]
 
 
+_persistent_worker_func = None
+
+
+def _persistent_worker_init(func):
+    global _persistent_worker_func
+    _persistent_worker_func = func
+
+
+def _persistent_worker_call(item):
+    return _persistent_worker_func(item)
+
+
+def persistent_parallel_map(func, iterable, nproc, callback=None):
+    """
+    Map func over iterable with one pool of nproc worker processes that live
+    for the whole map, calling callback on each result in input order. A new
+    task starts as soon as a worker is free, and per-process state that a
+    worker builds up (caches, device contexts) is reused by its later tasks.
+
+    func is handed to each worker once, when it starts, so only the items
+    travel with the tasks: func may hold a large object such as an imageset,
+    and pickling it for every task would serialise dispatch.
+    """
+    with multiprocessing.Pool(
+        processes=nproc,
+        initializer=_persistent_worker_init,
+        initargs=(func,),
+    ) as pool:
+        for result in pool.imap(_persistent_worker_call, iterable):
+            if callback is not None:
+                callback(result)
+
+
 def batch_multi_node_parallel_map(
     func=None,
     iterable=None,
@@ -143,10 +177,23 @@ def batch_multi_node_parallel_map(
     callback=None,
     cluster_method=None,
     chunksize=1,
+    persistent_workers=False,
 ):
     """
     A function to run jobs in batches in each process
+
+    With persistent_workers on a single node, the batches run in one pool of
+    long-lived processes instead of a new process per batch, with no barrier
+    between groups of nproc batches.
     """
+    single_node = njobs == 1 and cluster_method in (None, "multiprocessing")
+    if persistent_workers and single_node:
+        return persistent_parallel_map(
+            func=_iterable_wrapper(func),
+            iterable=_iterable_grouper(iterable, chunksize),
+            nproc=nproc,
+            callback=_iterable_wrapper(callback) if callback is not None else None,
+        )
     # Call the batches in parallel
     return multi_node_parallel_map(
         func=_iterable_wrapper(func),

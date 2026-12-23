@@ -134,6 +134,13 @@ def generate_phil_scope():
       min_chunksize = 20
         .type = int(value_min=1)
         .help = "When chunksize is auto, this is the minimum chunksize"
+
+      persistent_workers = True
+        .type = bool
+        .help = "Keep the worker processes alive for the whole run instead of"
+                "starting a new process for each chunk of images. Only applies"
+                "to multiprocessing on a single machine (njobs=1)."
+        .expert_level = 2
     }
     tof {
         rs_proximity_threshold_multiplier = None
@@ -500,6 +507,7 @@ class SpotFinderFactory:
                 mp_nproc=params.spotfinder.mp.nproc,
                 mp_njobs=params.spotfinder.mp.njobs,
                 mp_chunksize=params.spotfinder.mp.chunksize,
+                mp_persistent_workers=params.spotfinder.mp.persistent_workers,
                 max_strong_pixel_fraction=params.spotfinder.filter.max_strong_pixel_fraction,
                 compute_mean_background=params.spotfinder.compute_mean_background,
                 region_of_interest=params.spotfinder.region_of_interest,
@@ -525,6 +533,7 @@ class SpotFinderFactory:
                 mp_nproc=params.spotfinder.mp.nproc,
                 mp_njobs=params.spotfinder.mp.njobs,
                 mp_chunksize=params.spotfinder.mp.chunksize,
+                mp_persistent_workers=params.spotfinder.mp.persistent_workers,
                 max_strong_pixel_fraction=params.spotfinder.filter.max_strong_pixel_fraction,
                 compute_mean_background=params.spotfinder.compute_mean_background,
                 region_of_interest=params.spotfinder.region_of_interest,
@@ -548,6 +557,7 @@ class SpotFinderFactory:
             mp_nproc=params.spotfinder.mp.nproc,
             mp_njobs=params.spotfinder.mp.njobs,
             mp_chunksize=params.spotfinder.mp.chunksize,
+            mp_persistent_workers=params.spotfinder.mp.persistent_workers,
             max_strong_pixel_fraction=params.spotfinder.filter.max_strong_pixel_fraction,
             compute_mean_background=params.spotfinder.compute_mean_background,
             region_of_interest=params.spotfinder.region_of_interest,

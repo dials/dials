@@ -388,6 +388,7 @@ class ExtractSpots:
         mp_nproc=1,
         mp_njobs=1,
         mp_chunksize=1,
+        mp_persistent_workers=False,
         min_spot_size=1,
         max_spot_size=20,
         filter_spots=None,
@@ -409,6 +410,7 @@ class ExtractSpots:
         self.mask = mask
         self.mp_method = mp_method
         self.mp_chunksize = mp_chunksize
+        self.mp_persistent_workers = mp_persistent_workers
         self.mp_nproc = mp_nproc
         self.mp_njobs = mp_njobs
         self.max_strong_pixel_fraction = max_strong_pixel_fraction
@@ -535,6 +537,7 @@ class ExtractSpots:
                 cluster_method=mp_method,
                 chunksize=mp_chunksize,
                 callback=process_output,
+                persistent_workers=self.mp_persistent_workers,
             )
         else:
             for task in indices:
@@ -628,6 +631,7 @@ class ExtractSpots:
                 cluster_method=mp_method,
                 chunksize=mp_chunksize,
                 callback=process_output,
+                persistent_workers=self.mp_persistent_workers,
             )
         else:
             for task in indices:
@@ -653,6 +657,7 @@ class SpotFinder:
         mp_nproc=1,
         mp_njobs=1,
         mp_chunksize=1,
+        mp_persistent_workers=False,
         mask_generator=None,
         filter_spots=None,
         scan_range=None,
@@ -689,6 +694,7 @@ class SpotFinder:
         self.max_spot_size = max_spot_size
         self.mp_method = mp_method
         self.mp_chunksize = mp_chunksize
+        self.mp_persistent_workers = mp_persistent_workers
         self.mp_nproc = mp_nproc
         self.mp_njobs = mp_njobs
         self.no_shoeboxes_2d = no_shoeboxes_2d
@@ -793,6 +799,7 @@ class SpotFinder:
             mp_nproc=self.mp_nproc,
             mp_njobs=self.mp_njobs,
             mp_chunksize=self.mp_chunksize,
+            mp_persistent_workers=self.mp_persistent_workers,
             min_spot_size=self.min_spot_size,
             max_spot_size=self.max_spot_size,
             filter_spots=self.filter_spots,
@@ -891,6 +898,7 @@ class TOFSpotFinder(SpotFinder):
         mp_nproc=1,
         mp_njobs=1,
         mp_chunksize=1,
+        mp_persistent_workers=False,
         mask_generator=None,
         filter_spots=None,
         scan_range=None,
@@ -911,6 +919,7 @@ class TOFSpotFinder(SpotFinder):
             mp_nproc=mp_nproc,
             mp_njobs=mp_njobs,
             mp_chunksize=mp_chunksize,
+            mp_persistent_workers=mp_persistent_workers,
             mask_generator=mask_generator,
             filter_spots=filter_spots,
             scan_range=scan_range,
@@ -1122,6 +1131,7 @@ class LaueSpotFinder(SpotFinder):
         mp_nproc=1,
         mp_njobs=1,
         mp_chunksize=1,
+        mp_persistent_workers=False,
         mask_generator=None,
         filter_spots=None,
         scan_range=None,
@@ -1142,6 +1152,7 @@ class LaueSpotFinder(SpotFinder):
             mp_nproc=mp_nproc,
             mp_njobs=mp_njobs,
             mp_chunksize=mp_chunksize,
+            mp_persistent_workers=mp_persistent_workers,
             mask_generator=mask_generator,
             filter_spots=filter_spots,
             scan_range=scan_range,
