@@ -8,7 +8,7 @@
 
 namespace dials { namespace refinement {
 
-  double qchisq(double p, double df) {
+  inline double qchisq(double p, double df) {
     // check input is valid
     DIALS_ASSERT(df > 0.0);
     DIALS_ASSERT(p >= 0.0);
@@ -21,7 +21,7 @@ namespace dials { namespace refinement {
     return quantile(chisq, p);
   }
 
-  double mcd_consistency(double df, double alpha) {
+  inline double mcd_consistency(double df, double alpha) {
     // check input is valid
     DIALS_ASSERT(df > 0.0);
     DIALS_ASSERT(alpha >= 0.0);

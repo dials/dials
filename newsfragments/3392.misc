@@ -1,0 +1,1 @@
+Port the FAST-MCD outlier detection algorithm to C++, speeding up outlier rejection in ``dials.refine``. The Python version is retained as ``FastMCD_deprecated`` for testing.
