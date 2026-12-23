@@ -6,6 +6,8 @@ import json
 import logging
 import math
 
+import numpy as np
+
 import libtbx
 from cctbx import crystal, sgtbx
 from scitbx.array_family import flex
@@ -156,16 +158,30 @@ class LaueGroupAnalysis(symmetry_base):
         mean_ccs = flex.double()
         rms_ccs = flex.double()
         ns = flex.double()
+        # exp48: 200 random groups of each size n, drawn with numpy (seeded from
+        # the flex generator, so runs stay reproducible) and correlated in one
+        # go. flex.random_selection shuffles all pairs for every group, which
+        # made this ~40k full permutations of up to 20k elements.
+        rng = np.random.default_rng(int(flex.random_size_t(1, 2**31 - 1)[0]))
+        xa = a.as_numpy_array()
+        xb = b.as_numpy_array()
         for n in range(min_n_group, max_n_group + 1):
             ns.append(n)
-            ccs = flex.double()
-            for i in range(200):
-                isel = flex.random_selection(a.size(), n)
-                corr = CorrelationCoefficientAccumulator(a.select(isel), b.select(isel))
-                ccs.append(corr.coefficient())
-
-            mean_ccs.append(flex.mean(ccs))
-            rms_ccs.append(flex.mean(flex.pow2(ccs)) ** 0.5)
+            idx = np.array(
+                [rng.choice(xa.size, n, replace=False) for i in range(200)]
+            )
+            x = xa[idx]
+            y = xb[idx]
+            sx = x.sum(axis=1)
+            sy = y.sum(axis=1)
+            num = (x * y).sum(axis=1) - sx * sy / n
+            den = np.sqrt((x * x).sum(axis=1) - sx * sx / n) * np.sqrt(
+                (y * y).sum(axis=1) - sy * sy / n
+            )
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ccs = np.where(den > 0, num / den, 0.0)
+            mean_ccs.append(float(ccs.mean()))
+            rms_ccs.append(float(np.mean(ccs**2)) ** 0.5)
 
         x = 1 / flex.pow(ns, 0.5)
         y = rms_ccs
