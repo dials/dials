@@ -66,12 +66,17 @@ namespace dials { namespace algorithms { namespace background {
      * @return Success True/False per shoebox
      */
     template <typename FloatType>
-    af::shared<bool> operator()(const af::const_ref<Shoebox<FloatType> >& shoeboxes,
+    af::shared<bool> operator()(const af::ref<Shoebox<FloatType> >& shoeboxes,
                                 af::ref<double> mse,
                                 af::ref<double> dispersion) const {
       af::shared<bool> result(shoeboxes.size(), true);
       for (std::size_t i = 0; i < shoeboxes.size(); ++i) {
         try {
+          // Spot-finding shoeboxes have no background array, so allocate
+          // one here as modelling writes into it
+          if (shoeboxes[i].background.size() == 0) {
+            shoeboxes[i].allocate_background();
+          }
           af::tiny<FloatType, 2> r = this->operator()(shoeboxes[i]);
           mse[i] = r[0];
           dispersion[i] = r[1];

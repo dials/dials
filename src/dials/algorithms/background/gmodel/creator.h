@@ -70,6 +70,11 @@ namespace dials { namespace algorithms {
       af::shared<double> scale = reflections["background.scale"];
       for (std::size_t i = 0; i < sbox.size(); ++i) {
         try {
+          // Spot-finding shoeboxes have no background array, so allocate
+          // one here as modelling writes into it
+          if (sbox[i].background.size() == 0) {
+            sbox[i].allocate_background();
+          }
           DIALS_ASSERT(sbox[i].is_consistent());
           DIALS_ASSERT(sbox[i].is_background_allocated());
           scale[i] = compute(sbox[i].panel,
