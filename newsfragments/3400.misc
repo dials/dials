@@ -1,0 +1,2 @@
+Scaling: for suggested resolution cutoff, skip computing the in-between bins
+that are never printed. Saves ~2s out of 51s total on a scaling benchmark.

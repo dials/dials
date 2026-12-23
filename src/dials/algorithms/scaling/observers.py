@@ -7,12 +7,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+from types import SimpleNamespace
 
 from jinja2 import ChoiceLoader, Environment, PackageLoader
 from ordered_set import OrderedSet
 
 from cctbx import uctbx
 from dxtbx import flumpy
+from iotbx.merging_statistics import merging_stats
 from scitbx.array_family import flex
 
 from dials.algorithms.scaling.error_model.error_model import (
@@ -165,19 +167,58 @@ were considered for use when refining the scaling model.
                     + "=0.3): %.2f",
                     d_min,
                 )
+                cut_array = script.scaled_miller_array.resolution_filter(d_min=d_min)
                 try:
-                    cut_stats, cut_anom_stats = merging_stats_from_scaled_array(
-                        script.scaled_miller_array.resolution_filter(d_min=d_min),
-                        script.params.output.merging.nbins,
-                        script.params.output.use_internal_variance,
-                        additional_stats=script.params.output.additional_stats,
-                    )
+                    if script.params.output.additional_stats:
+                        cut_stats, cut_anom_stats = merging_stats_from_scaled_array(
+                            cut_array,
+                            script.params.output.merging.nbins,
+                            script.params.output.use_internal_variance,
+                            additional_stats=True,
+                        )
+                    else:
+                        if cut_array.is_unique_set_under_symmetry():
+                            raise DialsMergingStatisticsError(
+                                "no equivalent reflections"
+                            )
+                        cut_stats = _overall_and_outer_bin_stats(
+                            cut_array, False, script.params
+                        )
+                        cut_anom_stats = _overall_and_outer_bin_stats(
+                            cut_array.as_anomalous_array().map_to_asu(),
+                            True,
+                            script.params,
+                        )
                 except DialsMergingStatisticsError:
                     pass
                 else:
                     if script.scaled_miller_array.space_group().is_centric():
                         cut_anom_stats = None
         logger.info(table_1_summary(stats, anom_stats, cut_stats, cut_anom_stats))
+
+
+def _overall_and_outer_bin_stats(i_obs, anomalous, params):
+    """The parts of iotbx dataset_statistics used by table_1_summary:
+    overall, bins[0] and bins[-1], without the bins in between."""
+    i_obs.setup_binner(n_bins=params.output.merging.nbins)
+    binner = i_obs.binner()
+    kwargs = {
+        "anomalous": anomalous,
+        "sigma_filtering": None,
+        "use_internal_variance": params.output.use_internal_variance,
+        "cc_one_half_significance_level": 0.01,
+    }
+    return SimpleNamespace(
+        overall=merging_stats(i_obs, anomalous_probability_plot=True, **kwargs),
+        bins=[
+            merging_stats(
+                i_obs.select(binner.selection(i_bin)),
+                d_max_min=binner.bin_d_range(i_bin),
+                **kwargs,
+            )
+            for i_bin in (binner.range_used()[0], binner.range_used()[-1])
+        ],
+    )
 
 
 class ScalingHTMLContextManager:
