@@ -153,40 +153,34 @@ namespace dials { namespace algorithms {
       double N = (a * b) / (2.0 * (a + b));  // (5)
       double detH = std::max(H.determinant(), 1e-12);
       double Ng = std::sqrt(detH) / std::pow(2.0 * PI, 1.5);  // (3)
-      double f1 = N * Ng * std::sqrt(PI / (2.0 * H6));
-
-      double u = 0.5 * a * (a + 2.0 * H6 * dt + 2.0 * H3 * dx + 2.0 * H5 * dy);
-      double v = 0.5 * b * (b - 2.0 * H6 * dt - 2.0 * H3 * dx - 2.0 * H5 * dy);
-
-      v = std::max(-700.0, std::min(v, 700.0));
-      u = std::max(-700.0, std::min(u, 700.0));
-
-      double y = (a + H6 * dt + H3 * dx + H5 * dy) / std::sqrt(2.0 * H6);
-      double w = (b - H6 * dt - H3 * dx - H5 * dy) / std::sqrt(2.0 * H6);
+      double f1 = Ng * std::sqrt(2.0 * PI / H6);
 
       double f2 =
         std::exp(-0.5 * H1 * dx * dx - H2 * dx * dy - 0.5 * H4 * dy * dy
                  + (H3 * H3 * dx * dx + 2.0 * H3 * H5 * dx * dy + H5 * H5 * dy * dy)
                      / (2.0 * H6));
 
+      const double sqrt_2H6 = std::sqrt(2.0 * H6);
+      auto exp_erfc = [&](double u, double y, double s) {
+        if (y >= 0.0) {
+          return std::exp(-s * s / (2.0 * H6)) * erfcx_safe(y);
+        }
+        return exp_safe(u) * std::erfc(y);
+      };
       auto F_tof = [&](double dt) {
-        double u =
-          0.5 * alpha * (alpha + 2.0 * H6 * dt + 2.0 * H3 * dx + 2.0 * H5 * dy);
-        double v = 0.5 * beta * (beta - 2.0 * H6 * dt - 2.0 * H3 * dx - 2.0 * H5 * dy);
-
-        double y = (alpha + H6 * dt + H3 * dx + H5 * dy) / std::sqrt(2.0 * H6);
-        double w = (beta - H6 * dt - H3 * dx - H5 * dy) / std::sqrt(2.0 * H6);
-
-        double term1 = exp_safe(u) * erfc_safe(y) / alpha;
-        double term2 = exp_safe(v) * erfc_safe(w) / beta;
-
-        return std::sqrt(PI / (2.0 * H6)) * (term1 + term2);
+        double s = H6 * dt + H3 * dx + H5 * dy;
+        double u = a * (a + 2.0 * s) / (2.0 * H6);
+        double v = b * (b - 2.0 * s) / (2.0 * H6);
+        double y = (a + s) / sqrt_2H6;
+        double w = (b - s) / sqrt_2H6;
+        double gauss_cdf = 0.5 * std::erfc(-s / sqrt_2H6);
+        return gauss_cdf + (N / a) * exp_erfc(u, y, s) - (N / b) * exp_erfc(v, w, s);
       };
 
       double dt_lo = dt - 0.5 * dt_width;
       double dt_hi = dt + 0.5 * dt_width;
 
-      double f3 = F_tof(dt_hi) - F_tof(dt_lo);
+      double f3 = std::max(F_tof(dt_hi) - F_tof(dt_lo), 0.0);
 
       double result = A_ * (f1 * f2 * f3 / norm_factor);  // (6)
       if (!std::isfinite(result)) result = 0.0;
