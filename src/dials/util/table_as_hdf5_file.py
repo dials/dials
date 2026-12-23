@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Dict, List, Optional
 
 import h5py
@@ -14,6 +15,18 @@ from dials.array_family import flex
 
 def compression() -> hdf5plugin.Bitshuffle:
     return hdf5plugin.Bitshuffle(cname="lz4")
+
+
+def column_compression():
+    """Compression for the per-reflection columns.
+
+    exp48: none by default. Bitshuffle/LZ4 shrinks the float columns only
+    ~1.6x but triples read and write time (h5py decodes small chunks on one
+    thread). Set DIALS_REFL_COMPRESSION=bitshuffle for the previous files.
+    """
+    if os.environ.get("DIALS_REFL_COMPRESSION", "").lower() == "bitshuffle":
+        return compression()
+    return None
 
 
 dials_to_nx_names = {
@@ -198,7 +211,7 @@ class ReflectionListEncoder(object):
                     data=this_data,
                     shape=this_data.shape,
                     dtype=this_data.dtype,
-                    compression=compression(),
+                    compression=column_compression(),
                 )
             elif isinstance(data, flex.std_string):
                 this_data = [s.encode("utf-8") for s in data]
@@ -210,7 +223,7 @@ class ReflectionListEncoder(object):
                     data=this_data,
                     shape=this_data.shape,
                     dtype=this_data.dtype,
-                    compression=compression(),
+                    compression=column_compression(),
                 )
             # Create references to the data in the NXReflections group
             ref_dtype = h5py.special_dtype(ref=h5py.RegionReference)
