@@ -250,7 +250,7 @@ Summary of input data:
                 sel &= self.reflection_table["d"] < self.d_max
         else:
             sel = self.reflection_table["d"] < self.d_max
-        self.reflection_table.select(sel)
+        self.reflection_table = self.reflection_table.select(sel)
 
     def run(self):
         """Compute the ΔCC½ for all the data"""
