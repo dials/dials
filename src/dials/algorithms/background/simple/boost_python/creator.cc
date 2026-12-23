@@ -19,7 +19,7 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
 
   template <typename FloatType>
   af::shared<bool> call_1(const SimpleBackgroundCreator& self,
-                          const af::const_ref<Shoebox<FloatType> >& sbox) {
+                          const af::ref<Shoebox<FloatType> >& sbox) {
     af::shared<double> mse(sbox.size());
     af::shared<double> dispersion(sbox.size());
     return self(sbox, mse.ref(), dispersion.ref());
@@ -27,7 +27,7 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
 
   template <typename FloatType>
   af::shared<bool> call_2(const SimpleBackgroundCreator& self,
-                          const af::const_ref<Shoebox<FloatType> >& sbox,
+                          const af::ref<Shoebox<FloatType> >& sbox,
                           af::ref<double> mse,
                           af::ref<double> dispersion) {
     return self(sbox, mse, dispersion);

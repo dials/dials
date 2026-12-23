@@ -79,6 +79,11 @@ namespace dials { namespace algorithms {
       af::shared<bool> success(sbox.size(), true);
       for (std::size_t i = 0; i < sbox.size(); ++i) {
         try {
+          // Spot-finding shoeboxes have no background array, so allocate
+          // one here as modelling writes into it
+          if (sbox[i].background.size() == 0) {
+            sbox[i].allocate_background();
+          }
           single(sbox[i]);
         } catch (scitbx::error const&) {
           success[i] = false;
@@ -96,6 +101,7 @@ namespace dials { namespace algorithms {
      */
     void single(Shoebox<>& sbox) const {
       DIALS_ASSERT(sbox.is_consistent());
+      DIALS_ASSERT(sbox.is_background_allocated());
       compute(sbox.data.const_ref(), sbox.background.ref(), sbox.mask.ref());
     }
 

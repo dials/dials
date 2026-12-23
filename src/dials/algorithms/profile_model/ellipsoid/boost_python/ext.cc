@@ -123,7 +123,8 @@ namespace dials { namespace algorithms { namespace boost_python {
 
     const af::versa<uint8_t, af::c_grid<3>> mask = sbox.mask;
     const af::const_ref<float_type, af::c_grid<3>> data = sbox.data.const_ref();
-    const af::versa<float_type, af::c_grid<3>> bgrd = sbox.background;
+    // Spot-finding shoeboxes may have no background array, meaning zero
+    const af::versa<float_type, af::c_grid<3>> bgrd = sbox.background_or_zeros();
     int i0 = sbox.bbox[0];
     int j0 = sbox.bbox[2];
     int n1 = data.accessor()[1];
