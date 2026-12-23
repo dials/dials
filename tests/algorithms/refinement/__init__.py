@@ -200,3 +200,24 @@ minimiser_phil = """minimiser.parameters
     logfile = tst_orientation_refinement.log
         .type = path
 }"""
+
+
+def reverse_scans_and_reflections(experiments, reflections):
+    """Return deep copies of (experiments, reflections) with every scan reversed
+    to a negative oscillation width and observed frame z-coordinates mirrored."""
+    from copy import deepcopy
+
+    from dials.array_family import flex
+
+    rev_experiments = deepcopy(experiments)
+    rev_reflections = reflections.copy()
+    x_px, y_px, z_px = rev_reflections["xyzobs.px.value"].parts()
+    for iexp, exp in enumerate(rev_experiments):
+        _, osc_stop = exp.scan.get_oscillation_range()
+        _, osc_width = exp.scan.get_oscillation()
+        ar_start, ar_stop = exp.scan.get_array_range()
+        exp.scan.set_oscillation((osc_stop, -osc_width))
+        sel = rev_reflections["id"] == iexp
+        z_px.set_selected(sel, (ar_start + ar_stop) - z_px.select(sel))
+    rev_reflections["xyzobs.px.value"] = flex.vec3_double(x_px, y_px, z_px)
+    return rev_experiments, rev_reflections

@@ -245,8 +245,6 @@ class Refinery:
         # number of processes to use, for engines that support multiprocessing
         self._nproc = 1
 
-        self.prepare_for_step()
-
     def get_num_steps(self):
         return self.history.get_nrows() - 1
 
@@ -684,11 +682,16 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def restart(self):
         self.x = self.x_0.deep_copy()
         self.old_x = None
+        self.prepare_for_step()
 
     def parameter_vector_norm(self):
         return self.x.norm()
 
     def build_up(self, objective_only=False):
+        """Build the normal equations from the current predictions. These are
+        made by prepare_for_step, which run, step_forward, step_backward and
+        restart call."""
+
         # code here to calculate the residuals. Rely on the target class
         # for this
 
@@ -696,11 +699,9 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
         # observations... See http://en.wikipedia.org/wiki/Non-linear_least_squares
         # at 'diagonal weight matrix'
 
-        # set current parameter values
-        self.prepare_for_step()
-
         # Reset the state to construction time, i.e. no equations accumulated
         self.reset()
+        self._jacobian = None
 
         # observation terms
         if objective_only:
@@ -710,9 +711,6 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
             blocks = self._target.split_matches_into_blocks(nproc=self._nproc)
 
             if self._nproc > 1:
-                # ensure the jacobian is not tracked
-                self._jacobian = None
-
                 # processing functions
                 def task_wrapper(block):
                     (
@@ -747,19 +745,27 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
                 )
 
             else:
+                keep_jacobian = any(
+                    k in self.history
+                    for k in (
+                        "parameter_correlation",
+                        "jacobian_structure",
+                        "condition_number",
+                    )
+                )
                 for block in blocks:
                     (
                         residuals,
                         jacobian,
                         weights,
                     ) = self._target.compute_residuals_and_gradients(block)
+                    if keep_jacobian:
+                        # Keep reference to the unconstrained Jacobian when required by the Journal
+                        self._jacobian = jacobian
                     if self._constr_manager is not None:
                         jacobian = self._constr_manager.constrain_jacobian(jacobian)
 
                     self.add_equations(residuals, jacobian, weights)
-
-                # Keep reference to the Jacobian in case required by the Journal
-                self._jacobian = jacobian
 
         # restraints terms
         restraints = self._target.compute_restraints_residuals_and_gradients()
@@ -775,12 +781,14 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
     def step_forward(self):
         self.old_x = self.x.deep_copy()
         self.x += self.step()
+        self.prepare_for_step()
 
     def step_backward(self):
         if self.old_x is None:
             return False
         else:
             self.x, self.old_x = self.old_x, None
+            self.prepare_for_step()
             return True
 
     def set_cholesky_factor(self):
@@ -866,6 +874,7 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
         self.n_iterations = 0
 
         # prepare for first step
+        self.prepare_for_step()
         self.build_up()
 
         # return early if refinement is not possible
@@ -922,7 +931,6 @@ class GaussNewtonIterations(AdaptLstbx, normal_eqns_solving.iterations):
                     self.history.reason_for_termination += (
                         ". Parameters set back one step"
                     )
-                self.prepare_for_step()
                 break
 
             if self.n_iterations == self._max_iterations:
@@ -979,14 +987,18 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
 
         self.n_iterations = 0
         nu = 2
+        self.prepare_for_step()
         self.build_up()
 
         # early test for linear independence, require all right hand side elements to be non-zero
         RHS = self.step_equations().right_hand_side()
         if RHS.count(0.0) > 0:
-            p_names = [
-                b for a, b in zip(RHS, self._parameters.get_param_names()) if a == 0.0
-            ]
+            param_names = self._parameters.get_param_names()
+            if self._constr_manager is not None:
+                param_names = self._constr_manager.constrain_parameter_names(
+                    param_names
+                )
+            p_names = [b for a, b in zip(RHS, param_names) if a == 0.0]
             raise DialsRefineRuntimeError(
                 f"The normal equations have an indeterminate solution. The problematic parameters are {', '.join(p_names)}."
             )
@@ -1077,8 +1089,6 @@ class LevenbergMarquardtIterations(GaussNewtonIterations):
 
             # prepare for next step
             self.build_up()
-
-        self.calculate_esds()
 
     def run(self):
         self._run_core()

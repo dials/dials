@@ -57,7 +57,8 @@ class SingleUnitCellTie:
         that position"""
 
         self._xlucp = model_parameterisation
-        self._target = target
+        self._target = list(target)
+        sigma = list(sigma)
 
         assert len(self._target) == 6
         assert len(sigma) == 6
@@ -220,6 +221,11 @@ class MeanUnitCellTie:
 
         self._xlucp = model_parameterisations
         self._nxls = len(model_parameterisations)
+        if self._nxls < 2:
+            raise ValueError(
+                "At least two crystals are required for group unit cell restraints"
+            )
+        sigma = list(sigma)
 
         # common factors used in gradient calculations
         self._meangradfac = 1.0 / self._nxls
@@ -233,11 +239,17 @@ class MeanUnitCellTie:
         # identify any cell dimensions constrained to be equal. If any are and a
         # restraint has been requested for that cell dimension, remove the restraint
         # for all crystals and warn in the log
-        msg = (
+        equal_msg = (
             "Unit cell similarity restraints were requested for both the "
             "{0} and {1} dimensions, however for the crystal in experiment "
             "{2} these are constrained to be equal. Only the strongest "
             "of these restraints will be retained for all crystals in "
+            "the restrained group."
+        )
+        fixed_msg = (
+            "Unit cell similarity restraints were requested for the {0} "
+            "parameter, however for the crystal in experiment {1}, {0} is "
+            "constrained. This restraint will be removed for all crystals in "
             "the restrained group."
         )
         for ixl, xlucp in enumerate(self._xlucp):
@@ -260,7 +272,7 @@ class MeanUnitCellTie:
                     # strongest requested restraint
                     if sigma[0] > 0.0 and sigma[1] > 0.0:
                         logger.debug(
-                            msg.format("a", "b", xlucp.get_experiment_ids()[0])
+                            equal_msg.format("a", "b", xlucp.get_experiment_ids()[0])
                         )
                         strong, weak = sorted([sigma[0], sigma[1]])
                         sigma[0] = strong
@@ -272,7 +284,7 @@ class MeanUnitCellTie:
                     # strongest requested restraint
                     if sigma[0] > 0.0 and sigma[2] > 0.0:
                         logger.debug(
-                            msg.format("a", "c", xlucp.get_experiment_ids()[0])
+                            equal_msg.format("a", "c", xlucp.get_experiment_ids()[0])
                         )
                         strong, weak = sorted([sigma[0], sigma[2]])
                         sigma[0] = strong
@@ -284,7 +296,7 @@ class MeanUnitCellTie:
                     # strongest requested restraint
                     if sigma[1] > 0.0 and sigma[2] > 0.0:
                         logger.debug(
-                            msg.format("b", "c", xlucp.get_experiment_ids()[0])
+                            equal_msg.format("b", "c", xlucp.get_experiment_ids()[0])
                         )
                         strong, weak = sorted([sigma[1], sigma[2]])
                         sigma[1] = strong
@@ -292,13 +304,6 @@ class MeanUnitCellTie:
 
             # A gradient of zero indicates that cell parameter is constrained and thus
             # to be ignored in restraints
-            # _sigma = []
-            msg = (
-                "Unit cell similarity restraints were requested for the {0} "
-                "parameter, however for the crystal in experiment {1}, {0} is "
-                "constrained. This restraint will be removed for all crystals in "
-                "the restrained group."
-            )
             for i, (grad, pname) in enumerate(
                 zip(grads, ["a", "b", "c", "alpha", "beta", "gamma"])
             ):
@@ -307,7 +312,9 @@ class MeanUnitCellTie:
                     # this parameter is constrained, so remove any requested restraints
                     # at this position
                     if sigma[i] > 0.0:
-                        logger.debug(msg.format(pname, xlucp.get_experiment_ids()[0]))
+                        logger.debug(
+                            fixed_msg.format(pname, xlucp.get_experiment_ids()[0])
+                        )
                         sigma[i] = 0.0
 
         # set the selection for gradient calculations to the unconstrained parameters
@@ -316,11 +323,10 @@ class MeanUnitCellTie:
         self.nrestraints_per_cell = self._sel.count(True)
 
         # repeat the weights for each unit cell being restrained
-        weights = [1.0 / s**2 for s in sigma if s > 0.0]
-        weights = [flex.double(self._nxls, w) for w in weights]
-        self._weights = weights[0]
-        for w in weights[1:]:
-            self._weights.extend(w)
+        self._weights = flex.double()
+        for s in sigma:
+            if s > 0.0:
+                self._weights.extend(flex.double(self._nxls, 1.0 / s**2))
 
     @staticmethod
     def average_fn(vals):
@@ -348,8 +354,8 @@ class MeanUnitCellTie:
         ]
 
         # stack the columns
-        R = resid[0]
-        for r in resid[1:]:
+        R = flex.double()
+        for r in resid:
             R.extend(r)
 
         return R

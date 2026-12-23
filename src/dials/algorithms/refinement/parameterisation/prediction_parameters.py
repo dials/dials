@@ -9,6 +9,7 @@ from scitbx import matrix, sparse
 
 from dials.algorithms.refinement import DialsRefineConfigError
 from dials.array_family import flex
+from dials_refinement_helpers_ext import XYPhiGradients
 
 """The PredictionParameterisation class ties together parameterisations for
 individual experimental models: beam, crystal orientation, crystal unit cell
@@ -89,6 +90,7 @@ class PredictionParameterisation:
         self._xl_orientation_parameterisations = xl_orientation_parameterisations
         self._xl_unit_cell_parameterisations = xl_unit_cell_parameterisations
         self._goniometer_parameterisations = goniometer_parameterisations
+        self._collect_located = False
 
         self._update()
 
@@ -253,14 +255,10 @@ class PredictionParameterisation:
             elif set_fix:
                 current_fixes = model.get_fixed()
                 free_indices = [i for i, e in enumerate(current_fixes) if not e]
-                if len(free_indices) != model.num_free():
-                    logger.warning(
-                        "Unable to fix parameters for parameterisation with prefix %s",
-                        model.model_identifier,
-                    )
-                    continue
-                for i, fix in zip(free_indices, tmp):
-                    if fix:
+                n_samples = getattr(model, "num_samples", lambda: 1)()
+                assert len(free_indices) * n_samples == model.num_free()
+                for j, i in enumerate(free_indices):
+                    if any(tmp[j * n_samples : (j + 1) * n_samples]):
                         current_fixes[i] = True
                 model.set_fixed(current_fixes)
 
@@ -339,8 +337,7 @@ class PredictionParameterisation:
             sel = reflections["id"] == iexp
             isel = sel.iselection()
             self._experiment_to_idx.append(isel)
-            subref = reflections.select(sel)
-            states = self._get_model_data_for_experiment(exp, subref)
+            states = self._get_model_data_for_experiment(exp, reflections, isel)
 
             self._D.set_selected(sel, states["D"])
             self._s0.set_selected(sel, states["s0"])
@@ -411,22 +408,22 @@ class PredictionParameterisation:
 
         return results
 
-    def _get_model_data_for_experiment(self, experiment, reflections):
+    def _get_model_data_for_experiment(self, experiment, reflections, isel):
         """Helper function to return model data s0, U, B, D and S for a particular
-        experiment. D is always returned as an array the same length as the
-        reflections for the experiment, whereas here s0, U, B and S are returned as
-        single matrices or vectors. In the scan-varying overload these will all be
-        arrays."""
+        experiment, whose reflections are the rows isel of the table. D is always
+        returned as an array the same length as isel, whereas here s0, U, B and S
+        are returned as single matrices or vectors. In the scan-varying overload
+        these will all be arrays."""
 
         # D matrix array
-        D = flex.mat3_double(len(reflections))
-        panels = reflections["panel"]
+        D = flex.mat3_double(len(isel))
+        panels = reflections["panel"].select(isel)
         for ipanel, D_mat in enumerate([p.get_D_matrix() for p in experiment.detector]):
             sel = panels == ipanel
             D.set_selected(sel, D_mat)
 
         if "s0" in reflections:
-            s0 = reflections["s0"]
+            s0 = reflections["s0"].select(isel)
         else:
             s0 = experiment.beam.get_s0()
 
@@ -443,10 +440,10 @@ class PredictionParameterisation:
 
         return result
 
-    # The detector derivatives calculation is shared by scans and stills type
+    # The detector derivatives calculation is shared by stills, Laue and ToF
     # prediction, so this method is here, in the base class.
     def _detector_derivatives(
-        self, isel, panel_id, parameterisation=None, dd_ddet_p=None, reflections=None
+        self, isel, panel_id, parameterisation=None, reflections=None
     ):
         """Helper function to convert derivatives of the detector state to
         derivatives of the vector pv. Derivatives that would all be null vectors
@@ -456,17 +453,15 @@ class PredictionParameterisation:
         pv = self._pv.select(isel)
         D = self._D.select(isel)
 
-        if dd_ddet_p is None:
-            # get the derivatives of detector d matrix for this panel
-            dd_ddet_p = parameterisation.get_ds_dp(
-                multi_state_elt=panel_id, use_none_as_null=True
-            )
+        # get the derivatives of detector d matrix for this panel
+        dd_ddet_p = parameterisation.get_ds_dp(
+            multi_state_elt=panel_id, use_none_as_null=True
+        )
 
-            # replace explicit null derivatives with None
-            dd_ddet_p = [
-                None if e is None else flex.mat3_double(len(D), e.elems)
-                for e in dd_ddet_p
-            ]
+        # replace explicit null derivatives with None
+        dd_ddet_p = [
+            None if e is None else flex.mat3_double(len(D), e.elems) for e in dd_ddet_p
+        ]
 
         # calculate the derivative of pv for this parameter
         dpv_ddet_p = [
@@ -475,7 +470,7 @@ class PredictionParameterisation:
 
         return dpv_ddet_p
 
-    # The other model derivatives are different for scans and stills. Empty
+    # The other model derivatives differ between the prediction types. Empty
     # implementations are declared here
     def _beam_derivatives(
         self, isel, parameterisation=None, ds0_dbeam_p=None, reflections=None
@@ -492,10 +487,86 @@ class PredictionParameterisation:
     ):
         pass
 
-    def _goniometer_derivatives(
-        self, isel, parameterisation=None, dS_dgon_p=None, reflections=None
-    ):
-        pass
+    def _detector_gradients(self, isel, panel_id, parameterisation, reflections):
+        """Gradients for each parameter of a detector parameterisation, for the
+        reflections isel on one panel, in the form given by _located_gradients"""
+
+        dpv_ddet_p = self._detector_derivatives(
+            isel, panel_id, parameterisation=parameterisation, reflections=reflections
+        )
+        return self._located_gradients(isel, dpv_ddet_p)
+
+    def _beam_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a beam parameterisation, in the form
+        given by _located_gradients"""
+
+        return self._located_gradients(
+            isel,
+            *self._beam_derivatives(isel, parameterisation, reflections=reflections),
+        )
+
+    def _xl_orientation_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a crystal orientation
+        parameterisation, in the form given by _located_gradients"""
+
+        return self._located_gradients(
+            isel,
+            *self._xl_orientation_derivatives(
+                isel, parameterisation, reflections=reflections
+            ),
+        )
+
+    def _xl_unit_cell_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a crystal unit cell parameterisation,
+        in the form given by _located_gradients"""
+
+        return self._located_gradients(
+            isel,
+            *self._xl_unit_cell_derivatives(
+                isel, parameterisation, reflections=reflections
+            ),
+        )
+
+    def _goniometer_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a goniometer parameterisation, in the
+        form given by _located_gradients"""
+
+        raise NotImplementedError()
+
+    def _located_gradients(self, isel, dpv_dp, dAngle_dp=None):
+        """Convert derivatives of pv (and of the angle, if given) for the
+        reflections isel to a list with an entry for each parameter: None for a
+        null derivative, else a list of (indices, values) for each gradient
+        name, or None where that gradient is null."""
+
+        dX_dp, dY_dp = self._calc_dX_dp_and_dY_dp_from_dpv_dp(
+            self._w_inv.select(isel),
+            self._u_w_inv.select(isel),
+            self._v_w_inv.select(isel),
+            dpv_dp,
+        )
+        if dAngle_dp is None:
+            per_param = zip(dX_dp, dY_dp)
+        else:
+            per_param = zip(dX_dp, dY_dp, dAngle_dp)
+
+        return [
+            [None if g is None else (isel, g) for g in grads] for grads in per_param
+        ]
+
+    def _set_gradients(self, result, grads):
+        """Set the gradients of one parameter, as given by _located_gradients,
+        in its results dictionary (or append them directly when
+        _collect_located is True)"""
+
+        if grads is None:
+            return
+        if self._collect_located:
+            result.append(grads)
+            return
+        for key, g in zip(self._grad_names, grads):
+            if g is not None:
+                result[key].set_selected(*g)
 
     def _grads_detector_loop(self, reflections, results, callback=None):
         """Loop over all detector parameterisations, calculate gradients and extend
@@ -503,6 +574,8 @@ class PredictionParameterisation:
 
         # loop over the detector parameterisations
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
@@ -515,9 +588,12 @@ class PredictionParameterisation:
             panel = reflections["panel"].select(isel)
 
             # Extend derivative vectors for this detector parameterisation
-            results = self._extend_gradient_vectors(
-                results, self._nref, dp.num_free(), keys=self._grad_names
-            )
+            if self._collect_located:
+                results.extend([] for _ in range(dp.num_free()))
+            else:
+                results = self._extend_gradient_vectors(
+                    results, self._nref, dp.num_free(), keys=self._grad_names
+                )
 
             # loop through the panels in this detector
             for panel_id, _ in enumerate(detector):
@@ -527,37 +603,15 @@ class PredictionParameterisation:
                     # if no reflections intersect this panel, skip calculation
                     continue
 
-                dpv_ddet_p = self._detector_derivatives(
+                gradients = self._detector_gradients(
                     sub_isel, panel_id, parameterisation=dp, reflections=reflections
-                )
-
-                # convert to dX/dp, dY/dp and assign the elements of the vectors
-                # corresponding to this experiment and panel
-                sub_w_inv = self._w_inv.select(sub_isel)
-                sub_u_w_inv = self._u_w_inv.select(sub_isel)
-                sub_v_w_inv = self._v_w_inv.select(sub_isel)
-                dX_ddet_p, dY_ddet_p = self._calc_dX_dp_and_dY_dp_from_dpv_dp(
-                    sub_w_inv, sub_u_w_inv, sub_v_w_inv, dpv_ddet_p
                 )
 
                 # use a local parameter index pointer because we set all derivatives
                 # for this panel before moving on to the next
                 iparam = self._iparam
-                for dX, dY in zip(dX_ddet_p, dY_ddet_p):
-                    if dX is not None:
-                        try:
-                            dX, indices = dX.data_and_indices
-                            indices = sub_isel.select(indices)
-                        except AttributeError:
-                            indices = sub_isel
-                        results[iparam][self._grad_names[0]].set_selected(indices, dX)
-                    if dY is not None:
-                        try:
-                            dY, indices = dY.data_and_indices
-                            indices = sub_isel.select(indices)
-                        except AttributeError:
-                            indices = sub_isel
-                        results[iparam][self._grad_names[1]].set_selected(indices, dY)
+                for grads in gradients:
+                    self._set_gradients(results[iparam], grads)
                     # increment the local parameter index pointer
                     iparam += 1
 
@@ -578,19 +632,24 @@ class PredictionParameterisation:
         reflections,
         results,
         callback=None,
-        derivatives_fn=None,
+        gradients_fn=None,
     ):
         # loop over the parameterisations
         for p in parameterisations:
+            if p.num_free() == 0:
+                continue
             # Determine (sub)set of reflections affected by this parameterisation
             isel = flex.size_t()
             for exp_id in p.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])
 
             # Extend derivative vectors for this parameterisation
-            results = self._extend_gradient_vectors(
-                results, self._nref, p.num_free(), keys=self._grad_names
-            )
+            if self._collect_located:
+                results.extend([] for _ in range(p.num_free()))
+            else:
+                results = self._extend_gradient_vectors(
+                    results, self._nref, p.num_free(), keys=self._grad_names
+                )
 
             if len(isel) == 0:
                 # if no reflections are in this experiment, skip calculation of
@@ -603,47 +662,11 @@ class PredictionParameterisation:
                     self._iparam += p.num_free()
                 continue
 
-            w_inv = self._w_inv.select(isel)
-            u_w_inv = self._u_w_inv.select(isel)
-            v_w_inv = self._v_w_inv.select(isel)
+            gradients = gradients_fn(isel, p, reflections)
 
-            dpv_dp, dAngle_dp = derivatives_fn(
-                isel, parameterisation=p, reflections=reflections
-            )
-
-            # convert to dX/dp, dY/dp and assign the elements of the vectors
-            # corresponding to this experiment
-            dX_dp, dY_dp = self._calc_dX_dp_and_dY_dp_from_dpv_dp(
-                w_inv, u_w_inv, v_w_inv, dpv_dp
-            )
-
-            # Loop over gradients and paste them into the correct rows in the
-            # results arrays, taking care of whether the gradients are flex
-            # or SparseFlex arrays.
-            for dX, dY, dAngle in zip(dX_dp, dY_dp, dAngle_dp):
-                if dX is not None:
-                    try:
-                        dX, indices = dX.data_and_indices
-                        indices = isel.select(indices)
-                    except AttributeError:
-                        indices = isel
-                    results[self._iparam][self._grad_names[0]].set_selected(indices, dX)
-                if dY is not None:
-                    try:
-                        dY, indices = dY.data_and_indices
-                        indices = isel.select(indices)
-                    except AttributeError:
-                        indices = isel
-                    results[self._iparam][self._grad_names[1]].set_selected(indices, dY)
-                if dAngle is not None:
-                    try:
-                        dAngle, indices = dAngle.data_and_indices
-                        indices = isel.select(indices)
-                    except AttributeError:
-                        indices = isel
-                    results[self._iparam][self._grad_names[2]].set_selected(
-                        indices, dAngle
-                    )
+            # paste the gradients into the correct rows in the results arrays
+            for grads in gradients:
+                self._set_gradients(results[self._iparam], grads)
                 if callback is not None:
                     results[self._iparam] = callback(results[self._iparam])
                 # increment the parameter index pointer
@@ -659,7 +682,7 @@ class PredictionParameterisation:
             self._beam_parameterisations,
             reflections,
             results,
-            derivatives_fn=self._beam_derivatives,
+            gradients_fn=self._beam_gradients,
             callback=callback,
         )
 
@@ -671,7 +694,7 @@ class PredictionParameterisation:
             self._xl_orientation_parameterisations,
             reflections,
             results,
-            derivatives_fn=self._xl_orientation_derivatives,
+            gradients_fn=self._xl_orientation_gradients,
             callback=callback,
         )
 
@@ -683,7 +706,7 @@ class PredictionParameterisation:
             self._xl_unit_cell_parameterisations,
             reflections,
             results,
-            derivatives_fn=self._xl_unit_cell_derivatives,
+            gradients_fn=self._xl_unit_cell_gradients,
             callback=callback,
         )
 
@@ -695,7 +718,7 @@ class PredictionParameterisation:
             self._goniometer_parameterisations,
             reflections,
             results,
-            derivatives_fn=self._goniometer_derivatives,
+            gradients_fn=self._goniometer_gradients,
             callback=callback,
         )
 
@@ -716,6 +739,22 @@ class SparseGradientVectorMixin:
 
         return results
 
+    def get_located_gradients(self, reflections):
+        """As get_gradients, but return for each parameter the list of chunks of
+        gradients in the form given by _located_gradients, without storing them
+        in sparse vectors. build_sparse_jacobian assembles the Jacobian from
+        these directly.
+
+        Any subclass overriding _grads_*_loop that mixes in
+        SparseGradientVectorMixin must honour self._collect_located.
+        """
+
+        self._collect_located = True
+        try:
+            return self.get_gradients(reflections)
+        finally:
+            self._collect_located = False
+
 
 class XYPhiPredictionParameterisation(PredictionParameterisation):
     _grad_names = ("dX_dp", "dY_dp", "dphi_dp")
@@ -733,9 +772,8 @@ class XYPhiPredictionParameterisation(PredictionParameterisation):
         # r is the reciprocal lattice vector, in the lab frame
         self._phi_calc = reflections["xyzcal.mm"].parts()[2]
         q = self._fixed_rotation * (self._UB * self._h)
-        self._r = self._setting_rotation * q.rotate_around_origin(
-            self._axis, self._phi_calc
-        )
+        r_gonio = q.rotate_around_origin(self._axis, self._phi_calc)
+        self._r = self._setting_rotation * r_gonio
 
         # All of the derivatives of phi have a common denominator, given by
         # (e X r).s0, where e is the rotation axis. Calculate this once, here.
@@ -780,182 +818,86 @@ class XYPhiPredictionParameterisation(PredictionParameterisation):
             print(matrix.col(reflections["s1"][imin]).accute_angle(vecn))
             raise e
 
-    def _beam_derivatives(
-        self, isel, parameterisation=None, ds0_dbeam_p=None, reflections=None
-    ):
-        """helper function to extend the derivatives lists by derivatives of the
-        beam parameterisations."""
-
-        # Get required data
-        r = self._r.select(isel)
-        e_X_r = self._e_X_r.select(isel)
-        e_r_s0 = self._e_r_s0.select(isel)
-        D = self._D.select(isel)
-
-        if ds0_dbeam_p is None:
-            # get the derivatives of the beam vector wrt the parameters
-            ds0_dbeam_p = parameterisation.get_ds_dp(use_none_as_null=True)
-
-            ds0_dbeam_p = [
-                None if e is None else flex.vec3_double(len(r), e.elems)
-                for e in ds0_dbeam_p
-            ]
-
-        dphi_dp = []
-        dpv_dp = []
-
-        # loop through the parameters
-        for der in ds0_dbeam_p:
-            if der is None:
-                dphi_dp.append(None)
-                dpv_dp.append(None)
-                continue
-
-            # calculate the derivative of phi for this parameter
-            dphi = (der.dot(r) / e_r_s0) * -1.0
-            dphi_dp.append(dphi)
-
-            # calculate the derivative of pv for this parameter
-            dpv_dp.append(D * (e_X_r * dphi + der))
-
-        return dpv_dp, dphi_dp
-
-    def _xl_derivatives(self, isel, derivatives, b_matrix, parameterisation=None):
-        """helper function to extend the derivatives lists by derivatives of
-        generic parameterisations."""
-
-        # Get required data
-        axis = self._axis.select(isel)
-        fixed_rotation = self._fixed_rotation.select(isel)
-        setting_rotation = self._setting_rotation.select(isel)
-        phi_calc = self._phi_calc.select(isel)
-        h = self._h.select(isel)
-        s1 = self._s1.select(isel)
-        e_X_r = self._e_X_r.select(isel)
-        e_r_s0 = self._e_r_s0.select(isel)
-        if b_matrix:
-            B = self._B.select(isel)
-        else:
-            U = self._U.select(isel)
-        D = self._D.select(isel)
-
-        if derivatives is None:
-            # get derivatives of the B/U matrix wrt the parameters
-            derivatives = [
-                None if der is None else flex.mat3_double(len(isel), der.elems)
-                for der in parameterisation.get_ds_dp(use_none_as_null=True)
-            ]
-
-        dphi_dp = []
-        dpv_dp = []
-
-        # loop through the parameters
-        for der in derivatives:
-            if der is None:
-                dphi_dp.append(None)
-                dpv_dp.append(None)
-                continue
-
-            # calculate the derivative of r for this parameter
-            if b_matrix:
-                tmp = fixed_rotation * (der * B * h)
-            else:
-                tmp = fixed_rotation * (U * der * h)
-            dr = setting_rotation * tmp.rotate_around_origin(axis, phi_calc)
-
-            # calculate the derivative of phi for this parameter
-            dphi = -1.0 * dr.dot(s1) / e_r_s0
-            dphi_dp.append(dphi)
-
-            # calculate the derivative of pv for this parameter
-            dpv_dp.append(D * (dr + e_X_r * dphi))
-
-        return dpv_dp, dphi_dp
-
-    def _xl_orientation_derivatives(
-        self, isel, parameterisation=None, dU_dxlo_p=None, reflections=None
-    ):
-        """helper function to extend the derivatives lists by derivatives of the
-        crystal orientation parameterisations"""
-        return self._xl_derivatives(
-            isel, dU_dxlo_p, b_matrix=True, parameterisation=parameterisation
+        # Calculator for the gradients of the model parameters
+        self._gradient_calculator = XYPhiGradients(
+            D=self._D,
+            U=self._U,
+            B=self._B,
+            h=self._h,
+            fixed_rotation=self._fixed_rotation,
+            setting_rotation=self._setting_rotation,
+            axis=self._axis,
+            phi_calc=self._phi_calc,
+            s1=self._s1,
+            r=self._r,
+            r_gonio=r_gonio,
+            e_X_r=self._e_X_r,
+            e_r_s0=self._e_r_s0,
         )
 
-    def _xl_unit_cell_derivatives(
-        self, isel, parameterisation=None, dB_dxluc_p=None, reflections=None
-    ):
-        """helper function to extend the derivatives lists by
-        derivatives of the crystal unit cell parameterisations"""
-        return self._xl_derivatives(
-            isel, dB_dxluc_p, b_matrix=False, parameterisation=parameterisation
-        )
-
-    def _goniometer_derivatives(
-        self, isel, parameterisation=None, dS_dgon_p=None, reflections=None
-    ):
-        """helper function to extend the derivatives lists by
-        derivatives of the goniometer parameterisations"""
-
-        # Get required data
-        axis = self._axis.select(isel)
-        fixed_rotation = self._fixed_rotation.select(isel)
-        phi_calc = self._phi_calc.select(isel)
-        h = self._h.select(isel)
-        s1 = self._s1.select(isel)
-        e_X_r = self._e_X_r.select(isel)
-        e_r_s0 = self._e_r_s0.select(isel)
-        UB = self._UB.select(isel)
-        D = self._D.select(isel)
-
-        if dS_dgon_p is None:
-            # get derivatives of the setting matrix S wrt the parameters
-            dS_dgon_p = [
-                None if der is None else flex.mat3_double(len(isel), der.elems)
-                for der in parameterisation.get_ds_dp(use_none_as_null=True)
-            ]
-
-        dphi_dp = []
-        dpv_dp = []
-
-        # loop through the parameters
-        for der in dS_dgon_p:
-            if der is None:
-                dphi_dp.append(None)
-                dpv_dp.append(None)
-                continue
-
-            # calculate the derivative of r for this parameter
-            tmp = fixed_rotation * (UB * h)
-            dr = der * tmp.rotate_around_origin(axis, phi_calc)
-
-            # calculate the derivative of phi for this parameter
-            dphi = -1.0 * dr.dot(s1) / e_r_s0
-            dphi_dp.append(dphi)
-
-            # calculate the derivative of pv for this parameter
-            dpv_dp.append(D * (dr + e_X_r * dphi))
-
-        return dpv_dp, dphi_dp
+    def __getstate__(self):
+        # The gradient calculator is rebuilt by each gradient calculation
+        state = self.__dict__.copy()
+        state.pop("_gradient_calculator", None)
+        return state
 
     @staticmethod
-    def _calc_dX_dp_and_dY_dp_from_dpv_dp(w_inv, u_w_inv, v_w_inv, dpv_dp):
-        """helper function to calculate positional derivatives from
-        dpv_dp using the quotient rule"""
+    def _calculated_gradients(calculate, derivatives, isel):
+        """Gradients of the reflections isel for each of a list of state
+        derivatives (or None), in the form given by _located_gradients, from a
+        gradient calculator method"""
 
-        dX_dp = []
-        dY_dp = []
+        grads = iter(calculate([der for der in derivatives if der is not None], isel))
+        return [
+            None if der is None else [(isel, g) for g in next(grads)]
+            for der in derivatives
+        ]
 
-        for der in dpv_dp:
-            if der is None:
-                dX_dp.append(None)
-                dY_dp.append(None)
-            else:
-                du_dp, dv_dp, dw_dp = der.parts()
+    def _detector_gradients(self, isel, panel_id, parameterisation, reflections):
+        """Gradients for each parameter of a detector parameterisation, for the
+        reflections isel on one panel, in the form given by _located_gradients"""
 
-                dX_dp.append(w_inv * (du_dp - dw_dp * u_w_inv))
-                dY_dp.append(w_inv * (dv_dp - dw_dp * v_w_inv))
+        return self._calculated_gradients(
+            self._gradient_calculator.detector,
+            parameterisation.get_ds_dp(multi_state_elt=panel_id, use_none_as_null=True),
+            isel,
+        )
 
-        return dX_dp, dY_dp
+    def _beam_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a beam parameterisation, in the form
+        given by _located_gradients"""
+
+        return self._calculated_gradients(
+            self._gradient_calculator.beam,
+            parameterisation.get_ds_dp(use_none_as_null=True),
+            isel,
+        )
+
+    def _xl_gradients(self, isel, parameterisation, b_matrix):
+        """Gradients for each parameter of a crystal orientation (b_matrix True)
+        or unit cell parameterisation, in the form given by _located_gradients"""
+
+        return self._calculated_gradients(
+            lambda ders, rows: self._gradient_calculator.crystal(ders, b_matrix, rows),
+            parameterisation.get_ds_dp(use_none_as_null=True),
+            isel,
+        )
+
+    def _xl_orientation_gradients(self, isel, parameterisation, reflections):
+        return self._xl_gradients(isel, parameterisation, b_matrix=True)
+
+    def _xl_unit_cell_gradients(self, isel, parameterisation, reflections):
+        return self._xl_gradients(isel, parameterisation, b_matrix=False)
+
+    def _goniometer_gradients(self, isel, parameterisation, reflections):
+        """Gradients for each parameter of a goniometer parameterisation, in the
+        form given by _located_gradients"""
+
+        return self._calculated_gradients(
+            self._gradient_calculator.goniometer,
+            parameterisation.get_ds_dp(use_none_as_null=True),
+            isel,
+        )
 
 
 class XYPhiPredictionParameterisationSparse(
@@ -1016,8 +958,7 @@ class LauePredictionParameterisation(PredictionParameterisation):
             sel = reflections["id"] == iexp
             isel = sel.iselection()
             self._experiment_to_idx.append(isel)
-            subref = reflections.select(sel)
-            states = self._get_model_data_for_experiment(exp, subref)
+            states = self._get_model_data_for_experiment(exp, reflections, isel)
 
             self._D.set_selected(sel, states["D"])
             self._s0.set_selected(sel, states["s0"])
@@ -1283,11 +1224,15 @@ class TOFPredictionParameterisation(LauePredictionParameterisation):
         each parameter's gradients as soon as they are complete. The ToF
         gradients are filled in here and the callback is applied afterwards."""
 
+        # NB: writes directly into dict entries; update if a sparse ToF
+        # parameterisation is ever introduced (self._collect_located).
         iparam_start = self._iparam
         results = super()._grads_detector_loop(reflections, results, callback=None)
 
         iparam = iparam_start
         for dp in self._detector_parameterisations:
+            if dp.num_free() == 0:
+                continue
             isel = flex.size_t()
             for exp_id in dp.get_experiment_ids():
                 isel.extend(self._experiment_to_idx[exp_id])

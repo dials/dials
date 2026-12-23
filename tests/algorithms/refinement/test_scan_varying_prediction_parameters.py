@@ -1,14 +1,9 @@
 from __future__ import annotations
 
-import random
-import sys
-import time
 from math import pi
 
-import numpy as np
 import pytest
 
-import dxtbx.flumpy as flumpy
 from dxtbx.model.experiment_list import Experiment, ExperimentList
 from scitbx.array_family import flex
 
@@ -27,16 +22,10 @@ from dials.algorithms.refinement.parameterisation.scan_varying_goniometer_parame
 )
 from dials.algorithms.refinement.parameterisation.scan_varying_prediction_parameters import (
     ScanVaryingPredictionParameterisation,
-    SparseFlex,
 )
 from dials.algorithms.refinement.prediction.managed_predictors import (
     ScansExperimentsPredictor,
     ScansRayPredictor,
-)
-from dials_refinement_helpers_ext import (
-    build_reconstitute_derivatives_mat3,
-    build_reconstitute_derivatives_vec3,
-    intersection_i_seqs_unsorted,
 )
 
 
@@ -229,325 +218,370 @@ def test(cmdline_overrides=[]):
     pred_param.compose(reflections)
 
 
-def test_SparseFlex_scalars():
-    size = 100
+def test_gradients_of_a_block_equal_those_of_the_whole_table():
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
 
-    # Make a dense double array with 50% explicit zeroes
-    arr = flex.random_double(size)
-    indices = flex.random_selection(size, int(size / 2))
-    elements = arr.select(indices)
-    arr *= 0.0
-    arr.set_selected(indices, elements)
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
 
-    # Make the equivalent SparseFlex
-    sf_arr = SparseFlex(size, elements, indices)
+    refman = ReflectionManager(reflections, tc.experiments, outlier_detector=None)
+    refman.finalise()
 
-    # Test multiplication of SparseFlex[double] by scalar
-    sf2 = sf_arr * 2.0  # __mul__
-    for a, b in zip(sf2.as_dense_vector(), arr * 2.0):
-        assert a == b
-
-    sf2 = 2.0 * sf_arr  # __rmul__
-    for a, b in zip(sf2.as_dense_vector(), 2.0 * arr):
-        assert a == b
-
-    # Test division of SparseFlex[double] by scalar
-    sf_half = sf_arr / 2.0
-    for a, b in zip(sf_half.as_dense_vector(), arr / 2.0):
-        assert a == b
-
-    # Test addition of two SparseFlex[double]s
-    sf2 = sf_arr + sf_arr
-    for a, b in zip(sf2.as_dense_vector(), arr + arr):
-        assert a == b
-
-    # Test subtraction between two SparseFlex[double]s
-    sf3 = sf2 - sf_arr
-    for a, b in zip(sf3.as_dense_vector(), arr):
-        assert a == b
-
-
-def test_SparseFlex_matrix_and_vector_arithmetic():
-    size = 100
-
-    # Make a dense vec3 array with 50% explicit zeroes
-    vec = flex.vec3_double(
-        flex.random_double(size), flex.random_double(size), flex.random_double(size)
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
     )
-    indices = flex.random_selection(size, int(size / 2))
-    elements = vec.select(indices)
-    vec *= 0.0
-    vec.set_selected(indices, elements)
 
-    # Make the equivalent SparseFlex[vec3]
-    sf_vec = SparseFlex(size, elements, indices)
+    reflections = refman.get_matches()
+    pred_param.compose(reflections)
+    whole = pred_param.get_gradients(reflections)
 
-    # Make a dense mat3 array with the same 50% explicit zeroes
-    mat = flex.mat3_double(flex.random_double_r3_rotation_matrix() for i in range(size))
-    elements = mat.select(indices)
-    mat *= 0.0
-    mat.set_selected(indices, elements)
+    # A block of the composed reflections, out of order; compose() populated imatch
+    rows = flex.size_t(range(len(reflections) - 1, -1, -2))
+    assert len(rows) > 1
+    block = pred_param.get_gradients(reflections.select(rows))
 
-    # Make the equivalent SparseFlex[mat3]
-    sf_mat = SparseFlex(size, elements, indices)
+    assert len(block) == len(whole)
+    for block_grads, whole_grads in zip(block, whole):
+        for name in ("dX_dp", "dY_dp", "dphi_dp"):
+            assert list(block_grads[name]) == list(whole_grads[name].select(rows))
 
-    # Test multiplication of SparseFlex[vec3] by scalar
-    sf2 = sf_vec * 2.0  # __mul__
-    for a, b in zip(sf2.as_dense_vector(), vec * 2.0):
-        assert a == b
 
-    sf2 = 2.0 * sf_vec  # __rmul__
-    for a, b in zip(sf2.as_dense_vector(), vec * 2.0):
-        assert a == b
-
-    # Test multiplication of SparseFlex[mat3] by scalar. Only __mul__, because
-    # mat3_double does not have __rmul__ defined
-    sf2 = sf_mat * 2.0
-    for a, b in zip(sf2.as_dense_vector(), mat * 2.0):
-        assert a == b
-
-    # Test matrix multiplication: SparseFlex[mat3] * flex.vec3_double. Use a
-    # new vector which does not have explicit zero elements
-    vec2 = flex.vec3_double(
-        flex.random_double(size), flex.random_double(size), flex.random_double(size)
+def test_gradients_when_some_observations_are_unpredicted_and_after_free_prediction():
+    """Verify scan-varying gradients stay aligned with composed observations when
+    a working reflection fails prediction at a later step, and are not clobbered
+    by out-of-sample predictions."""
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+    from dials.algorithms.refinement.target import (
+        LeastSquaresPositionalResidualWithRmsdCutoff,
     )
-    sf_rot = sf_mat * vec2
-    for a, b in zip(sf_rot.as_dense_vector(), mat * vec2):
-        assert a == b
 
-    # Test matrix multiplication: SparseFlex[mat3] * SparseFlex[vec3]
-    sf_rot = sf_mat * sf_vec
-    for a, b in zip(sf_rot.as_dense_vector(), mat * vec):
-        assert a == b
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
 
-    # Test matrix multiplication: SparseFlex[mat3] * flex.mat3_double. Use a
-    # new matrix which does not have explicit zero elements
-    mat2 = flex.mat3_double(
-        flex.random_double_r3_rotation_matrix() for i in range(size)
+    # Keep a free subset so predict_for_free_reflections exercises _predict_core
+    refman = ReflectionManager(
+        reflections, tc.experiments, max_sample_size=7, outlier_detector=None
     )
-    sf_mat2 = sf_mat * mat2
-    for a, b in zip(sf_mat2.as_dense_vector(), mat * mat2):
-        assert a == b
+    refman.finalise()
+    assert len(refman.get_free_reflections()) > 0
 
-    # Test matrix multiplication SparseFlex[mat3] * SparseFlex[mat3]
-    sf_mat2 = sf_mat * sf_mat
-    for a, b in zip(sf_mat2.as_dense_vector(), mat * mat):
-        assert a == b
-
-    # Test addition of two SparseFlex[vec3]s
-    sf2 = sf_vec + sf_vec
-    for a, b in zip(sf2.as_dense_vector(), vec + vec):
-        assert a == b
-
-    # Test subtraction between two SparseFlex[vec3]s
-    sf3 = sf2 - sf_vec
-    for a, b in zip(sf3.as_dense_vector(), vec):
-        assert a == b
-
-
-def test_SparseFlex_vec3_only_methods():
-    size = 100
-
-    # Make a dense vec3 array with 50% explicit zeroes
-    vec = flex.vec3_double(
-        flex.random_double(size), flex.random_double(size), flex.random_double(size)
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
     )
-    indices = flex.random_selection(size, int(size / 2))
-    elements = vec.select(indices)
-    vec *= 0.0
-    vec.set_selected(indices, elements)
-
-    # Make the equivalent SparseFlex[vec3]
-    sf_vec = SparseFlex(size, elements, indices)
-
-    # Test dot product of SparseFlex[vec3] and flex.vec3_double. Use a
-    # new vector which does not have explicit zero elements
-    vec2 = flex.vec3_double(
-        flex.random_double(size), flex.random_double(size), flex.random_double(size)
+    target = LeastSquaresPositionalResidualWithRmsdCutoff(
+        tc.experiments,
+        tc.ref_predictor,
+        refman,
+        pred_param,
+        restraints_parameterisation=None,
     )
-    dotprod = sf_vec.dot(vec2)
-    for a, b in zip(dotprod.as_dense_vector(), vec.dot(vec2)):
-        assert a == b
 
-    # Test dot product of SparseFlex[vec3] and SparseFlex[vec3]
-    dotprod = sf_vec.dot(sf_vec)
-    for a, b in zip(dotprod.as_dense_vector(), vec.dot(vec)):
-        assert a == b
+    # Make the first working observation fail prediction, as can happen after a
+    # parameter shift during refinement, so len(matches) < len(get_obs()).
+    obs = refman.get_obs()
+    obs["miller_index"][0] = (999, 999, 999)
 
-    # Test rotate_around_origin
-    directions = flex.vec3_double(
-        flex.random_double(size), flex.random_double(size), flex.random_double(size)
+    target.predict()
+    assert len(target._matches) == len(obs) - 1
+
+    # Auxiliary predictions must not overwrite the cached state derivatives
+    target.predict_for_free_reflections()
+    target.predict_for_reflection_table(refman.get_free_reflections().copy())
+
+    blocks = target.split_matches_into_blocks(nproc=1)
+    an_grads = target.calculate_gradients(blocks[0])
+
+    p_vals = pred_param.get_param_vals()
+    delta = 1.0e-7
+    for i, val in enumerate(p_vals):
+        p_vals[i] = val - delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        target.predict()
+        rev_state = target._matches["xyzcal.mm"].deep_copy()
+
+        p_vals[i] = val + delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        target.predict()
+        fwd_state = target._matches["xyzcal.mm"].deep_copy()
+        p_vals[i] = val
+
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(an_grads[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)
+
+
+def test_scan_varying_detector_gradients_after_detector_shift_and_multi_panel():
+    """Verify scan-varying detector compose() updates D_matrix from the composed
+    d_matrix once detector parameters move away from the initial model, and uses
+    the per-panel selection subsel2 for multi-state scan-varying detectors."""
+    from copy import deepcopy
+
+    from dxtbx.model import Detector
+    from scitbx import matrix
+
+    from dials.algorithms.refinement.reflection_manager import ReflectionManager
+
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
+
+    refman = ReflectionManager(reflections, tc.experiments, outlier_detector=None)
+    refman.finalise()
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
     )
-    angles = flex.random_double(size) * pi
-    sf_rot = sf_vec.rotate_around_origin(directions, angles)
-    for a, b in zip(
-        sf_rot.as_dense_vector(), vec.rotate_around_origin(directions, angles)
-    ):
-        assert a == b
 
-    # Test parts
-    sf_x, sf_y, sf_z = sf_vec.parts()
-    x, y, z = vec.parts()
-    for a, b in zip(sf_x.as_dense_vector(), x):
-        assert a == b
-    for a, b in zip(sf_y.as_dense_vector(), y):
-        assert a == b
-    for a, b in zip(sf_z.as_dense_vector(), z):
-        assert a == b
+    # Shift the scan-varying detector orientation/distance away from exp.detector[0]
+    p_names = pred_param.get_param_names()
+    p_vals = [
+        v + (20.0 if ("Tau1" in n or "Tau2" in n) else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(p_vals)
 
+    matches = refman.get_matches()
+    pred_param.compose(matches)
+    an_grads = pred_param.get_gradients(matches)
 
-def test_SparseFlex_select():
-    size = 100
+    delta = 1.0e-7
+    for i, val in enumerate(p_vals):
+        p_vals[i] = val - delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        pred_param.compose(matches)
+        tc.ref_predictor(matches)
+        rev_state = matches["xyzcal.mm"].deep_copy()
 
-    # Make a dense double array with 50% explicit zeroes
-    arr = flex.random_double(size)
-    indices = flex.random_selection(size, int(size / 2))
-    elements = arr.select(indices)
-    arr *= 0.0
-    arr.set_selected(indices, elements)
+        p_vals[i] = val + delta / 2.0
+        pred_param.set_param_vals(p_vals)
+        pred_param.compose(matches)
+        tc.ref_predictor(matches)
+        fwd_state = matches["xyzcal.mm"].deep_copy()
+        p_vals[i] = val
 
-    # Make the equivalent SparseFlex
-    sf_arr = SparseFlex(size, elements, indices)
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(an_grads[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(an_grads[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(an_grads[i]["dphi_dp"]) == pytest.approx(list(phi_grads), abs=1e-5)
 
-    # Make a new random selection
-    isel = flex.random_selection(size, int(size / 2))
-
-    # Select
-    sf2 = sf_arr.select(isel)
-    arr2 = arr.select(isel)
-
-    # Check
-    for a, b in zip(sf2.as_dense_vector(), arr2):
-        assert a == b
-
-
-@pytest.mark.parametrize(
-    "random_order", [False, pytest.param(True, marks=pytest.mark.xfail)]
-)
-def test_SparseFlex_select_intersection(random_order):
-    """SparseFlex.select requires the intersection of two size_t arrays, A and
-    B. We view this as the selection of elements in A according to their
-    presence in B. We have three approaches for this: a pure Python method,
-    a C++ equivalent and a Numpy method. The Numpy method is fast, but fails
-    when the input arrays are not sorted. We cannot assume this to be the case
-    in practice, so have to reject that method for use in SparseFlex.select.
-
-    With changes to the C++ version, this is now about 8 times faster than the
-    pure Python version and 4 times faster than the NumPy version."""
-
-    # Two random selections
-    size = 1000
-    sel1 = flex.random_selection(size, int(size / 2))
-    if random_order:
-        perm = flex.random_permutation(int(size / 2))
-        sel1 = sel1.select(perm)
-    sel2 = flex.random_selection(size, int(size / 2))
-    if random_order:
-        perm = flex.random_permutation(int(size / 2))
-        sel2 = sel2.select(perm)
-
-    # Pure Python version
-    start = time.perf_counter_ns()
-    index_a = flex.size_t(0)
-    index_b = flex.size_t(0)
-    lookup = {}
-    for i_a, val in enumerate(sel1):
-        lookup[val] = i_a
-    for i_b, val in enumerate(sel2):
-        i_a = lookup.get(val)
-        if i_a is not None:
-            index_a.append(i_a)
-            index_b.append(i_b)
-    end = time.perf_counter_ns()
-    wc_time_py = end - start
-
-    # C++ version
-    start = time.perf_counter_ns()
-    index_a_cpp, index_b_cpp = intersection_i_seqs_unsorted(sel1, sel2)
-    end = time.perf_counter_ns()
-    wc_time_cpp = end - start
-
-    # Numpy version
-    start = time.perf_counter_ns()
-    _, index_a_np, index_b_np = np.intersect1d(
-        flumpy.to_numpy(sel1),
-        flumpy.to_numpy(sel2),
-        assume_unique=True,
-        return_indices=True,
+    # Multi-state scan-varying detector adapter hitting two panels in the same block.
+    # Note: configure.py currently rejects multi-panel scan-varying detectors in user
+    # runs ("Scan-varying multiple panel detectors are not currently supported"), so
+    # this exercises the multi-state branch of compose() directly with distinct
+    # per-panel states and derivatives against finite differences.
+    from dials.algorithms.refinement.prediction.managed_predictors import (
+        ScansExperimentsPredictor,
     )
-    index_a_np = flumpy.from_numpy(index_a_np)
-    index_b_np = flumpy.from_numpy(index_b_np)
-    end = time.perf_counter_ns()
-    wc_time_numpy = end - start
 
-    print(f"Timing info Python: {wc_time_py} C++ {wc_time_cpp} Numpy: {wc_time_numpy}")
+    panel0 = deepcopy(tc.detector[0])
+    panel1 = deepcopy(tc.detector[0])
+    multi_det = Detector()
+    multi_det.add_panel(panel0)
+    multi_det.add_panel(panel1)
+    tc.experiments[0].detector = multi_det
+    panel1_rot = matrix.col((0, 0, 1)).axis_and_angle_as_r3_rotation_matrix(0.25)
 
-    # Check results are equal: Python to C++
-    for (
-        a,
-        b,
-    ) in zip(index_a_cpp, index_a):
-        assert a == b
-    for (
-        a,
-        b,
-    ) in zip(index_b_cpp, index_b):
-        assert a == b
+    class _MultiPanelSVDetector(ScanVaryingDetectorParameterisationSinglePanel):
+        def is_multi_state(self):
+            return True
 
-    # Check results are equal: Python to Numpy
-    for (
-        a,
-        b,
-    ) in zip(index_a_np, index_a):
-        assert a == b
-    for (
-        a,
-        b,
-    ) in zip(index_b_np, index_b):
-        assert a == b
+        def get_state(self, multi_state_elt=0):
+            assert multi_state_elt in (0, 1)
+            state = super().get_state()
+            return state if multi_state_elt == 0 else panel1_rot * state
+
+        def get_ds_dp(self, only_free=True, multi_state_elt=0, use_none_as_null=False):
+            assert multi_state_elt in (0, 1)
+            grads = super().get_ds_dp(
+                only_free=only_free, use_none_as_null=use_none_as_null
+            )
+            if multi_state_elt == 0:
+                return grads
+            return [None if g is None else panel1_rot * g for g in grads]
+
+    sv_multi_det = _MultiPanelSVDetector(multi_det, tc.scan.get_array_range(), 3)
+    # Put two reflections into the same block on different panels
+    two_panel_refs = matches.select(flex.size_t([0, 1]))
+    two_panel_refs["block"] = flex.size_t([0, 0])
+    two_panel_refs["block_centre"] = flex.double([0.5, 0.5])
+    two_panel_refs["panel"] = flex.size_t([0, 1])
+
+    pp_multi = ScanVaryingPredictionParameterisation(
+        tc.experiments, [sv_multi_det], [], [tc.xlo_param], [], []
+    )
+    multi_p_vals = [
+        v + (15.0 if "Tau1" in n else 0.0)
+        for v, n in zip(pp_multi.get_param_vals(), pp_multi.get_param_names())
+    ]
+    pp_multi.set_param_vals(multi_p_vals)
+    pp_multi.compose(two_panel_refs)
+    # Verify D_matrix is the inverse of the composed d_matrix on both panels
+    for row in range(len(two_panel_refs)):
+        d = matrix.sqr(two_panel_refs["d_matrix"][row])
+        D = matrix.sqr(two_panel_refs["D_matrix"][row])
+        assert list((d * D).elems) == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1])
+    assert list(two_panel_refs["d_matrix"][0]) != pytest.approx(
+        list(two_panel_refs["d_matrix"][1])
+    )
+
+    grads_multi = pp_multi.get_gradients(two_panel_refs)
+    multi_predictor = ScansExperimentsPredictor(tc.experiments)
+    for i, val in enumerate(multi_p_vals):
+        multi_p_vals[i] = val - delta / 2.0
+        pp_multi.set_param_vals(multi_p_vals)
+        pp_multi.compose(two_panel_refs)
+        multi_predictor(two_panel_refs)
+        rev_state = two_panel_refs["xyzcal.mm"].deep_copy()
+
+        multi_p_vals[i] = val + delta / 2.0
+        pp_multi.set_param_vals(multi_p_vals)
+        pp_multi.compose(two_panel_refs)
+        multi_predictor(two_panel_refs)
+        fwd_state = two_panel_refs["xyzcal.mm"].deep_copy()
+        multi_p_vals[i] = val
+
+        x_grads, y_grads, phi_grads = ((fwd_state - rev_state) * (1.0 / delta)).parts()
+        assert list(grads_multi[i]["dX_dp"]) == pytest.approx(list(x_grads), abs=1e-5)
+        assert list(grads_multi[i]["dY_dp"]) == pytest.approx(list(y_grads), abs=1e-5)
+        assert list(grads_multi[i]["dphi_dp"]) == pytest.approx(
+            list(phi_grads), abs=1e-5
+        )
 
 
-@pytest.mark.parametrize("element_type", ["vec3", "mat3"])
-def test_ReconstituteDerivatives(element_type):
-    if element_type == "vec3":
-        n = 3
-        build = build_reconstitute_derivatives_vec3
-        flex_type = flex.vec3_double
-    else:
-        n = 9
-        build = build_reconstitute_derivatives_mat3
-        flex_type = flex.mat3_double
+def test_get_varying_states_when_one_experiment_models_are_fixed():
+    """In multi-experiment scan-varying refinement where one experiment's beam,
+    goniometer, or crystal is fixed, get_varying_* must return None for the fixed
+    experiment rather than [None, ...] (which crashes ScanVaryingRefiner._update_models)."""
+    from copy import deepcopy
 
-    # Create 100 random (element, indices) pairs, with up to 100 elements in
-    # the indices
-    pair_data = []
-    total_size = 0
-    for i in range(100):
-        element = [random.random() for j in range(n)]
-        indices = flex.random_size_t(random.randint(0, 100))
-        pair_data.append((element, indices))
-        total_size += indices.size()
+    tc = _Test()
+    tc.create_models()
+    reflections = tc.generate_reflections()
 
-    rec_der = build(total_size)
+    exp2 = deepcopy(tc.experiments[0])
+    tc.experiments.append(exp2)
 
-    reference_data = flex_type(0)
-    reference_indices = flex.size_t(0)
-    for element, indices in pair_data:
-        rec_der.add_data(element, indices)
-        n = indices.size()
-        values = flex_type(n, element)
-        reference_data.extend(values)
-        reference_indices.extend(indices)
+    # Parameterisations only cover experiment 0; experiment 1's models are all fixed
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+    pred_param.compose(reflections)
 
-    # Compare the reference values from extending flex arrays with the
-    # reconstituted values
-    test_data = rec_der.get_data()
-    test_indices = rec_der.get_indices()
+    ar_range = exp2.scan.get_array_range()
+    frames = list(range(ar_range[0], ar_range[1] + 1))
 
-    assert test_data.as_double().all_eq(reference_data.as_double())
-    assert test_indices.all_eq(reference_indices)
+    assert pred_param.get_varying_s0(frames, 0) is not None
+    assert pred_param.get_varying_setting_rotation(frames, 0) is not None
+    assert pred_param.get_varying_UB(frames, 0) is not None
+
+    assert pred_param.get_varying_s0(frames, 1) is None
+    assert pred_param.get_varying_setting_rotation(frames, 1) is None
+    assert pred_param.get_varying_UB(frames, 1) is None
+
+    # Pre-existing scan points on a fixed/static experiment must be cleared by
+    # ScanVaryingRefiner._update_models() so the output models match what compose() used.
+    from dials.algorithms.refinement.refiner import ScanVaryingRefiner
+
+    exp2.beam.set_s0_at_scan_points([exp2.beam.get_s0()] * len(frames))
+    exp2.goniometer.set_setting_rotation_at_scan_points(
+        [exp2.goniometer.get_setting_rotation()] * len(frames)
+    )
+    exp2.crystal.set_A_at_scan_points([exp2.crystal.get_A()] * len(frames))
+    assert exp2.crystal.num_scan_points == len(frames)
+
+    # _update_models() only reads self._experiments and self._pred_param
+    dummy_sv_refiner = ScanVaryingRefiner.__new__(ScanVaryingRefiner)
+    dummy_sv_refiner._experiments = tc.experiments
+    dummy_sv_refiner._pred_param = pred_param
+    dummy_sv_refiner._update_models()
+
+    assert tc.experiments[0].crystal.num_scan_points == len(frames)
+    assert exp2.beam.num_scan_points == 0
+    assert exp2.goniometer.num_scan_points == 0
+    assert exp2.crystal.num_scan_points == 0
 
 
-if __name__ == "__main__":
-    cmdline_overrides = sys.argv[1:]
-    test(cmdline_overrides)
+def test_current_frame_cache_initialisation_and_invalidation():
+    """Verify _current_frame exists before compose(), is cleared when parameter
+    values change, and stays synchronised across calculate_model_state_uncertainties."""
+    tc = _Test()
+    tc.create_models()
+
+    pred_param = ScanVaryingPredictionParameterisation(
+        tc.experiments,
+        [tc.det_param],
+        [tc.s0_param],
+        [tc.xlo_param],
+        [tc.xluc_param],
+        [tc.gon_param],
+    )
+
+    # 1. Calling get_varying_* before compose() must not raise AttributeError
+    ub_before = pred_param.get_varying_UB([5], 0)[0]
+    s0_before = pred_param.get_varying_s0([5], 0)[0]
+    S_before = pred_param.get_varying_setting_rotation([5], 0)[0]
+
+    # 2. Updating parameter values must invalidate _current_frame so frame 5 recomposes
+    p_names = pred_param.get_param_names()
+    p_vals = [
+        v + (25.0 if ("Phi1" in n or "Mu1" in n or "Gamma1" in n) else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(p_vals)
+
+    ub_after = pred_param.get_varying_UB([5], 0)[0]
+    s0_after = pred_param.get_varying_s0([5], 0)[0]
+    S_after = pred_param.get_varying_setting_rotation([5], 0)[0]
+    assert list(ub_after) != pytest.approx(list(ub_before))
+    assert list(s0_after) != pytest.approx(list(s0_before))
+    assert list(S_after) != pytest.approx(list(S_before))
+
+    # Give parameter values a clear slope across the scan so frame 0 != frame 19.
+    # _Test.create_models() constructs each smoother with num_intervals=3, which
+    # produces 3 + 2 = 5 Gaussian smoother control points (sample0 .. sample4).
+    sloped_vals = [
+        v + (30.0 if "sample0" in n else -30.0 if "sample4" in n else 0.0)
+        for v, n in zip(pred_param.get_param_vals(), p_names)
+    ]
+    pred_param.set_param_vals(sloped_vals)
+    ub_at_0 = pred_param.get_varying_UB([0], 0)[0]
+    ub_at_19 = pred_param.get_varying_UB([19], 0)[0]
+    assert list(ub_at_0) != pytest.approx(list(ub_at_19))
+
+    # 3. Cache is now at frame 19. First populate the per-parameterisation
+    # variance-covariance matrices (required setup before per-frame uncertainty
+    # queries), then query uncertainties at frame 0 — which composes xl_op and
+    # xl_ucp directly at frame 0 and must update _current_frame so querying
+    # frame 19 again does not return frame 0's state.
+    n = len(pred_param)
+    var_cov = flex.double(flex.grid(n, n), 0.0)
+    for k in range(n):
+        var_cov[k, k] = 1.0
+    pred_param.calculate_model_state_uncertainties(var_cov=var_cov)
+    pred_param.calculate_model_state_uncertainties(obs_image_number=0, experiment_id=0)
+
+    ub_at_19_again = pred_param.get_varying_UB([19], 0)[0]
+    assert list(ub_at_19_again) == pytest.approx(list(ub_at_19))
