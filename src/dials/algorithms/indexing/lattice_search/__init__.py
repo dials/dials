@@ -4,6 +4,7 @@ import importlib.metadata
 import itertools
 import logging
 import math
+import os
 from io import StringIO
 
 import libtbx.phil
@@ -167,6 +168,89 @@ class LatticeSearch(indexer.Indexer):
                 )
         return experiments
 
+    def _prepare_candidate(self, cm):
+        """Index the reflections with a candidate orientation and apply the
+        candidate checks; return (experiments, reflections) or None if the
+        candidate is rejected."""
+        from dials.algorithms.indexing import non_primitive_basis
+
+        sel = self.reflections["id"] == -1
+        if self.d_min is not None:
+            sel &= 1 / self.reflections["rlp"].norms() > self.d_min
+        xo, yo, zo = self.reflections["xyzobs.mm.value"].parts()
+        imageset_id = self.reflections["imageset_id"]
+        experiments = ExperimentList()
+        for i_expt, expt in enumerate(self.experiments):
+            # XXX Not sure if we still need this loop over self.experiments
+            if expt.scan is not None and expt.scan.has_property("oscillation"):
+                start, end = expt.scan.get_oscillation_range()
+                if (end - start) > 360:
+                    # only use reflections from the first 360 degrees of the scan
+                    sel.set_selected(
+                        (imageset_id == i_expt)
+                        & (zo > ((start * math.pi / 180) + 2 * math.pi)),
+                        False,
+                    )
+            experiments.append(
+                Experiment(
+                    imageset=expt.imageset,
+                    beam=expt.beam,
+                    detector=expt.detector,
+                    goniometer=expt.goniometer,
+                    scan=expt.scan,
+                    crystal=cm,
+                )
+            )
+        refl = self.reflections.select(sel)
+        self.index_reflections(experiments, refl)
+        if refl.get_flags(refl.flags.indexed).count(True) == 0:
+            return None
+
+        from rstbx.dps_core.cell_assessment import SmallUnitCellVolume
+
+        from dials.algorithms.indexing import non_primitive_basis
+
+        threshold = self.params.basis_vector_combinations.sys_absent_threshold
+        if threshold and (
+            self._symmetry_handler.target_symmetry_primitive is None
+            or self._symmetry_handler.target_symmetry_primitive.unit_cell() is None
+        ):
+            try:
+                non_primitive_basis.correct(
+                    experiments, refl, self._assign_indices, threshold
+                )
+                if refl.get_flags(refl.flags.indexed).count(True) == 0:
+                    return None
+            except SmallUnitCellVolume:
+                logger.debug(
+                    "correct_non_primitive_basis SmallUnitCellVolume error for unit cell %s:",
+                    experiments[0].crystal.get_unit_cell(),
+                )
+                return None
+            except RuntimeError as e:
+                if "Krivy-Gruber iteration limit exceeded" in str(e):
+                    logger.debug(
+                        "correct_non_primitive_basis Krivy-Gruber iteration limit exceeded error for unit cell %s:",
+                        experiments[0].crystal.get_unit_cell(),
+                    )
+                    return None
+                raise
+            if (
+                experiments[0].crystal.get_unit_cell().volume()
+                < self.params.min_cell_volume
+            ):
+                return None
+
+        if self.params.known_symmetry.space_group is not None:
+            new_crystal, _ = self._symmetry_handler.apply_symmetry(
+                experiments[0].crystal
+            )
+            if new_crystal is None:
+                return None
+            experiments[0].crystal.update(new_crystal)
+
+        return experiments, refl
+
     def choose_best_orientation_matrix(self, candidate_orientation_matrices):
         from dials.algorithms.indexing import model_evaluation
 
@@ -188,98 +272,60 @@ class LatticeSearch(indexer.Indexer):
                 n_indexed_cutoff=filter_params.n_indexed_cutoff,
             )
 
-        args = []
-
-        for cm in candidate_orientation_matrices:
-            sel = self.reflections["id"] == -1
-            if self.d_min is not None:
-                sel &= 1 / self.reflections["rlp"].norms() > self.d_min
-            xo, yo, zo = self.reflections["xyzobs.mm.value"].parts()
-            imageset_id = self.reflections["imageset_id"]
-            experiments = ExperimentList()
-            for i_expt, expt in enumerate(self.experiments):
-                # XXX Not sure if we still need this loop over self.experiments
-                if expt.scan is not None and expt.scan.has_property("oscillation"):
-                    start, end = expt.scan.get_oscillation_range()
-                    if (end - start) > 360:
-                        # only use reflections from the first 360 degrees of the scan
-                        sel.set_selected(
-                            (imageset_id == i_expt)
-                            & (zo > ((start * math.pi / 180) + 2 * math.pi)),
-                            False,
-                        )
-                experiments.append(
-                    Experiment(
-                        imageset=expt.imageset,
-                        beam=expt.beam,
-                        detector=expt.detector,
-                        goniometer=expt.goniometer,
-                        scan=expt.scan,
-                        crystal=cm,
-                    )
-                )
-            refl = self.reflections.select(sel)
-            self.index_reflections(experiments, refl)
-            if refl.get_flags(refl.flags.indexed).count(True) == 0:
-                continue
-
-            from rstbx.dps_core.cell_assessment import SmallUnitCellVolume
-
-            from dials.algorithms.indexing import non_primitive_basis
-
-            threshold = self.params.basis_vector_combinations.sys_absent_threshold
-            if threshold and (
-                self._symmetry_handler.target_symmetry_primitive is None
-                or self._symmetry_handler.target_symmetry_primitive.unit_cell() is None
-            ):
-                try:
-                    non_primitive_basis.correct(
-                        experiments, refl, self._assign_indices, threshold
-                    )
-                    if refl.get_flags(refl.flags.indexed).count(True) == 0:
-                        continue
-                except SmallUnitCellVolume:
-                    logger.debug(
-                        "correct_non_primitive_basis SmallUnitCellVolume error for unit cell %s:",
-                        experiments[0].crystal.get_unit_cell(),
-                    )
-                    continue
-                except RuntimeError as e:
-                    if "Krivy-Gruber iteration limit exceeded" in str(e):
-                        logger.debug(
-                            "correct_non_primitive_basis Krivy-Gruber iteration limit exceeded error for unit cell %s:",
-                            experiments[0].crystal.get_unit_cell(),
-                        )
-                        continue
-                    raise
-                if (
-                    experiments[0].crystal.get_unit_cell().volume()
-                    < self.params.min_cell_volume
-                ):
-                    continue
-
-            if self.params.known_symmetry.space_group is not None:
-                new_crystal, _ = self._symmetry_handler.apply_symmetry(
-                    experiments[0].crystal
-                )
-                if new_crystal is None:
-                    continue
-                experiments[0].crystal.update(new_crystal)
-
-            args.append((experiments, refl))
-            if len(args) == self.params.basis_vector_combinations.max_refine:
-                break
-
-        from libtbx import easy_mp
-
         evaluator = model_evaluation.ModelEvaluation(self.all_params)
-        results = easy_mp.parallel_map(
-            evaluator.evaluate,
-            args,
-            iterable_type=easy_mp.posiargs,
-            processes=self.params.nproc,
-            preserve_exception_message=True,
-        )
+        # index_reflections applies a pending hkl_offset once and clears it;
+        # keep that ordering by preparing serially in that case
+        if os.environ.get("EXP48_SERIAL_CANDIDATES") or (
+            self.hkl_offset is not None and self.hkl_offset != (0, 0, 0)
+        ):
+            args = []
+            for cm in candidate_orientation_matrices:
+                prepared = self._prepare_candidate(cm)
+                if prepared is None:
+                    continue
+                args.append(prepared)
+                if len(args) == self.params.basis_vector_combinations.max_refine:
+                    break
+
+            from libtbx import easy_mp
+
+            results = easy_mp.parallel_map(
+                evaluator.evaluate,
+                args,
+                iterable_type=easy_mp.posiargs,
+                processes=self.params.nproc,
+                preserve_exception_message=True,
+            )
+        else:
+            # exp48: prepare (index, non-primitive basis correction, symmetry)
+            # and evaluate each candidate in the worker processes, instead of
+            # preparing them all serially here. Results are taken in candidate
+            # order up to max_refine accepted candidates, as before.
+            # Candidates go in waves of nproc so that, as before, no more are
+            # evaluated than needed for max_refine accepted ones (+ < nproc).
+            from libtbx import easy_mp
+
+            candidates = list(candidate_orientation_matrices)
+            max_refine = self.params.basis_vector_combinations.max_refine
+            nproc = self.params.nproc
+            if nproc in (None, libtbx.Auto):
+                nproc = len(os.sched_getaffinity(0))
+            nproc = max(1, nproc)
+            worker = _CandidateWorker(self, evaluator)
+            results = []
+            for i in range(0, len(candidates), nproc):
+                outcomes = easy_mp.parallel_map(
+                    worker,
+                    candidates[i : i + nproc],
+                    processes=nproc,
+                    preserve_exception_message=True,
+                )
+                for outcome in outcomes:
+                    if outcome is None or len(results) == max_refine:
+                        continue
+                    results.append(outcome[0])
+                if len(results) == max_refine:
+                    break
 
         for soln in results:
             if soln is None:
@@ -297,6 +343,20 @@ class LatticeSearch(indexer.Indexer):
         else:
             logger.info("No candidate solutions found within thresholds")
             return None, None
+
+
+class _CandidateWorker:
+    """exp48: prepare and evaluate one candidate orientation in a worker."""
+
+    def __init__(self, search, evaluator):
+        self.search = search
+        self.evaluator = evaluator
+
+    def __call__(self, cm):
+        prepared = self.search._prepare_candidate(cm)
+        if prepared is None:
+            return None
+        return (self.evaluator.evaluate(*prepared),)
 
 
 class BasisVectorSearch(LatticeSearch):
