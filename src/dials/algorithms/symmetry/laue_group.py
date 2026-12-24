@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import functools
 import logging
+import os
 import math
 
 import numpy as np
@@ -237,15 +239,43 @@ class LaueGroupAnalysis(symmetry_base):
         logger.debug("cc_true: %g", self.cc_true)
 
     def _score_symmetry_elements(self):
-        self.sym_op_scores = []
-        for smx in self.lattice_group.smx():
-            if smx.r().info().sense() < 0:
-                continue
-            self.sym_op_scores.append(
+        smxs = [
+            smx for smx in self.lattice_group.smx() if smx.r().info().sense() >= 0
+        ]
+        if os.environ.get("EXP48_NO_FORK_SCORES") or len(smxs) < 2:
+            self.sym_op_scores = [
                 ScoreSymmetryElement(
                     self.intensities, smx, self.cc_true, self.cc_sig_fac
                 )
+                for smx in smxs
+            ]
+            return
+        # exp48: the elements are scored independently; score them in forked
+        # children (in waves of at most the number of available CPUs). Each
+        # child returns the score's attributes; sym_op is restored here.
+        from dials.util.mp import ForkFuture
+
+        def score_state(smx):
+            state = dict(
+                vars(
+                    ScoreSymmetryElement(
+                        self.intensities, smx, self.cc_true, self.cc_sig_fac
+                    )
+                )
             )
+            del state["sym_op"]
+            return state
+
+        ncpu = max(1, len(os.sched_getaffinity(0)))
+        self.sym_op_scores = []
+        for i in range(0, len(smxs), ncpu):
+            wave = smxs[i : i + ncpu]
+            futures = [ForkFuture(functools.partial(score_state, smx)) for smx in wave]
+            for smx, future in zip(wave, futures):
+                score = ScoreSymmetryElement.__new__(ScoreSymmetryElement)
+                vars(score).update(future.result())
+                score.sym_op = smx
+                self.sym_op_scores.append(score)
 
     def _score_laue_groups(self):
         subgroup_scores = [
