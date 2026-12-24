@@ -313,8 +313,26 @@ class IntegrationReport(Report):
         report_list = []
 
         # Generate an integration report for each experiment
-        for i, (expr, data) in enumerate(zip(experiments, tables)):
-            report_list.append(generate_integration_report(expr, data))
+        # exp48: with several experiments, in forked children at once
+        import os
+
+        ncpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
+        if (
+            len(tables) > 1
+            and ncpu > 1
+            and hasattr(os, "fork")
+            and not os.environ.get("EXP48_SERIAL_INTEGRATION_REPORT")
+        ):
+            from dials.util.mp import fork_parallel_map
+
+            report_list = fork_parallel_map(
+                lambda i: generate_integration_report(experiments[i], tables[i]),
+                range(len(tables)),
+                min(len(tables), ncpu),
+            )
+        else:
+            for i, (expr, data) in enumerate(zip(experiments, tables)):
+                report_list.append(generate_integration_report(expr, data))
 
         # Construct the per image table
         table = Table()
