@@ -497,6 +497,68 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * exp48: the frame range of for_ub and for_varying_models (with padding)
+     * split into nchunks contiguous parts; returns part chunk as [begin, end).
+     * Predicting every part and joining the tables in order gives the table
+     * of the whole range.
+     */
+    vec2<int> frame_chunk(int chunk, int nchunks) const {
+      DIALS_ASSERT(nchunks > 0 && chunk >= 0 && chunk < nchunks);
+      double a0 = scan_.get_oscillation_range()[0];
+      double a1 = scan_.get_oscillation_range()[1];
+      int z0 =
+        std::floor(scan_.get_array_index_from_angle(a0 - padding_ * pi / 180.0) + 0.5);
+      int z1 =
+        std::floor(scan_.get_array_index_from_angle(a1 + padding_ * pi / 180.0) + 0.5);
+      long n = z1 > z0 ? z1 - z0 : 0;
+      int b = z0 + (int)(n * chunk / nchunks);
+      int e = z0 + (int)(n * (chunk + 1) / nchunks);
+      return vec2<int>(b, e);
+    }
+
+    /** exp48: for_ub over part chunk of nchunks of the frame range */
+    af::reflection_table for_ub_frames(const af::const_ref<mat3<double> >& A,
+                                       int chunk,
+                                       int nchunks) const {
+      DIALS_ASSERT(A.size() == scan_.get_num_images() + 1);
+      af::reflection_table table;
+      prediction_data predictions(table);
+      vec2<int> range = frame_chunk(chunk, nchunks);
+      const int offset = scan_.get_array_range()[0];
+      for (int frame = range[0]; frame < range[1]; ++frame) {
+        int i = frame - offset;
+        if (i < 0) i = 0;
+        if (i >= A.size() - 1) i = A.size() - 2;
+        append_for_image(predictions, frame, A[i], A[i + 1]);
+      }
+      return table;
+    }
+
+    /** exp48: for_varying_models over part chunk of nchunks of the frames */
+    af::reflection_table for_varying_models_frames(
+      const af::const_ref<mat3<double> >& A,
+      const af::const_ref<vec3<double> >& s0,
+      const af::const_ref<mat3<double> >& S,
+      int chunk,
+      int nchunks) const {
+      DIALS_ASSERT(A.size() == scan_.get_num_images() + 1);
+      DIALS_ASSERT(s0.size() == A.size());
+      DIALS_ASSERT(S.size() == A.size());
+      af::reflection_table table;
+      prediction_data predictions(table);
+      vec2<int> range = frame_chunk(chunk, nchunks);
+      const int offset = scan_.get_array_range()[0];
+      for (int frame = range[0]; frame < range[1]; ++frame) {
+        int i = frame - offset;
+        if (i < 0) i = 0;
+        if (i >= A.size() - 1) i = A.size() - 2;
+        append_for_image(
+          predictions, frame, A[i], A[i + 1], s0[i], s0[i + 1], S[i], S[i + 1]);
+      }
+      return table;
+    }
+
+    /**
      * Predict all the reflections on a single image given the start and end UB
      * matrices
      * @param frame The frame number

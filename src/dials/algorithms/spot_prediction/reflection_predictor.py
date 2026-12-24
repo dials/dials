@@ -38,6 +38,39 @@ phil_scope = parse(
 )
 
 
+def _predict_in_chunks(experiment, predict_all, predict_frames, *args):
+    """exp48: scan-varying prediction with the frames split into contiguous
+    chunks predicted in forked children at once, the tables joined in frame
+    order (the same table as predict_all(*args)). The number of chunks is
+    EXP48_PREDICT_CHUNKS if set, else the number of CPUs available, limited
+    to one chunk per 20 images; EXP48_NO_CHUNK_PREDICT=1 disables it."""
+    import os
+
+    from dials.array_family import flex
+
+    if os.environ.get("EXP48_NO_CHUNK_PREDICT") or not hasattr(os, "fork"):
+        return predict_all(*args)
+    nchunks = os.environ.get("EXP48_PREDICT_CHUNKS")
+    if nchunks:
+        nchunks = int(nchunks)
+    elif hasattr(os, "sched_getaffinity"):
+        nchunks = len(os.sched_getaffinity(0))
+    else:
+        nchunks = 1
+    nchunks = min(nchunks, experiment.scan.get_num_images() // 20)
+    if nchunks <= 1:
+        return predict_all(*args)
+    from dials.util.mp import fork_parallel_map
+
+    tables = fork_parallel_map(
+        lambda k: predict_frames(*args, k, nchunks), range(nchunks), nchunks
+    )
+    result = flex.reflection_table()
+    for table in tables:
+        result.extend(table)
+    return result
+
+
 class ReflectionPredictor:
     """
     A reflection predictor that takes a number of experiments and does the proper
@@ -107,7 +140,12 @@ class ReflectionPredictor:
                     ]
                     predict = Predictor(
                         "scan varying crystal prediction",
-                        lambda: predictor.for_ub(flex.mat3_double(A)),
+                        lambda: _predict_in_chunks(
+                            experiment,
+                            predictor.for_ub,
+                            predictor.for_ub_frames,
+                            flex.mat3_double(A),
+                        ),
                     )
 
                 else:
@@ -138,7 +176,10 @@ class ReflectionPredictor:
                         ]
                     predict = Predictor(
                         "scan varying model prediction",
-                        lambda: predictor.for_varying_models(
+                        lambda: _predict_in_chunks(
+                            experiment,
+                            predictor.for_varying_models,
+                            predictor.for_varying_models_frames,
                             flex.mat3_double(A),
                             flex.vec3_double(s0),
                             flex.mat3_double(S),

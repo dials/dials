@@ -52,6 +52,8 @@ namespace dials { namespace algorithms { namespace boost_python {
                 double>())
       .def("for_ub", &Predictor::for_ub)
       .def("for_ub_on_single_image", &Predictor::for_ub_on_single_image)
+      .def("for_ub_frames", &Predictor::for_ub_frames)
+      .def("for_varying_models_frames", &Predictor::for_varying_models_frames)
       .def("for_varying_models", &Predictor::for_varying_models)
       .def("for_varying_models_on_single_image",
            &Predictor::for_varying_models_on_single_image)

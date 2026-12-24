@@ -134,7 +134,22 @@ class _:
             # exp48: predict the experiments in parallel forked children
             from dials.util.mp import ForkFuture
 
-            futures = [ForkFuture(functools.partial(predict, e)) for e in experiments]
+            # Each child splits its frames between its share of the CPUs
+            ncpu = 1
+            if hasattr(os, "sched_getaffinity"):
+                ncpu = len(os.sched_getaffinity(0))
+            # (fewer than 4 chunks each does not pay for the extra forks)
+            share = ncpu // len(experiments)
+            share = str(share if share >= 4 else 1)
+
+            def predict_with_share(e):
+                os.environ.setdefault("EXP48_PREDICT_CHUNKS", share)
+                return predict(e)
+
+            futures = [
+                ForkFuture(functools.partial(predict_with_share, e))
+                for e in experiments
+            ]
             tables = (future.result() for future in futures)
         else:
             tables = (predict(e) for e in experiments)
