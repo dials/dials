@@ -49,6 +49,7 @@ phil_scope = parse(
     .help = "Minimum d-spacing of predicted reflections"
 
     include scope dials.algorithms.profile_model.factory.phil_scope
+    include scope dials.algorithms.integration.bbox_params.phil_scope
 """,
     process_includes=True,
 )
@@ -135,7 +136,7 @@ class Script:
             predicted_all = predicted_all.select(~shadowed)
 
         try:
-            predicted_all.compute_bbox(experiments)
+            predicted_all.compute_bbox(experiments, bbox_params=params.bbox)
         except Exception:
             pass
 

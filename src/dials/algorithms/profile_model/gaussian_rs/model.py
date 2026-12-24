@@ -479,7 +479,8 @@ class Model(ProfileModelExt):
         detector,
         goniometer=None,
         scan=None,
-        sigma_b_multiplier=2.0,
+        bbox_params=None,
+        sigma_b_multiplier=None,
         **kwargs,
     ):
         """Given an experiment and list of reflections, compute the
@@ -491,10 +492,32 @@ class Model(ProfileModelExt):
         :param detector: The detector model
         :param goniometer: The goniometer model
         :param scan: The scan model
+        :param bbox_params: Parameters as in the bbox scope of
+            dials.algorithms.integration.bbox_params. If None, the defaults
+            are used, as for dials.integrate.
+        :param sigma_b_multiplier: If set, use the sigma_b_multiplier method
+            with this multiplier instead of the bbox_params method.
         """
-        from dials.algorithms.profile_model.gaussian_rs import BBoxCalculator
+        from dials.algorithms.integration.bbox_params import (
+            bbox_params_with_sigma_b_multiplier,
+            default_bbox_params,
+            resolve_bbox_params,
+        )
+        from dials.algorithms.profile_model.gaussian_rs import (
+            BBoxCalculator,
+            inflate_bboxes,
+        )
 
-        # Check the input
+        if bbox_params is None:
+            bbox_params = default_bbox_params()
+        if sigma_b_multiplier is not None:
+            bbox_params = bbox_params_with_sigma_b_multiplier(
+                bbox_params, sigma_b_multiplier
+            )
+        sigma_b_multiplier, min_added_volume, margin_range = resolve_bbox_params(
+            bbox_params
+        )
+
         assert sigma_b_multiplier >= 1.0
 
         # Compute the size in reciprocal space. Add a sigma_b multiplier to enlarge
@@ -511,6 +534,10 @@ class Model(ProfileModelExt):
         bbox = calculate(
             reflections["s1"], reflections["xyzcal.px"].parts()[2], reflections["panel"]
         )
+
+        if min_added_volume is not None:
+            margin_min, margin_max = margin_range
+            bbox = inflate_bboxes(bbox, margin_min, margin_max, min_added_volume)
 
         # Return the bounding boxes
         return bbox

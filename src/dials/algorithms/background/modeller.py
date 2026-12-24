@@ -344,7 +344,9 @@ class BackgroundModeller:
         # Compute some reflection properties
         self.reflections.compute_zeta_multi(self.experiments)
         self.reflections.compute_d(self.experiments)
-        self.reflections.compute_bbox(self.experiments)
+        # Only the foreground needs to be inside the boxes: the statistics use
+        # every valid pixel that is not foreground, over the whole image
+        self.reflections.compute_bbox(self.experiments, sigma_b_multiplier=1.0)
 
         # Construvt the image integrator processor
         processor = ProcessorImage(self.experiments, self.reflections, self.params)

@@ -51,7 +51,9 @@ log = 'dials.simple_integrate.log'
     .type = str
     .help = "The log filename"
 }
-"""
+include scope dials.algorithms.integration.bbox_params.phil_scope
+""",
+    process_includes=True,
 )
 
 """
@@ -174,7 +176,7 @@ def run_simple_integrate(params, experiments, reflections):
     but are all present in the current dials.integrate output.
     """
 
-    predicted_reflections.compute_bbox(experiments)
+    predicted_reflections.compute_bbox(experiments, bbox_params=params.bbox)
     predicted_reflections.compute_d(experiments)
     min_zeta = 0.05
     zeta = predicted_reflections.compute_zeta(experiment)

@@ -8,12 +8,27 @@ from dials.array_family import flex
 class Simulator:
     """Class to help with simulation from reciprocal space."""
 
-    def __init__(self, experiment, sigma_b, sigma_m, n_sigma):
-        """Initialise with models and parameters."""
+    def __init__(
+        self,
+        experiment,
+        sigma_b,
+        sigma_m,
+        n_sigma,
+        bbox_params=None,
+        sigma_b_multiplier=None,
+    ):
+        """Initialise with models and parameters.
+
+        bbox_params and sigma_b_multiplier control the bounding boxes, as for
+        flex.reflection_table.compute_bbox. By default they match
+        dials.integrate; set sigma_b_multiplier to use the older method.
+        """
         self.experiment = experiment
         self.sigma_b = sigma_b
         self.sigma_m = sigma_m
         self.n_sigma = n_sigma
+        self.bbox_params = bbox_params
+        self.sigma_b_multiplier = sigma_b_multiplier
 
     def with_given_intensity(self, N, In, Ba, Bb, Bc, Bd):
         """Generate reflections with a given intensity and background."""
@@ -176,7 +191,11 @@ class Simulator:
         Command.end(f"Filtered {len(refl)} reflections by zeta >= {zeta:f}")
 
         # Compute the bounding box
-        refl.compute_bbox([self.experiment])
+        refl.compute_bbox(
+            [self.experiment],
+            bbox_params=self.bbox_params,
+            sigma_b_multiplier=self.sigma_b_multiplier,
+        )
         index = []
         image_size = self.experiment.detector[0].get_image_size()
         array_range = self.experiment.scan.get_array_range()

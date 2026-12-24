@@ -858,13 +858,16 @@ class _:
         )
         return self["d"]
 
-    def compute_bbox(self, experiments, sigma_b_multiplier=2.0):
+    def compute_bbox(self, experiments, bbox_params=None, sigma_b_multiplier=None):
         """
         Compute the bounding boxes.
 
         :param experiments: The list of experiments
-        :param profile_model: The profile models
-        :param sigma_b_multiplier: Multiplier to cover extra background
+        :param bbox_params: Parameters for bounding box computation, as in the
+            bbox scope of dials.algorithms.integration.bbox_params. If None,
+            the defaults are used, as for dials.integrate.
+        :param sigma_b_multiplier: If set, use the sigma_b_multiplier method
+            with this multiplier instead of the bbox_params method.
         :return: The bounding box for each reflection
         """
         self["bbox"] = dials_array_family_flex_ext.int6(len(self))
@@ -878,6 +881,7 @@ class _:
                     expr.detector,
                     expr.goniometer,
                     expr.scan,
+                    bbox_params=bbox_params,
                     sigma_b_multiplier=sigma_b_multiplier,
                 ),
             )

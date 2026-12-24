@@ -214,6 +214,12 @@ namespace dials { namespace algorithms { namespace profile_model {
         .def("__len__", &BBoxMultiCalculator::size)
         .def("__call__", &BBoxMultiCalculator::operator());
 
+      def("inflate_bboxes",
+          &inflate_bboxes,
+          (arg("bbox"), arg("margin_min"), arg("margin_max"), arg("min_added_volume")),
+          "Inflate x/y extents of bounding boxes by a margin targeting a minimum pixel "
+          "volume.");
+
       class_<MaskCalculatorIface, boost::noncopyable>("MaskCalculatorIface", no_init)
         .def("__call__",
              &MaskCalculatorIface::single,
