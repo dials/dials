@@ -1619,22 +1619,50 @@ def _match_keys_numpy(first, second):
 
     k1, k2 = keys(h1, e1, i1, p1), keys(h2, e2, i2, p2)
     n1 = len(k1)
-    k = np.concatenate([k1, k2])
-    lo = k.min(axis=0) if len(k) else np.zeros(6, dtype=np.int64)
-    span = (k.max(axis=0) - lo + 1) if len(k) else np.ones(6, dtype=np.int64)
-    if np.prod(span.astype(float)) < 2.0**62:
-        # pack each key into one integer (mixed radix) for a fast 1-D unique
-        stride = np.concatenate([np.cumprod(span[::-1])[::-1][1:], [1]])
-        _, inv = np.unique((k - lo) @ stride, return_inverse=True)
+    if len(k1) and len(k2):
+        lo = np.minimum(k1.min(axis=0), k2.min(axis=0))
+        span = np.maximum(k1.max(axis=0), k2.max(axis=0)) - lo + 1
     else:
-        _, inv = np.unique(k, axis=0, return_inverse=True)
-    inv = inv.ravel()
-    g1, g2 = inv[:n1], inv[n1:]
-    ng = int(inv.max()) + 1 if inv.size else 0
+        lo = np.zeros(6, dtype=np.int64)
+        span = np.ones(6, dtype=np.int64)
+    if len(k1) and len(k2) and np.prod(span.astype(float)) < 2.0**62:
+        # pack each key into one integer (mixed radix). exp48: group by the
+        # unique keys of the second table only (the observed reflections, a
+        # few percent of the predicted ones), finding each row of the first
+        # table by binary search: rows whose key is not in the second table
+        # cannot match. Groups are in key order, as with a joint unique.
+        stride = np.concatenate([np.cumprod(span[::-1])[::-1][1:], [1]])
+        pk1 = (k1 - lo) @ stride
+        u2, g2 = np.unique((k2 - lo) @ stride, return_inverse=True)
+        g2 = g2.ravel()
+        try:
+            import pandas as pd
+        except ImportError:
+            pd = None
+        if pd is not None:
+            # hash lookup: several times faster than a binary search here
+            pos = pd.Index(u2).get_indexer(pk1)
+            rows1 = np.flatnonzero(pos >= 0)
+        else:
+            pos = np.minimum(np.searchsorted(u2, pk1), len(u2) - 1)
+            rows1 = np.flatnonzero(u2[pos] == pk1)
+        g1 = pos[rows1]
+        ng = len(u2)
+    else:
+        k = np.concatenate([k1, k2])
+        if len(k) and np.prod(span.astype(float)) < 2.0**62:
+            stride = np.concatenate([np.cumprod(span[::-1])[::-1][1:], [1]])
+            _, inv = np.unique((k - lo) @ stride, return_inverse=True)
+        else:
+            _, inv = np.unique(k, axis=0, return_inverse=True)
+        inv = inv.ravel()
+        g1, g2 = inv[:n1], inv[n1:]
+        rows1 = np.arange(n1)
+        ng = int(inv.max()) + 1 if inv.size else 0
     c1 = np.bincount(g1, minlength=ng)
     c2 = np.bincount(g2, minlength=ng)
     # rows of each group in row order
-    o1 = np.argsort(g1, kind="stable")
+    o1 = rows1[np.argsort(g1, kind="stable")]
     o2 = np.argsort(g2, kind="stable")
     s1 = np.concatenate([[0], np.cumsum(c1)])
     s2 = np.concatenate([[0], np.cumsum(c2)])
