@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import sys
 from collections import namedtuple
 
@@ -34,6 +35,8 @@ from dials.algorithms.refinement import (
 )
 from dials.algorithms.refinement.corrgram import create_correlation_plots
 from dials.array_family import flex
+from dials.util.log import rehandle_cached_records
+from dials.util.mp import fork_map_capturing_logs
 from dials.util.options import ArgumentParser, reflections_and_experiments_from_files
 from dials.util.version import dials_version
 
@@ -458,8 +461,7 @@ def run_dials_refine(experiments, reflections, params):
             rows.append([str(i), " ".join(str(e) for e in ids)])
         logger.info(dials.util.tabulate(rows, header))
 
-    refinement_results = []
-    for rs in refinement_sets:
+    def refine_set(rs):
         experiments = rs.experiments
         reflections = rs.reflections
         params = rs.params
@@ -491,12 +493,44 @@ def run_dials_refine(experiments, reflections, params):
                 params, reflections, experiments
             )
             experiments = refiner.get_experiments()
+        return experiments, reflections, refiner, history
 
-        if len(refinement_sets) > 1:
-            refinement_results.append(
-                (experiments, reflections, refiner.calc_exp_rmsd_table())
-            )
-            refiner = history = None
+    refinement_results = []
+    ncpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
+    if (
+        len(refinement_sets) > 1
+        and ncpu > 1
+        and hasattr(os, "fork")
+        and not os.environ.get("EXP48_SERIAL_REFINE_SETS")
+    ):
+        # exp48: refine the independent groups at once in forked children,
+        # sharing the CPUs; their logs are re-handled in group order
+        def refine_set_forked(rs):
+            experiments, reflections, refiner, _ = refine_set(rs)
+            return experiments, reflections, refiner.calc_exp_rmsd_table()
+
+        nproc = min(len(refinement_sets), ncpu)
+        for result, records in fork_map_capturing_logs(
+            refine_set_forked,
+            refinement_sets,
+            nproc,
+            omp_threads=max(1, ncpu // nproc),
+        ):
+            rehandle_cached_records(records)
+            refinement_results.append(result)
+        # The refined experiments are unpickled copies, each with its own copy
+        # of the history: restore the shared history objects
+        for (el, _, _), rs in zip(refinement_results, refinement_sets):
+            for refined, original in zip(el, rs.experiments):
+                refined.history = original.history
+    else:
+        for rs in refinement_sets:
+            experiments, reflections, refiner, history = refine_set(rs)
+            if len(refinement_sets) > 1:
+                refinement_results.append(
+                    (experiments, reflections, refiner.calc_exp_rmsd_table())
+                )
+                refiner = history = None
 
     if len(refinement_sets) > 1:
         # Rejoin results in the expected order of experiments

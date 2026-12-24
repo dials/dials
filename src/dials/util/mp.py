@@ -405,3 +405,45 @@ def wait_for_fork_futures():
 import atexit  # noqa: E402
 
 atexit.register(wait_for_fork_futures)
+
+
+def fork_map_capturing_logs(func, iterable, nproc, omp_threads=None):
+    """exp48: fork_parallel_map with each child's log records captured
+    (formatted, for pickling) instead of written, so the caller can re-handle
+    them in item order with dials.util.log.rehandle_cached_records. Returns a
+    list of (result, records). omp_threads, if given, caps each child's OpenMP
+    thread count (a child that owns OpenMP would otherwise start one thread per
+    CPU, as would its siblings)."""
+    import logging
+
+    from dials.util.log import CacheHandler
+
+    def run(item):
+        cache = CacheHandler()
+        for name in ("dials", "dxtbx", "xfel", "py.warnings"):
+            named = logging.getLogger(name)
+            for handler in list(named.handlers):
+                named.removeHandler(handler)
+            named.addHandler(cache)
+        if omp_threads:
+            _set_omp_threads(omp_threads)
+        value = func(item)
+        records = []
+        for record in cache.records:
+            record.msg = record.getMessage()
+            record.args = None
+            record.exc_info = None
+            records.append(record)
+        return value, records
+
+    return fork_parallel_map(run, iterable, nproc)
+
+
+def _set_omp_threads(n):
+    """Set the OpenMP thread count of this process, if libgomp is loaded."""
+    import ctypes
+
+    try:
+        ctypes.CDLL("libgomp.so.1").omp_set_num_threads(int(n))
+    except (OSError, AttributeError):
+        pass

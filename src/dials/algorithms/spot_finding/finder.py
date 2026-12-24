@@ -793,7 +793,7 @@ class SpotFinder:
         multiprocessing, no fork, or EXP48_SERIAL_IMAGESETS set)."""
         import os
 
-        from dials.util.mp import fork_parallel_map
+        from dials.util.mp import fork_map_capturing_logs
 
         nproc = self.mp_nproc
         if nproc is libtbx.Auto:
@@ -823,28 +823,18 @@ class SpotFinder:
             return shares[j]
 
         def run(j):
-            # Capture this child's log records for the parent to re-handle in
-            # imageset order
-            cache = log.CacheHandler()
-            for name in ("dials", "dxtbx"):
-                named = logging.getLogger(name)
-                for handler in list(named.handlers):
-                    named.removeHandler(handler)
-                named.addHandler(cache)
             self.mp_nproc = share(j)
             logger.info(
                 "-" * 80 + f"\nFinding strong spots in imageset {j}\n" + "-" * 80
             )
-            table, hot_mask = self._find_spots_in_imageset(imagesets[j])
-            records = []
-            for record in cache.records:
-                record.msg = record.getMessage()
-                record.args = None
-                record.exc_info = None
-                records.append(record)
-            return table, hot_mask, records
+            return self._find_spots_in_imageset(imagesets[j])
 
-        return fork_parallel_map(run, range(len(imagesets)), n)
+        return [
+            (table, hot_mask, records)
+            for (table, hot_mask), records in fork_map_capturing_logs(
+                run, range(len(imagesets)), n
+            )
+        ]
 
     def _find_spots_in_imageset(self, imageset):
         """
