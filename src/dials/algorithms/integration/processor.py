@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import copy
 import itertools
 import logging
 import math
 import os
+import pickle
 from time import time
 
 import psutil
@@ -202,6 +204,35 @@ class Parameters:
         self.debug.update(other.debug)
 
 
+# exp48: tasks for persistent pool workers; set in the parent before the pool
+# forks, so workers inherit them and receive only an index.
+_POOL_TASKS = None
+
+
+_POOL_EXECUTOR = None
+
+
+def _pristine_executor(executor):
+    """Capture the parent's executor before the pool forks: a shallow copy, plus
+    its attributes other than the (read-only, shared) experiments pickled."""
+    proto = copy.copy(executor)
+    state = {k: v for k, v in vars(executor).items() if k != "experiments"}
+    return proto, pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def _execute_pool_task(index):
+    # Tasks share one executor object, which a task mutates (e.g. the profile
+    # modeller accumulates). A forked-per-task worker always started from the
+    # parent's copy; give each task here a fresh copy of the parent's executor.
+    task = _POOL_TASKS[index]
+    if _POOL_EXECUTOR is not None and getattr(task, "executor", None) is not None:
+        proto, state = _POOL_EXECUTOR
+        executor = copy.copy(proto)
+        vars(executor).update(pickle.loads(state))
+        task.executor = executor
+    return execute_parallel_task(task)
+
+
 def execute_parallel_task(task):
     """
     Helper function to run things on cluster
@@ -277,20 +308,51 @@ class _Processor:
             logger.info(" Using multiprocessing with %d parallel job(s)\n", mp_nproc)
 
         if mp_njobs * mp_nproc > 1:
-
             def process_output(result):
                 rehandle_cached_records(result[1])
                 self.manager.accumulate(result[0])
 
-            multi_node_parallel_map(
-                func=execute_parallel_task,
-                iterable=list(self.manager.tasks()),
-                njobs=mp_njobs,
-                nproc=mp_nproc,
-                callback=process_output,
-                cluster_method=mp_method,
-                preserve_order=True,
-            )
+            # exp48: when tasks need a lot of memory, run them on persistent
+            # forked workers instead of forking a fresh process per task. A
+            # worker reuses memory it has already faulted in; a fresh process
+            # faults in all of it again (6NKQ, 10.5 GB per task: 242M page
+            # faults, wall -17%). For smaller tasks fresh processes are as fast
+            # or faster (their new memory gets huge pages; a reused heap is
+            # fragmented), so keep those. EXP48_POOL_GB sets the threshold.
+            pool_gb = float(os.environ.get("EXP48_POOL_GB", "8"))
+            per_task = getattr(self.manager, "memory_required_per_process", 0)
+            if (
+                pool_gb >= 0
+                and per_task > pool_gb * 1e9
+                and mp_njobs == 1
+                and mp_method == "multiprocessing"
+            ):
+                global _POOL_TASKS, _POOL_EXECUTOR
+                import multiprocessing
+
+                logger.info(" Using persistent worker processes\n")
+                _POOL_TASKS = list(self.manager.tasks())
+                _POOL_EXECUTOR = _pristine_executor(self.manager.executor)
+                try:
+                    ctx = multiprocessing.get_context("fork")
+                    with ctx.Pool(mp_nproc) as pool:
+                        for result in pool.imap(
+                            _execute_pool_task, range(len(_POOL_TASKS)), chunksize=1
+                        ):
+                            process_output(result)
+                finally:
+                    _POOL_TASKS = None
+                    _POOL_EXECUTOR = None
+            else:
+                multi_node_parallel_map(
+                    func=execute_parallel_task,
+                    iterable=list(self.manager.tasks()),
+                    njobs=mp_njobs,
+                    nproc=mp_nproc,
+                    callback=process_output,
+                    cluster_method=mp_method,
+                    preserve_order=True,
+                )
         else:
             for task in self.manager.tasks():
                 self.manager.accumulate(task())
@@ -846,6 +908,7 @@ class _Manager:
         memory_required_per_process = (
             required_shoebox_memory + required_image_memory + current_memory_usage
         )
+        self.memory_required_per_process = memory_required_per_process
 
         # Compile a memory report
         report = ["Memory situation report:"]
