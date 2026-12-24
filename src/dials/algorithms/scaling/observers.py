@@ -259,17 +259,33 @@ def _make_scaling_html(scaling_script):
     json_file = scaling_script.params.output.json
     if not (html_file or json_file):
         return
+    # exp48: the three slow parts made at once in forked children
+    parts = [
+        lambda: make_scaling_model_plots(
+            scaling_script.experiments, scaling_script.reflections
+        ),
+        lambda: make_merging_stats_plots(scaling_script, make_stats_plots=False),
+        lambda: make_merging_stats_plots(scaling_script, make_batch_plots=False),
+    ]
+    if hasattr(os, "fork") and not os.environ.get("EXP48_SERIAL_SCALING_REPORT"):
+        from dials.util.mp import fork_parallel_map
+
+        model_plots, batch_plots, merging_plots = fork_parallel_map(
+            lambda part: part(), parts, len(parts)
+        )
+    else:
+        model_plots, batch_plots, merging_plots = (part() for part in parts)
+    merging_plots["batch_plots"] = batch_plots["batch_plots"]
+    merging_plots["image_range_tables"] = batch_plots["image_range_tables"]
     data = {}
-    data.update(
-        make_scaling_model_plots(scaling_script.experiments, scaling_script.reflections)
-    )
+    data.update(model_plots)
     data.update(
         make_outlier_plots(scaling_script.reflections, scaling_script.experiments)
     )
     data.update(
         make_error_model_plots(scaling_script.params, scaling_script.experiments)
     )
-    data.update(make_merging_stats_plots(scaling_script))
+    data.update(merging_plots)
     data.update(make_filtering_plots(scaling_script))
     if html_file:
         logger.info("Writing html report to %s", html_file)
@@ -473,7 +489,9 @@ def intensity_statistics_plots(scaled_miller_array, run_xtriage_analysis):
     }
 
 
-def make_merging_stats_plots(script, run_xtriage_analysis=False, make_batch_plots=True):
+def make_merging_stats_plots(
+    script, run_xtriage_analysis=False, make_batch_plots=True, make_stats_plots=True
+):
     """Make merging stats plots for HTML report"""
     d = {
         "scaling_tables": {},
@@ -501,7 +519,7 @@ def make_merging_stats_plots(script, run_xtriage_analysis=False, make_batch_plot
         d["batch_plots"].update(scale_rmerge_vs_batch_plot(bm, rvb, svb))
         d["batch_plots"].update(i_over_sig_i_vs_batch_plot(bm, isigivb))
 
-    if script.merging_statistics_result:
+    if make_stats_plots and script.merging_statistics_result:
         stats = script.merging_statistics_result
         anom_stats = script.anom_merging_statistics_result
         is_centric = script.scaled_miller_array.space_group().is_centric()
