@@ -720,12 +720,21 @@ class SpotFinder:
         # Loop through all the imagesets and find the strong spots
         reflections = flex.reflection_table()
 
+        # exp48: several imagesets are processed at once in forked children
+        # that share the processes, instead of one after another (each one
+        # ends with a tail of idle workers and serial labelling)
+        forked = self._find_spots_in_imagesets_forked(imagesets)
+
         for j, imageset in enumerate(imagesets):
             # Find the strong spots in the sequence
-            logger.info(
-                "-" * 80 + f"\nFinding strong spots in imageset {j}\n" + "-" * 80
-            )
-            table, hot_mask = self._find_spots_in_imageset(imageset)
+            if forked is not None:
+                table, hot_mask, records = forked[j]
+                rehandle_cached_records(records)
+            else:
+                logger.info(
+                    "-" * 80 + f"\nFinding strong spots in imageset {j}\n" + "-" * 80
+                )
+                table, hot_mask = self._find_spots_in_imageset(imageset)
 
             # Fix up the experiment ID's now
             table["id"] = flex.int(table.nrows(), -1)
@@ -775,6 +784,67 @@ class SpotFinder:
         reflections = self._post_process(reflections)
 
         return reflections
+
+    def _find_spots_in_imagesets_forked(self, imagesets):
+        """exp48: find the spots in each imageset in a forked child, all at
+        once, with the processes divided between them. Returns a list of
+        (table, hot_mask, log records) in imageset order, or None to process
+        the imagesets in turn (one imageset, one process, a method other than
+        multiprocessing, no fork, or EXP48_SERIAL_IMAGESETS set)."""
+        import os
+
+        from dials.util.mp import fork_parallel_map
+
+        nproc = self.mp_nproc
+        if nproc is libtbx.Auto:
+            nproc = CPU_COUNT
+        if (
+            len(imagesets) < 2
+            or nproc < 2
+            or self.mp_njobs != 1
+            or self.mp_method not in (None, "multiprocessing")
+            or not hasattr(os, "fork")
+            or os.environ.get("EXP48_SERIAL_IMAGESETS")
+        ):
+            return None
+        n = min(len(imagesets), nproc)
+        # Processes per imageset in proportion to its number of images,
+        # largest remainders first, at least one each
+        sizes = [len(imageset) for imageset in imagesets]
+        quotas = [nproc * size / sum(sizes) for size in sizes]
+        shares = [max(1, int(q)) for q in quotas]
+        by_remainder = sorted(
+            range(len(sizes)), key=lambda j: quotas[j] - int(quotas[j]), reverse=True
+        )
+        for j in by_remainder[: max(0, nproc - sum(shares))]:
+            shares[j] += 1
+
+        def share(j):
+            return shares[j]
+
+        def run(j):
+            # Capture this child's log records for the parent to re-handle in
+            # imageset order
+            cache = log.CacheHandler()
+            for name in ("dials", "dxtbx"):
+                named = logging.getLogger(name)
+                for handler in list(named.handlers):
+                    named.removeHandler(handler)
+                named.addHandler(cache)
+            self.mp_nproc = share(j)
+            logger.info(
+                "-" * 80 + f"\nFinding strong spots in imageset {j}\n" + "-" * 80
+            )
+            table, hot_mask = self._find_spots_in_imageset(imagesets[j])
+            records = []
+            for record in cache.records:
+                record.msg = record.getMessage()
+                record.args = None
+                record.exc_info = None
+                records.append(record)
+            return table, hot_mask, records
+
+        return fork_parallel_map(run, range(len(imagesets)), n)
 
     def _find_spots_in_imageset(self, imageset):
         """
