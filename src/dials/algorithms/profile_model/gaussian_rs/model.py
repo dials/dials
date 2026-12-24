@@ -499,8 +499,15 @@ class Model(ProfileModelExt):
 
         # Check the input
         if bbox_params is not None:
-            if bbox_params.background_region_method == "sigma_b_multiplier":
+            # Setting sigma_b_multiplier selects its method, so that existing
+            # sigma_b_multiplier settings keep working
+            if (
+                bbox_params.background_region_method == "sigma_b_multiplier"
+                or bbox_params.sigma_b_multiplier is not None
+            ):
                 sigma_b_multiplier = bbox_params.sigma_b_multiplier
+                if sigma_b_multiplier is None:
+                    sigma_b_multiplier = 2.0
                 min_added_volume = None
                 margin_range = None
             else:

@@ -216,9 +216,11 @@ def generate_phil_scope():
           .type = choice
           .help = "The method to use for determining the background region."
 
-        sigma_b_multiplier = 2.0
+        sigma_b_multiplier = None
           .type = float(value_min=1.0)
-          .help = "Bounding box expansion factor"
+          .help = "Bounding box expansion factor for the sigma_b_multiplier"
+                  "method (2.0 if not set). Setting this selects"
+                  "background_region_method=sigma_b_multiplier."
 
         min_added_volume = 4400
           .type = int(value_min=1)
@@ -367,7 +369,7 @@ class Parameters:
         """
 
         def __init__(self):
-            self.sigma_b_multiplier = 2.0
+            self.sigma_b_multiplier = None
             self.min_added_volume = 4400
             self.margin_range = (3, 16)
             self.background_region_method = "min_added_volume"
