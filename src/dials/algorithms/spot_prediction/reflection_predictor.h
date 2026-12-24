@@ -29,6 +29,11 @@
 #include <dials/algorithms/spot_prediction/stills_ray_predictor.h>
 #include <dials/algorithms/spot_prediction/ray_intersection.h>
 #include <cctbx/miller/index_generator.h>
+#include <scitbx/omp_fork_guard.h>
+#include <vector>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 
 namespace dials { namespace algorithms {
 
@@ -621,11 +626,91 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(ub.size() == d.size());
       DIALS_ASSERT(ub.size() == S.size());
       DIALS_ASSERT(!scan_.is_still());
+      // exp48: reflections predicted in parallel into preallocated columns.
+      // Model values are read before the parallel region (dxtbx getters such
+      // as Scan::get_oscillation copy non-atomic refcounted arrays), and each
+      // thread has its own working copy of each panel, re-framed per
+      // reflection. If anything throws inside the region, the serial code is
+      // rerun so the error is raised exactly as before.
+      std::size_t n = h.size();
+      std::size_t np = detector_.size();
+      for (std::size_t i = 0; i < n; ++i) DIALS_ASSERT(panel[i] < np);
+      int nt = 1;
+#if defined(_OPENMP)
+      bool par = n > 2000 && scitbx::omp_fork_safe();
+      if (par) nt = omp_get_max_threads();
+#endif
+      const vec3<double> m2 = goniometer_.get_rotation_axis_datum();
+      const mat3<double> fixed = goniometer_.get_fixed_rotation();
+      const vec2<double> osc = scan_.get_oscillation();
+      const double ir0 = scan_.get_image_range()[0];
+      std::vector<Panel> local_panels;
+      local_panels.reserve(nt * np);
+      for (int t = 0; t < nt; ++t) {
+        for (std::size_t k = 0; k < np; ++k) local_panels.push_back(detector_[k]);
+      }
       af::reflection_table table;
-      prediction_data predictions(table);
-      for (std::size_t i = 0; i < h.size(); ++i) {
-        append_for_index(
-          predictions, ub[i], s0[i], d[i], S[i], h[i], entering[i], panel[i]);
+      {
+        prediction_data p(table);
+        p.hkl.resize(n);
+        p.enter.resize(n);
+        p.panel.resize(n);
+        p.s1.resize(n);
+        p.xyz_px.resize(n);
+        p.xyz_mm.resize(n);
+        p.flags.resize(n);
+        miller_index* hkl = p.hkl.begin();
+        bool* enter = p.enter.begin();
+        std::size_t* pnl = p.panel.begin();
+        vec3<double>* s1 = p.s1.begin();
+        vec3<double>* xyz_px = p.xyz_px.begin();
+        vec3<double>* xyz_mm = p.xyz_mm.begin();
+        std::size_t* flags = p.flags.begin();
+        Panel* lp = &local_panels[0];
+        int failed = 0;
+#if defined(_OPENMP)
+#pragma omp parallel num_threads(nt) if (nt > 1) reduction(| : failed)
+#endif
+        {
+          int t = 0;
+#if defined(_OPENMP)
+          t = omp_get_thread_num();
+#pragma omp for schedule(static)
+#endif
+          for (long i = 0; i < (long)n; ++i) {
+            try {
+              hkl[i] = h[i];
+              enter[i] = entering[i];
+              pnl[i] = panel[i];
+              predict_one(m2,
+                          fixed,
+                          osc,
+                          ir0,
+                          ub[i],
+                          s0[i],
+                          d[i],
+                          S[i],
+                          h[i],
+                          entering[i],
+                          lp[t * np + panel[i]],
+                          s1[i],
+                          xyz_px[i],
+                          xyz_mm[i],
+                          flags[i]);
+            } catch (...) {
+              failed = 1;
+            }
+          }
+        }
+        if (failed) {
+          af::reflection_table serial;
+          prediction_data ps(serial);
+          for (std::size_t i = 0; i < n; ++i) {
+            append_for_index(ps, ub[i], s0[i], d[i], S[i], h[i], entering[i], panel[i]);
+          }
+          DIALS_ASSERT(serial.nrows() == n);
+          return serial;
+        }
       }
       DIALS_ASSERT(table.nrows() == h.size());
       return table;
@@ -861,6 +946,53 @@ namespace dials { namespace algorithms {
      * @param entering The entering flag
      * @param panel The panel number
      */
+    /**
+     * exp48: append_for_index for one reflection, with the model values
+     * passed in and the outputs written in place. Same arithmetic.
+     */
+    void predict_one(const vec3<double>& m2,
+                     const mat3<double>& fixed,
+                     const vec2<double>& osc,
+                     double ir0,
+                     const mat3<double> ub,
+                     const vec3<double> s0,
+                     const mat3<double> d,
+                     const mat3<double> S,
+                     const miller_index& h,
+                     bool entering,
+                     Panel& local_panel,
+                     vec3<double>& s1,
+                     vec3<double>& xyz_px,
+                     vec3<double>& xyz_mm,
+                     std::size_t& flags) const {
+      ScanStaticRayPredictor local_predict_rays_(
+        s0, m2, fixed, S, vec2<double>(0.0, two_pi));
+      af::small<Ray, 2> rays = local_predict_rays_(h, ub);
+      for (std::size_t i = 0; i < rays.size(); ++i) {
+        if (rays[i].entering == entering) {
+          s1 = rays[i].s1;
+          double frame = (ir0 + (rays[i].angle - osc[0]) / osc[1]) - 1;
+          local_panel.set_frame(d.get_column(0), d.get_column(1), d.get_column(2));
+          auto mm = local_panel.try_get_ray_intersection(rays[i].s1);
+          if (mm) {
+            vec2<double> px = local_panel.millimeter_to_pixel(*mm);
+            xyz_mm = vec3<double>((*mm)[0], (*mm)[1], rays[i].angle);
+            xyz_px = vec3<double>(px[0], px[1], frame);
+            flags = af::Predicted;
+          } else {
+            xyz_mm = vec3<double>(0, 0, rays[i].angle);
+            xyz_px = vec3<double>(0, 0, frame);
+            flags = 0;
+          }
+          return;
+        }
+      }
+      s1 = vec3<double>(0, 0, 0);
+      xyz_mm = vec3<double>(0, 0, 0);
+      xyz_px = vec3<double>(0, 0, 0);
+      flags = 0;
+    }
+
     void append_for_index(prediction_data& p,
                           const mat3<double> ub,
                           const vec3<double> s0,
