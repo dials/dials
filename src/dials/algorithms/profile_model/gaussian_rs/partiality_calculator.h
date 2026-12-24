@@ -12,6 +12,7 @@
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_PARTIALITY_CALCULATOR_H
 
 #include <cmath>
+#include <scitbx/omp_fork_guard.h>
 #include <memory>
 #include <boost/math/special_functions/erf.hpp>
 #include <scitbx/constants.h>
@@ -109,6 +110,26 @@ namespace dials { namespace algorithms { namespace profile_model {
        * @returns The partiality as a fraction of the total phi extent
        */
       virtual double single(vec3<double> s1, double frame, int6 bbox) const {
+        return single_impl(s1,
+                           frame,
+                           bbox,
+                           scan_.get_oscillation(),
+                           scan_.get_image_range()[0],
+                           scan_.get_array_range()[0]);
+      }
+
+      /**
+       * exp48: single() with the scan's oscillation and image range passed in
+       * (Scan::get_oscillation copies a non-atomically refcounted array, so it
+       * is read once outside a parallel region), and the angles computed as
+       * Scan::get_angle_from_array_index does.
+       */
+      double single_impl(vec3<double> s1,
+                         double frame,
+                         int6 bbox,
+                         vec2<double> oscillation,
+                         int image_range0,
+                         int frame0) const {
         // Ensure our values are ok
         DIALS_ASSERT(s1.length_sq() > 0);
         DIALS_ASSERT(bbox[4] < bbox[5]);
@@ -118,7 +139,6 @@ namespace dials { namespace algorithms { namespace profile_model {
         if (sigma_m_.size() == 1) {
           sigma_m = sigma_m_[0];
         } else {
-          int frame0 = scan_.get_array_range()[0];
           int index = (int)std::floor(frame) - frame0;
           if (index < 0) {
             sigma_m = sigma_m_.front();
@@ -130,9 +150,11 @@ namespace dials { namespace algorithms { namespace profile_model {
         }
 
         // Get the rotation angle
-        double phi = scan_.get_angle_from_array_index(frame);
-        double phia = scan_.get_angle_from_array_index(bbox[4]);
-        double phib = scan_.get_angle_from_array_index(bbox[5]);
+        double phi = oscillation[0] + ((frame + 1) - image_range0) * oscillation[1];
+        double phia =
+          oscillation[0] + (((double)bbox[4] + 1) - image_range0) * oscillation[1];
+        double phib =
+          oscillation[0] + (((double)bbox[5] + 1) - image_range0) * oscillation[1];
 
         // Compute the partiality
         double zeta = profile_model::gaussian_rs::zeta_factor(m2_.normalize(), s0_, s1);
@@ -154,8 +176,29 @@ namespace dials { namespace algorithms { namespace profile_model {
         DIALS_ASSERT(s1.size() == frame.size());
         DIALS_ASSERT(s1.size() == bbox.size());
         af::shared<double> result(s1.size(), af::init_functor_null<double>());
-        for (std::size_t i = 0; i < s1.size(); ++i) {
-          result[i] = single(s1[i], frame[i], bbox[i]);
+        // exp48: reflections in parallel; if any throws, rerun serially so
+        // the error is raised as before
+        const vec2<double> oscillation = scan_.get_oscillation();
+        const int image_range0 = scan_.get_image_range()[0];
+        const int frame0 = scan_.get_array_range()[0];
+        const long n = (long)s1.size();
+        int failed = 0;
+#if defined(_OPENMP)
+        bool par = n > 20000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) reduction(| : failed) if (par)
+#endif
+        for (long i = 0; i < n; ++i) {
+          try {
+            result[i] =
+              single_impl(s1[i], frame[i], bbox[i], oscillation, image_range0, frame0);
+          } catch (...) {
+            failed = 1;
+          }
+        }
+        if (failed) {
+          for (long i = 0; i < n; ++i) {
+            result[i] = single(s1[i], frame[i], bbox[i]);
+          }
         }
         return result;
       }

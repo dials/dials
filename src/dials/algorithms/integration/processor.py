@@ -8,6 +8,7 @@ import os
 import pickle
 from time import time
 
+import numpy as np
 import psutil
 
 import boost_adaptbx.boost.python
@@ -819,9 +820,11 @@ class _Manager:
         if self.params.block.size is not None:
             assert self.params.block.threshold > 0, "Threshold must be > 0"
             assert self.params.block.threshold <= 1.0, "Threshold must be < 1"
-            frames_per_refl = sorted([b[5] - b[4] for b in self.reflections["bbox"]])
+            # exp48: numpy instead of a Python list of every bbox
+            bbox = self.reflections["bbox"].as_int().as_numpy_array().reshape(-1, 6)
+            frames_per_refl = np.sort(bbox[:, 5] - bbox[:, 4])
             cutoff = int(self.params.block.threshold * len(frames_per_refl))
-            block_overlap = frames_per_refl[cutoff]
+            block_overlap = int(frames_per_refl[cutoff])
 
         groups = itertools.groupby(
             range(len(self.experiments)),
