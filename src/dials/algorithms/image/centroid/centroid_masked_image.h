@@ -169,6 +169,19 @@ namespace dials { namespace algorithms {
       for (std::size_t k = 0; k < nk; ++k) {
         double z = k + 0.5;
         for (std::size_t j = 0; j < nj; ++j) {
+          // exp48: most rows of a shoebox have no selected pixel (the peak
+          // is a small part of the box) and would add only zeros: test the
+          // mask with a vectorisable OR first and skip them
+          uint8_t any = 0;
+          for (std::size_t i = 0; i < ni; ++i) {
+            any |= (uint8_t)(((m[i] & code) == code) & ((m[i] & bad) == 0));
+          }
+          if (!any) {
+            d += ni;
+            bg += ni;
+            m += ni;
+            continue;
+          }
           double y = j + 0.5;
           double A = 0, B = 0, C = 0;
           FloatType rsp = 0, rspsq = 0;

@@ -8,6 +8,7 @@
  *  This code is distributed under the BSD license, a copy of which is
  *  included in the root directory of this package.
  */
+#include <algorithm>
 #include <boost/python.hpp>
 #include <boost/python/def.hpp>
 #include <cmath>
@@ -503,8 +504,23 @@ namespace dials { namespace af { namespace boost_python {
       for (std::size_t n = 0; n < n_codes; ++n) {
         uint8_t code = codes[n];
         int count = 0;
-        for (std::size_t j = 0; j < size; ++j) {
-          count += ((mask[j] & code) == code);
+        // exp48: count in 64 byte lanes (at most 255 per lane per block), so
+        // the loop vectorises on bytes instead of widening every mask value
+        std::size_t j = 0;
+        while (j < size) {
+          std::size_t end = std::min(size, j + 255 * 64);
+          uint8_t lane[64] = {0};
+          for (; j + 64 <= end; j += 64) {
+            for (int l = 0; l < 64; ++l) {
+              lane[l] += (uint8_t)((mask[j + l] & code) == code);
+            }
+          }
+          for (int l = 0; l < 64; ++l) {
+            count += lane[l];
+          }
+          for (; j < end; ++j) {
+            count += ((mask[j] & code) == code);
+          }
         }
         result[n][i] = count;
       }
