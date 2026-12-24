@@ -44,8 +44,11 @@ Classes:
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict
 from typing import Any
+
+import numpy as np
 
 from cctbx import crystal, miller
 
@@ -820,6 +823,13 @@ def sum_partial_reflections(reflection_table):
         sel = sel & (reflection_table["intensity." + intensity + ".variance"] > 0)
     isel = sel.iselection()
 
+    if logger.getEffectiveLevel() > logging.DEBUG and not os.environ.get(
+        "EXP48_SERIAL_PARTIALS"
+    ):
+        return _sum_partial_reflections_vectorised(
+            reflection_table, intensities, isel, nrefl
+        )
+
     # create map of partial_id to reflections
     delete = flex.size_t()
     partial_map = defaultdict(list)
@@ -888,6 +898,80 @@ def sum_partial_reflections(reflection_table):
     if logger.getEffectiveLevel() <= logging.DEBUG:
         logger.debug("\nSummary of combination of partial reflections")
         logger.debug(tabulate(rows, header))
+    return reflection_table
+
+
+def _sum_partial_reflections_vectorised(reflection_table, intensities, isel, nrefl):
+    """exp48: sum_partial_reflections as numpy segment sums over the partial_id
+    groups instead of a Python loop per group (same weights; the summation
+    order within a group is unchanged for groups of up to 8 partials). No
+    debug table of the combined partials."""
+    if not len(isel):
+        return reflection_table
+    idx = isel.as_numpy_array()
+    pid = reflection_table["partial_id"].as_numpy_array()[idx]
+    order = np.argsort(pid, kind="stable")  # keeps index order within a group
+    pid = pid[order]
+    idx = idx[order]
+    starts = np.flatnonzero(np.r_[True, pid[1:] != pid[:-1]])
+    counts = np.diff(np.r_[starts, len(pid)])
+    multi = counts > 1
+    if not multi.any():
+        return reflection_table
+    idx = idx[np.repeat(multi, counts)]
+    counts = counts[multi]
+    starts = np.r_[0, np.cumsum(counts)[:-1]]
+    first = idx[starts]
+    delete = np.sort(np.delete(idx, starts))
+    first_sel = flex.size_t(first.astype(np.uint64))
+
+    def column(name):
+        return reflection_table[name].as_numpy_array()[idx]
+
+    def put(name, values):
+        reflection_table[name].set_selected(first_sel, flex.double(values))
+
+    if "prf" in intensities:
+        value = column("intensity.prf.value")
+        variance = column("intensity.prf.variance")
+        weight = value * value / variance
+        total_weight = np.add.reduceat(weight, starts)
+        nonzero = total_weight != 0
+        safe = np.where(nonzero, total_weight, 1.0)
+        put(
+            "intensity.prf.value",
+            np.where(nonzero, np.add.reduceat(weight * value, starts) / safe, 0.0),
+        )
+        put(
+            "intensity.prf.variance",
+            np.where(
+                nonzero,
+                np.add.reduceat(weight * variance, starts) / safe,
+                np.add.reduceat(variance, starts),
+            ),
+        )
+    if "sum" in intensities:
+        put(
+            "intensity.sum.value",
+            np.add.reduceat(column("intensity.sum.value"), starts),
+        )
+        put(
+            "intensity.sum.variance",
+            np.add.reduceat(column("intensity.sum.variance"), starts),
+        )
+    if "scale" in intensities:
+        variance = column("intensity.scale.variance")
+        total_weight = np.add.reduceat(1.0 / variance, starts)
+        value = np.add.reduceat(column("intensity.scale.value") / variance, starts)
+        put("intensity.scale.value", value / total_weight)
+        put("intensity.scale.variance", 1.0 / total_weight)
+    put("partiality", np.add.reduceat(column("partiality"), starts))
+    reflection_table.del_selected(flex.size_t(delete.astype(np.uint64)))
+    if nrefl > reflection_table.size():
+        logger.info(
+            "Combined %s partial reflections with other partial reflections",
+            nrefl - reflection_table.size(),
+        )
     return reflection_table
 
 
