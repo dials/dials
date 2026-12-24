@@ -223,6 +223,111 @@ if __name__ == "__main__":
     )
 
 
+def fork_parallel_map(func, iterable, nproc, callback=None, preserve_order=True):
+    """exp48: map func over iterable with a fresh forked process per item and
+    up to nproc items in flight; results are passed to callback (in item order
+    if preserve_order). Like libtbx easy_mp's multiprocessing method, but each
+    child pickles its result to a file (in /dev/shm if available) and exits at
+    once, and the parent starts the next child before it loads a result: the
+    easy_mp scheduler loads every pending result before starting any new
+    process, so when many items finish together most cores sit idle.
+    Returns the list of results (None for items passed to a callback)."""
+    import os
+    import pickle
+    import selectors
+    import tempfile
+    import traceback
+
+    items = list(iterable)
+    nproc = max(1, min(nproc, len(items)))
+    tmpdir = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
+    tmpdir = tempfile.mkdtemp(prefix="dials_mp_", dir=tmpdir)
+    selector = selectors.DefaultSelector()
+    running = {}  # read fd -> (index, pid)
+    results = [None] * len(items)
+    done = {}
+    next_out = 0
+    next_item = 0
+
+    def path(i):
+        return os.path.join(tmpdir, f"{i}.pickle")
+
+    def start(i):
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            status = 0
+            try:
+                os.close(r)
+                try:
+                    out = ("ok", func(items[i]))
+                except BaseException as e:
+                    out = ("err", f"{e!r}\n{traceback.format_exc()}")
+                with open(path(i), "wb") as f:
+                    pickle.dump(out, f, protocol=pickle.HIGHEST_PROTOCOL)
+                os.write(w, b"1")
+            except BaseException:
+                status = 1
+            finally:
+                os._exit(status)
+        os.close(w)
+        running[r] = (i, pid)
+        selector.register(r, selectors.EVENT_READ)
+
+    try:
+        while next_item < len(items) and len(running) < nproc:
+            start(next_item)
+            next_item += 1
+        while running:
+            for key, _ in selector.select():
+                r = key.fd
+                i, pid = running.pop(r)
+                selector.unregister(r)
+                ok = os.read(r, 1) == b"1"
+                os.close(r)
+                _, status = os.waitpid(pid, 0)
+                # start the next item before loading this result
+                if next_item < len(items):
+                    start(next_item)
+                    next_item += 1
+                if not ok:
+                    raise RuntimeError(
+                        f"Worker process for item {i} died (wait status {status})"
+                    )
+                with open(path(i), "rb") as f:
+                    kind, value = pickle.load(f)
+                os.unlink(path(i))
+                if kind == "err":
+                    raise RuntimeError(value)
+                if not preserve_order:
+                    if callback:
+                        callback(value)
+                    else:
+                        results[i] = value
+                    continue
+                done[i] = value
+                while next_out in done:
+                    value = done.pop(next_out)
+                    if callback:
+                        callback(value)
+                    else:
+                        results[next_out] = value
+                    next_out += 1
+    finally:
+        for r, (i, pid) in running.items():
+            try:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            os.close(r)
+        selector.close()
+        for name in os.listdir(tmpdir):
+            os.unlink(os.path.join(tmpdir, name))
+        os.rmdir(tmpdir)
+    return results
+
+
 class ForkFuture:
     """exp48: run fn() in a forked child and collect its (picklable) result
     later; the child inherits the parent's data, so nothing is sent to it.

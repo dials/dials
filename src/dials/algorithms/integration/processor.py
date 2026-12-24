@@ -21,7 +21,7 @@ from dials.array_family import flex
 from dials.model.data import make_image
 from dials.util import tabulate
 from dials.util.log import rehandle_cached_records
-from dials.util.mp import multi_node_parallel_map
+from dials.util.mp import fork_parallel_map, multi_node_parallel_map
 from dials.util.system import CPU_COUNT, MEMORY_LIMIT
 from dials_algorithms_integration_integrator_ext import (
     Executor,
@@ -343,6 +343,18 @@ class _Processor:
                 finally:
                     _POOL_TASKS = None
                     _POOL_EXECUTOR = None
+            elif (
+                mp_njobs == 1
+                and mp_method == "multiprocessing"
+                and not os.environ.get("EXP48_EASY_MP")
+            ):
+                # exp48: start the next task before loading each result
+                fork_parallel_map(
+                    execute_parallel_task,
+                    list(self.manager.tasks()),
+                    nproc=mp_nproc,
+                    callback=process_output,
+                )
             else:
                 multi_node_parallel_map(
                     func=execute_parallel_task,
