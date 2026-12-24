@@ -122,15 +122,23 @@ class _:
         :return: The reflection table of predictions
         """
         result = dials_array_family_flex_ext.reflection_table()
-        for i, e in enumerate(experiments):
-            rlist = dials_array_family_flex_ext.reflection_table.from_predictions(
-                e,
-                dmin=dmin,
-                dmax=dmax,
-                margin=margin,
-                force_static=force_static,
-                padding=padding,
-            )
+        predict = functools.partial(
+            dials_array_family_flex_ext.reflection_table.from_predictions,
+            dmin=dmin,
+            dmax=dmax,
+            margin=margin,
+            force_static=force_static,
+            padding=padding,
+        )
+        if len(experiments) > 1 and not os.environ.get("EXP48_NO_FORK_PREDICT"):
+            # exp48: predict the experiments in parallel forked children
+            from dials.util.mp import ForkFuture
+
+            futures = [ForkFuture(functools.partial(predict, e)) for e in experiments]
+            tables = (future.result() for future in futures)
+        else:
+            tables = (predict(e) for e in experiments)
+        for i, (e, rlist) in enumerate(zip(experiments, tables)):
             rlist["id"] = cctbx.array_family.flex.int(len(rlist), i)
             if e.identifier:
                 rlist.experiment_identifiers()[i] = e.identifier

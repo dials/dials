@@ -606,8 +606,9 @@ def run_integration(params, experiments, reference=None):
     if not params.output.include_bad_reference:
         rubbish = None
 
-    # Compute the bounding box
-    predicted.compute_bbox(experiments)
+    # exp48: the bounding boxes are computed when the integrator initialises
+    # the reflections (with params.profile.sigma_b_multiplier); computing them
+    # here as well only repeated that work.
 
     # Create the integrator
     integrator = create_integrator(params, experiments, predicted)
