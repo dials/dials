@@ -492,32 +492,30 @@ class Model(ProfileModelExt):
         :param goniometer: The goniometer model
         :param scan: The scan model
         """
+        from dials.algorithms.integration.bbox_params import default_bbox_params
         from dials.algorithms.profile_model.gaussian_rs import (
             BBoxCalculator,
             inflate_bboxes,
         )
 
-        # Check the input
-        if bbox_params is not None:
-            # Setting sigma_b_multiplier selects its method, so that existing
-            # sigma_b_multiplier settings keep working
-            if (
-                bbox_params.background_region_method == "sigma_b_multiplier"
-                or bbox_params.sigma_b_multiplier is not None
-            ):
-                sigma_b_multiplier = bbox_params.sigma_b_multiplier
-                if sigma_b_multiplier is None:
-                    sigma_b_multiplier = 2.0
-                min_added_volume = None
-                margin_range = None
-            else:
-                sigma_b_multiplier = 1.0
-                min_added_volume = bbox_params.min_added_volume
-                margin_range = bbox_params.margin_range
+        if bbox_params is None:
+            bbox_params = default_bbox_params()
+
+        # Setting sigma_b_multiplier selects its method, so that existing
+        # sigma_b_multiplier settings keep working
+        if (
+            bbox_params.background_region_method == "sigma_b_multiplier"
+            or bbox_params.sigma_b_multiplier is not None
+        ):
+            sigma_b_multiplier = bbox_params.sigma_b_multiplier
+            if sigma_b_multiplier is None:
+                sigma_b_multiplier = 2.0
+            min_added_volume = None
+            margin_range = None
         else:
             sigma_b_multiplier = 1.0
-            min_added_volume = 4400
-            margin_range = 3, 16
+            min_added_volume = bbox_params.min_added_volume
+            margin_range = bbox_params.margin_range
 
         assert sigma_b_multiplier >= 1.0
 

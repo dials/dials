@@ -209,28 +209,7 @@ def generate_phil_scope():
 
       }
 
-      bbox
-        .expert_level = 3
-      {
-        background_region_method = sigma_b_multiplier *min_added_volume
-          .type = choice
-          .help = "The method to use for determining the background region."
-
-        sigma_b_multiplier = None
-          .type = float(value_min=1.0)
-          .help = "Bounding box expansion factor for the sigma_b_multiplier"
-                  "method (2.0 if not set). Setting this selects"
-                  "background_region_method=sigma_b_multiplier."
-
-        min_added_volume = 4400
-          .type = int(value_min=1)
-          .help = "Target minimum added pixel volume for the background region of"
-                  "bounding boxes."
-
-        margin_range = 3,16
-          .type = ints(size=2, value_min=1)
-          .help = "The allowed range of margin values to use for bounding box expansion."
-      }
+      include scope dials.algorithms.integration.bbox_params.phil_scope
 
       filter
         .expert_level = 1
@@ -369,10 +348,15 @@ class Parameters:
         """
 
         def __init__(self):
-            self.sigma_b_multiplier = None
-            self.min_added_volume = 4400
-            self.margin_range = (3, 16)
-            self.background_region_method = "min_added_volume"
+            from dials.algorithms.integration.bbox_params import (
+                default_bbox_params,
+            )
+
+            defaults = default_bbox_params()
+            self.sigma_b_multiplier = defaults.sigma_b_multiplier
+            self.min_added_volume = defaults.min_added_volume
+            self.margin_range = tuple(defaults.margin_range)
+            self.background_region_method = defaults.background_region_method
 
     class Filter:
         """

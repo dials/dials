@@ -5,6 +5,7 @@ import pytest
 from dxtbx.model.experiment_list import Experiment, ExperimentList
 from dxtbx.serialize import load
 
+from dials.algorithms.integration.bbox_params import default_bbox_params
 from dials.algorithms.integration.integrator import Parameters, phil_scope
 from dials.algorithms.profile_model.gaussian_rs import Model
 from dials.array_family import flex
@@ -68,3 +69,37 @@ def test_setting_sigma_b_multiplier_selects_its_method(predicted):
     assert implicit_3 == method_3
     assert implicit_3 != implicit_2
     assert method != default
+
+
+def test_compute_bbox_defaults_match_dials_integrate(predicted):
+    experiments, reflections = predicted
+    assert list(reflections.compute_bbox(experiments)) == bboxes(predicted, "")
+    # The profile model's own fallback gives the same boxes
+    profile = experiments[0].profile
+    expected = profile.compute_bbox(
+        reflections,
+        experiments[0].crystal,
+        experiments[0].beam,
+        experiments[0].detector,
+        experiments[0].goniometer,
+        experiments[0].scan,
+    )
+    assert list(expected) == bboxes(predicted, "")
+
+
+def test_compute_bbox_sigma_b_multiplier_keyword(predicted):
+    experiments, reflections = predicted
+    result = reflections.compute_bbox(experiments, sigma_b_multiplier=3)
+    assert list(result) == bboxes(predicted, "sigma_b_multiplier=3")
+    # The keyword overrides the method in explicit bbox_params too
+    result = reflections.compute_bbox(
+        experiments, bbox_params=default_bbox_params(), sigma_b_multiplier=3
+    )
+    assert list(result) == bboxes(predicted, "sigma_b_multiplier=3")
+    # The cached defaults are not modified
+    assert default_bbox_params().sigma_b_multiplier is None
+
+
+def test_default_bbox_params_are_built_once():
+    assert default_bbox_params() is default_bbox_params()
+    assert Parameters.Bbox().min_added_volume == default_bbox_params().min_added_volume
