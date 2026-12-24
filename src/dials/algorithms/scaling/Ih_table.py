@@ -518,6 +518,43 @@ class IhTableBlock:
         # appending to the table per dataset copied it every time
         self._pending = {"tables": [], "rows": [], "cols": []}
 
+    @property
+    def h_index_matrix(self):
+        """The scitbx sparse n_refl x n_groups matrix (made when first used)."""
+        if self._h_index_matrix is None:
+            self._make_scitbx_matrices()
+        return self._h_index_matrix
+
+    @h_index_matrix.setter
+    def h_index_matrix(self, value):
+        self._h_index_matrix = value
+
+    @property
+    def h_expand_matrix(self):
+        """The transpose of h_index_matrix (made when first used)."""
+        if self._h_expand_matrix is None and self._csc_h_index_matrix is not None:
+            self._make_scitbx_matrices()
+        return self._h_expand_matrix
+
+    @h_expand_matrix.setter
+    def h_expand_matrix(self, value):
+        self._h_expand_matrix = value
+
+    def _make_scitbx_matrices(self) -> None:
+        """exp48: the scitbx sparse matrices from the CSC one, as _complete_setup
+        makes them: column i of h_expand_matrix is column group_id[i] of the
+        identity (each reflection is in exactly one group)."""
+        csr = self._csc_h_index_matrix.tocsr()
+        csr.sort_indices()
+        n_refl, n_groups = csr.shape
+        assert (np.diff(csr.indptr) == 1).all()
+        cols = csr.indices.astype(np.uint64)
+        identity = sparse.matrix(n_groups, max(n_refl, n_groups))
+        for i in range(n_groups):
+            identity[i, i] = 1.0
+        self._h_expand_matrix = identity.select_columns(flumpy.from_numpy(cols))
+        self._h_index_matrix = self._h_expand_matrix.transpose()
+
     def add_data(
         self,
         dataset_id: int,
@@ -587,17 +624,10 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         self._csc_cols = np.concatenate([self._csc_cols] + pending["cols"])
         self._csc_rows = np.concatenate([self._csc_rows] + pending["rows"])
         self._pending = {"tables": [], "rows": [], "cols": []}
-        # Column i of h_expand_matrix is column group_id[i] of the identity.
-        # Note we work around a limitation of sparse.matrix.select_columns by
-        # right-padding identity with extra zero columns until it has at least
-        # as many columns as we're selecting.
-        identity = sparse.matrix(self.h_index_matrix.n_cols, self.h_index_matrix.n_rows)
-        for i in range(identity.n_rows):
-            identity[i, i] = 1.0
-        self.h_expand_matrix = identity.select_columns(
-            flumpy.from_numpy(self._csc_cols)
-        )
-        self.h_index_matrix = self.h_expand_matrix.transpose()
+        # exp48: the scitbx sparse matrices are made from the CSC one when
+        # first used (_make_scitbx_matrices)
+        self._h_expand_matrix = None
+        self._h_index_matrix = None
         data = np.full(self._csc_cols.size, 1.0)
         self._csc_h_index_matrix = csc_matrix((data, (self._csc_rows, self._csc_cols)))
         self._csc_h_expand_matrix = self._csc_h_index_matrix.transpose()
@@ -612,22 +642,17 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         """Select a subset of the data, returning a new IhTableBlock object."""
         Ih_table = self.Ih_table[sel]
         Ih_table.reset_index(drop=True, inplace=True)
-        h_idx_sel = self.h_expand_matrix.select_columns(
-            flumpy.from_numpy(sel).iselection()
-        )
-        reduced_h_idx = h_idx_sel.transpose()
-        unity = flex.double(int(Ih_table.size), 1.0)
-        nz_col_sel = (unity * reduced_h_idx) > 0
-        h_index_matrix = reduced_h_idx.select_columns(nz_col_sel.iselection())
-        h_expand = h_index_matrix.transpose()
+        # exp48: the groups with a selected reflection, from the CSC matrix
+        # only; the scitbx sparse matrices are made when first used
         csc_h_idx_sel = self._csc_h_expand_matrix[:, sel]
-        csc_h_index_matrix = csc_h_idx_sel.transpose()[:, flumpy.to_numpy(nz_col_sel)]
+        nz_col_sel = np.diff(csc_h_idx_sel.tocsr().indptr) > 0
+        csc_h_index_matrix = csc_h_idx_sel.transpose()[:, nz_col_sel]
         csc_h_expand_matrix = csc_h_index_matrix.transpose()
         newtable = IhTableBlock(n_groups=0, n_refl=0, n_datasets=self.n_datasets)
         newtable.Ih_table = Ih_table
         newtable._hkl = self._hkl.select(flumpy.from_numpy(sel))
-        newtable.h_expand_matrix = h_expand
-        newtable.h_index_matrix = h_index_matrix
+        newtable._h_expand_matrix = None
+        newtable._h_index_matrix = None
         newtable._csc_h_index_matrix = csc_h_index_matrix
         newtable._csc_h_expand_matrix = csc_h_expand_matrix
         newtable.block_selections = []
@@ -719,8 +744,8 @@ Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
         new_table = self.select(sel)
         # now set attributes to update object
         self.Ih_table = new_table.Ih_table
-        self.h_index_matrix = new_table.h_index_matrix
-        self.h_expand_matrix = new_table.h_expand_matrix
+        self._h_index_matrix = new_table._h_index_matrix
+        self._h_expand_matrix = new_table._h_expand_matrix
         self.block_selections = new_table.block_selections
         self._csc_h_expand_matrix = new_table._csc_h_expand_matrix
         self._csc_h_index_matrix = new_table._csc_h_index_matrix
