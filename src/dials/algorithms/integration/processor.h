@@ -175,6 +175,12 @@ namespace dials { namespace algorithms {
         const double thi = tr ? trusted_hi_[p] : 0.0;
         T tl, th;
         trusted_bounds<T>(tlo, thi, tl, th);
+        // exp48: per-panel constant gain and pedestal applied to the copied
+        // pixels, (value - pedestal) / gain in double as in
+        // ImageSet::get_corrected_data, so raw images can be passed in
+        const bool gp = !gain_.empty();
+        const double gg = gp ? gain_[p] : 1.0;
+        const double pp = gp ? pedestal_[p] : 0.0;
         for (std::size_t i = 0; i < ind.size(); ++i) {
           DIALS_ASSERT(ind[i] < shoebox.size());
           Shoebox<>& sbox = shoebox[ind[i]];
@@ -255,7 +261,7 @@ namespace dials { namespace algorithms {
                 T v = data(y + y0, x + x0);
                 bool ok = mask(y + y0, x + x0)
                           && (!tr || (tlo <= (double)v && (double)v <= thi));
-                srow[x] = v;
+                srow[x] = gp ? (float_type)(((double)v - pp) / gg) : (float_type)v;
                 mrow[x] = ok ? Valid : 0;
               }
             }
@@ -265,7 +271,11 @@ namespace dials { namespace algorithms {
             for (std::size_t y = yb; y < ye; ++y) {
               for (std::size_t x = xb; x < xe; ++x) {
                 T v = data(y + y0, x + x0);
-                sdata(0, y, x) += v;
+                if (gp) {
+                  sdata(0, y, x) += ((double)v - pp) / gg;
+                } else {
+                  sdata(0, y, x) += v;
+                }
                 bool sv = smask(0, y, x) & Valid;
                 bool mv = mask(y + y0, x + x0)
                           && (!tr || (tlo <= (double)v && (double)v <= thi));
@@ -280,7 +290,16 @@ namespace dials { namespace algorithms {
               const bool* __restrict mrow = &mask(y + y0, xb + x0);
               float_type* __restrict srow = &sdata(z, y, xb);
               uint8_t* __restrict smrow = &smask(z, y, xb);
-              if (tr) {
+              if (gp) {
+                const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
+                for (std::size_t x = 0; x < nx; ++x) {
+                  const T v = drow[x];
+                  srow[x] = (float_type)(((double)v - pp) / gg);
+                  uint8_t ok =
+                    m8[x] & (uint8_t)(!tr || ((v >= tl) & (v <= th)));
+                  smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
+                }
+              } else if (tr) {
                 // compare in T (integer bounds for integer data) with uint8
                 // arithmetic so the loop vectorises
                 const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
@@ -502,6 +521,21 @@ namespace dials { namespace algorithms {
      * as they are copied, so the caller can pass the static mask instead of
      * a full-frame dynamic mask. Only valid when next() is given raw data.
      */
+    /**
+     * exp48: per-panel constant gain and pedestal to apply to the pixels as
+     * they are copied into the shoeboxes, (value - pedestal) / gain.
+     */
+    void set_gain_pedestal(const af::const_ref<double>& gain,
+                           const af::const_ref<double>& pedestal) {
+      DIALS_ASSERT(gain.size() == npanels_);
+      DIALS_ASSERT(pedestal.size() == npanels_);
+      for (std::size_t i = 0; i < gain.size(); ++i) {
+        DIALS_ASSERT(gain[i] > 0);
+      }
+      gain_.assign(gain.begin(), gain.end());
+      pedestal_.assign(pedestal.begin(), pedestal.end());
+    }
+
     void set_trusted_range(const af::const_ref<double>& lo,
                            const af::const_ref<double>& hi) {
       DIALS_ASSERT(lo.size() == npanels_ && hi.size() == npanels_);
@@ -613,6 +647,7 @@ namespace dials { namespace algorithms {
     bool compress_;
     std::size_t npanels_;
     std::vector<double> trusted_lo_, trusted_hi_;
+    std::vector<double> gain_, pedestal_;
     int frame0_;
     int frame1_;
     int frame_;

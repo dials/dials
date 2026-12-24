@@ -434,6 +434,22 @@ class NullTask:
         )
 
 
+def _panel_gain_pedestal(detector):
+    """exp48: the per-panel (gain, pedestal) that ImageSet.get_corrected_data
+    applies when there are no external maps, as flex.double arrays (gain 1 or
+    pedestal 0 where it would not apply one), or None if neither applies."""
+    gains = [panel.get_gain() for panel in detector]
+    pedestals = [panel.get_pedestal() for panel in detector]
+    use_gain = all(g > 0 for g in gains) and any(abs(g - 1.0) > 1e-7 for g in gains)
+    use_pedestal = any(abs(p) > 1e-7 for p in pedestals)
+    if not use_gain and not use_pedestal:
+        return None
+    return (
+        flex.double(gains if use_gain else [1.0] * len(gains)),
+        flex.double(pedestals if use_pedestal else [0.0] * len(pedestals)),
+    )
+
+
 class Task:
     """
     A class to perform a processing task.
@@ -540,6 +556,20 @@ class Task:
             and not imageset.get_pedestal(0)
             and isinstance(imageset.get_raw_data(0)[0], flex.int)
         )
+        # exp48: per-panel constant gain/pedestal (no external maps, as for
+        # CCDs with a panel gain) is applied to the shoebox pixels as they are
+        # copied, the same arithmetic as get_corrected_data on whole images
+        gain_pedestal = None
+        if (
+            not raw
+            and not os.environ.get("EXP48_NO_RAW_GAIN")
+            and isinstance(imageset, ImageSequence)
+            and imageset.external_lookup.gain.data.empty()
+            and imageset.external_lookup.pedestal.data.empty()
+            and isinstance(imageset.get_raw_data(0)[0], flex.int)
+        ):
+            gain_pedestal = _panel_gain_pedestal(imageset.get_detector())
+            raw = gain_pedestal is not None
 
         # exp48: with raw data the trusted range is applied to the shoebox
         # pixels as they are copied, instead of to every pixel of the image.
@@ -559,6 +589,8 @@ class Task:
             processor.set_trusted_range(
                 flex.double(t[0] for t in trusted), flex.double(t[1] for t in trusted)
             )
+        if gain_pedestal is not None:
+            processor.set_gain_pedestal(*gain_pedestal)
 
         # Loop through the imageset, extract pixels and process reflections
         read_time = 0.0
