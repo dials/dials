@@ -681,7 +681,7 @@ class ProfileModellerExecutor(Executor):
         logger.info("")
 
         # Print a histogram of reflections on frames
-        if frame1 - frame0 > 1:
+        if frame1 - frame0 > 1 and logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 " The following histogram shows the number of reflections predicted"
             )
@@ -784,7 +784,7 @@ class ProfileValidatorExecutor(Executor):
         logger.info("")
 
         # Print a histogram of reflections on frames
-        if frame1 - frame0 > 1:
+        if frame1 - frame0 > 1 and logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 " The following histogram shows the number of reflections predicted"
             )
@@ -899,7 +899,7 @@ class IntegratorExecutor(Executor):
         logger.info("")
 
         # Print a histogram of reflections on frames
-        if frame1 - frame0 > 1:
+        if frame1 - frame0 > 1 and logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 " The following histogram shows the number of reflections predicted"
             )
@@ -1269,8 +1269,13 @@ class Integrator:
                     with open(self.params.debug_reference_filename, "wb") as outfile:
                         pickle.dump(reference_debug, outfile)
 
-                # Print profiles
-                for i in range(len(finalized_profile_fitter)):
+                # Print profiles (exp48: only format them if debug output is on;
+                # formatting all reference profiles took up to ~10 s)
+                for i in range(
+                    len(finalized_profile_fitter)
+                    if logger.isEnabledFor(logging.DEBUG)
+                    else 0
+                ):
                     m = finalized_profile_fitter[i]
                     logger.debug("")
                     logger.debug("Profiles for experiment %d", i)
