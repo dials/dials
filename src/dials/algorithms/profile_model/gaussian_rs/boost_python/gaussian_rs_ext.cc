@@ -216,10 +216,7 @@ namespace dials { namespace algorithms { namespace profile_model {
 
       def("inflate_bboxes",
           &inflate_bboxes,
-          (arg("bbox"),
-           arg("margin_min") = 3,
-           arg("margin_max") = 16,
-           arg("min_added_volume") = 4400),
+          (arg("bbox"), arg("margin_min"), arg("margin_max"), arg("min_added_volume")),
           "Inflate x/y extents of bounding boxes by a margin targeting a minimum pixel "
           "volume.");
 

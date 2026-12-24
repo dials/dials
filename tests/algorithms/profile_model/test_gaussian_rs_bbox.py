@@ -1,19 +1,26 @@
 from __future__ import annotations
 
+import dataclasses
+import logging
+
 import pytest
 
 from dxtbx.model.experiment_list import Experiment, ExperimentList
 from dxtbx.serialize import load
 
-from dials.algorithms.integration.bbox_params import default_bbox_params
+from dials.algorithms.integration.bbox_params import (
+    default_bbox_params,
+    resolve_bbox_params,
+)
 from dials.algorithms.integration.integrator import Parameters, phil_scope
-from dials.algorithms.profile_model.gaussian_rs import Model
+from dials.algorithms.profile_model.gaussian_rs import Model, inflate_bboxes
 from dials.array_family import flex
+from dials.util import Sorry
 
 
 @pytest.fixture
 def predicted(dials_data):
-    data = dials_data("centroid_test_data", pathlib=True)
+    data = dials_data("centroid_test_data")
     sequence = load.imageset(data / "sweep.json")
     crystal = load.crystal(str(data / "crystal.json"))
     experiments = ExperimentList(
@@ -103,3 +110,75 @@ def test_compute_bbox_sigma_b_multiplier_keyword(predicted):
 def test_default_bbox_params_are_built_once():
     assert default_bbox_params() is default_bbox_params()
     assert Parameters.Bbox().min_added_volume == default_bbox_params().min_added_volume
+
+
+def test_model_compute_bbox_sigma_b_multiplier_keyword(predicted):
+    experiments, reflections = predicted
+    expt = experiments[0]
+    result = expt.profile.compute_bbox(
+        reflections,
+        expt.crystal,
+        expt.beam,
+        expt.detector,
+        expt.goniometer,
+        expt.scan,
+        sigma_b_multiplier=3,
+    )
+    assert list(result) == bboxes(predicted, "sigma_b_multiplier=3")
+
+
+def test_explicit_min_added_volume_overrides_sigma_b_multiplier(predicted, caplog):
+    # e.g. a base phil file sets sigma_b_multiplier and the command line
+    # chooses min_added_volume
+    with caplog.at_level(logging.WARNING):
+        result = bboxes(
+            predicted, "sigma_b_multiplier=3 background_region_method=min_added_volume"
+        )
+    assert result == bboxes(predicted, "")
+    assert "sigma_b_multiplier=3.0 is ignored" in caplog.text
+
+
+def test_bbox_params_are_validated():
+    interpreter = phil_scope.command_line_argument_interpreter()
+    with pytest.raises(Sorry):
+        phil_scope.fetch(sources=[interpreter.process("background_region_method=None")])
+    for arg in ("min_added_volume=None", "margin_range=None"):
+        params = phil_scope.fetch(sources=[interpreter.process(arg)])
+        with pytest.raises(Sorry, match="must be set"):
+            resolve_bbox_params(params.extract().integration.bbox)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        default_bbox_params().min_added_volume = 1
+
+
+def _inflate(bbox, margin_min=3, margin_max=16, min_added_volume=4400):
+    return list(
+        inflate_bboxes(flex.int6(bbox), margin_min, margin_max, min_added_volume)
+    )
+
+
+def test_inflate_bboxes():
+    # Large box: the minimum margin already adds enough pixels
+    assert _inflate([(0, 500, 0, 500, 0, 1)]) == [(-3, 503, -3, 503, 0, 1)]
+    # Small single-frame box: capped at margin_max
+    assert _inflate([(0, 5, 0, 5, 0, 1)]) == [(-16, 21, -16, 21, 0, 1)]
+    # Exact boundary: a margin of m adds (2m(nx + ny) + 4m^2) nz pixels
+    nx, ny, nz, m = 10, 20, 5, 7
+    added = (2 * m * (nx + ny) + 4 * m * m) * nz
+    box = [(0, nx, 0, ny, 2, 2 + nz)]
+    assert _inflate(box, min_added_volume=added) == [
+        (-m, nx + m, -m, ny + m, 2, 2 + nz)
+    ]
+    assert _inflate(box, min_added_volume=added + 1)[0][0] == -(m + 1)
+    # margin_min == margin_max
+    assert _inflate(box, 4, 4) == [(-4, nx + 4, -4, ny + 4, 2, 2 + nz)]
+    # The z extent is never changed, and empty input gives empty output
+    assert _inflate([]) == []
+
+
+def test_inflate_bboxes_large_volume_does_not_overflow():
+    # (nx + 2m)(ny + 2m) nz would overflow a 32-bit int here
+    box = [(0, 2000, 0, 2000, 0, 2000)]
+    assert _inflate(box, min_added_volume=2_000_000_000) == [
+        (-16, 2016, -16, 2016, 0, 2000)
+    ]
+    assert _inflate(box) == [(-3, 2003, -3, 2003, 0, 2000)]

@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_BBOX_CALCULATOR_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_BBOX_CALCULATOR_H
 
+#include <cstdint>
 #include <memory>
 #include <cmath>
 #include <scitbx/constants.h>
@@ -407,18 +408,18 @@ namespace dials { namespace algorithms { namespace profile_model {
      * bounds always win).
      *
      * Only the x and y extents are inflated; the z (frame) extent is unchanged.
+     * The defaults live in dials.algorithms.integration.bbox_params.
      *
      * @param bbox              Input bounding boxes (minx,maxx,miny,maxy,minz,maxz)
-     * @param margin_min        Minimum number of pixels to add to each side (default 3)
-     * @param margin_max        Maximum number of pixels to add to each side (default
-     * 16)
-     * @param min_added_volume  Minimum number of pixels to add (default 4400)
+     * @param margin_min        Minimum number of pixels to add to each side
+     * @param margin_max        Maximum number of pixels to add to each side
+     * @param min_added_volume  Minimum number of pixels to add
      * @returns                 New array of inflated bounding boxes
      */
-    af::shared<int6> inflate_bboxes(const af::const_ref<int6>& bbox,
-                                    int margin_min = 3,
-                                    int margin_max = 16,
-                                    int min_added_volume = 4400) {
+    inline af::shared<int6> inflate_bboxes(const af::const_ref<int6>& bbox,
+                                           int margin_min,
+                                           int margin_max,
+                                           int min_added_volume) {
       DIALS_ASSERT(margin_min >= 0);
       DIALS_ASSERT(margin_max >= margin_min);
       DIALS_ASSERT(min_added_volume > 0);
@@ -428,25 +429,23 @@ namespace dials { namespace algorithms { namespace profile_model {
       for (std::size_t i = 0; i < bbox.size(); ++i) {
         const int6& b = bbox[i];
 
-        // Current extents
-        int nx = b[1] - b[0];  // width  in x
-        int ny = b[3] - b[2];  // height in y
-        int nz = b[5] - b[4];  // depth  in z (unchanged)
+        // Current extents. Volumes are computed in 64 bits, as nz can be
+        // large for reflections close to the rotation axis.
+        std::int64_t nx = b[1] - b[0];  // width  in x
+        std::int64_t ny = b[3] - b[2];  // height in y
+        std::int64_t nz = b[5] - b[4];  // depth  in z (unchanged)
 
         DIALS_ASSERT(nx > 0 && ny > 0 && nz > 0);
 
-        // Find the smallest margin in [margin_min, margin_max] that satisfies
-        // the target volume.
-        int target_volume = nx * ny * nz + min_added_volume;
-        int margin = margin_min;
-        for (int m = margin_min; m <= margin_max; ++m) {
-          int inflated_volume = (nx + 2 * m) * (ny + 2 * m) * nz;
-          if (inflated_volume >= target_volume) {
+        // Find the smallest margin in [margin_min, margin_max] that adds at
+        // least min_added_volume pixels; use margin_max if none does.
+        int margin = margin_max;
+        for (int m = margin_min; m < margin_max; ++m) {
+          std::int64_t added = ((nx + 2 * m) * (ny + 2 * m) - nx * ny) * nz;
+          if (added >= min_added_volume) {
             margin = m;
             break;
           }
-          // If we exhaust the range without hitting target_volume, margin_max is used.
-          margin = m;  // keeps updating so we end on margin_max if needed
         }
 
         result[i] =

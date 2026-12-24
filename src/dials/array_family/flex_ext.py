@@ -870,17 +870,6 @@ class _:
             with this multiplier instead of the bbox_params method.
         :return: The bounding box for each reflection
         """
-        from dials.algorithms.integration.bbox_params import (
-            bbox_params_with_sigma_b_multiplier,
-            default_bbox_params,
-        )
-
-        if bbox_params is None:
-            bbox_params = default_bbox_params()
-        if sigma_b_multiplier is not None:
-            bbox_params = bbox_params_with_sigma_b_multiplier(
-                bbox_params, sigma_b_multiplier
-            )
         self["bbox"] = dials_array_family_flex_ext.int6(len(self))
         for expr, indices in self.iterate_experiments_and_indices(experiments):
             self["bbox"].set_selected(
@@ -893,6 +882,7 @@ class _:
                     expr.goniometer,
                     expr.scan,
                     bbox_params=bbox_params,
+                    sigma_b_multiplier=sigma_b_multiplier,
                 ),
             )
         return self["bbox"]
