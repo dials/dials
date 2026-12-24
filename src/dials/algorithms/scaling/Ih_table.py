@@ -514,6 +514,9 @@ class IhTableBlock:
         self._csc_h_index_matrix = None
         self._csc_h_expand_matrix = None
         self._hkl = flex.miller_index([])
+        # exp48: the data of each dataset is joined once, in _complete_setup:
+        # appending to the table per dataset copied it every time
+        self._pending = {"tables": [], "rows": [], "cols": []}
 
     def add_data(
         self,
@@ -550,15 +553,15 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
             dtype=np.uint64,
         )
 
-        self._csc_cols = np.concatenate([self._csc_cols, cols])
-        self._csc_rows = np.concatenate([self._csc_rows, rows])
+        self._pending["cols"].append(cols)
+        self._pending["rows"].append(rows)
         self._hkl.extend(hkl)
 
         self.dataset_info[dataset_id] = {"start_index": self._setup_info["next_row"]}
         self._setup_info["next_row"] += len(group_ids)
         self._setup_info["next_dataset"] += 1
         self.dataset_info[dataset_id]["end_index"] = self._setup_info["next_row"]
-        self.Ih_table = pd.concat([self.Ih_table, reflections], ignore_index=True)
+        self._pending["tables"].append(reflections)
         if "loc_indices" in reflections:
             self.block_selections[dataset_id] = reflections["loc_indices"].to_numpy()
         else:
@@ -572,8 +575,18 @@ Datasets must be added in correct order: expected: {}, this dataset: {}""".forma
         """Finish the setup of the Ih_table once all data has been added."""
         from scipy.sparse import csc_matrix
 
+        import pandas as pd
+
         assert self._setup_info["next_row"] == self.h_index_matrix.n_rows, """
 Not all rows of the Ih_table appear to be filled in IhTableBlock setup."""
+        pending = self._pending
+        tables = pending["tables"]
+        if len(self.Ih_table.columns):
+            tables = [self.Ih_table] + tables
+        self.Ih_table = pd.concat(tables, ignore_index=True)
+        self._csc_cols = np.concatenate([self._csc_cols] + pending["cols"])
+        self._csc_rows = np.concatenate([self._csc_rows] + pending["rows"])
+        self._pending = {"tables": [], "rows": [], "cols": []}
         # Column i of h_expand_matrix is column group_id[i] of the identity.
         # Note we work around a limitation of sparse.matrix.select_columns by
         # right-padding identity with extra zero columns until it has at least
