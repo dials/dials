@@ -11,6 +11,7 @@
 #ifndef DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_BBOX_CALCULATOR_H
 #define DIALS_ALGORITHMS_PROFILE_MODEL_GAUSSIAN_RS_BBOX_CALCULATOR_H
 
+#include <scitbx/omp_fork_guard.h>
 #include <memory>
 #include <cmath>
 #include <scitbx/constants.h>
@@ -132,11 +133,32 @@ namespace dials { namespace algorithms { namespace profile_model {
        * @returns A 6 element array: (minx, maxx, miny, maxy, minz, maxz)
        */
       virtual int6 single(vec3<double> s1, double frame, std::size_t panel) const {
+        return single_impl(s1,
+                           frame,
+                           panel,
+                           scan_.get_oscillation(),
+                           scan_.get_image_range()[0],
+                           scan_.get_array_range());
+      }
+
+      /**
+       * exp48: single() with the scan's oscillation and image range passed in
+       * (Scan::get_oscillation copies a non-atomically refcounted array, so it
+       * is read once outside a parallel region). The angle/index conversions
+       * are those of Scan::get_angle_from_array_index and
+       * Scan::get_array_index_from_angle.
+       */
+      int6 single_impl(vec3<double> s1,
+                       double frame,
+                       std::size_t panel,
+                       vec2<double> oscillation,
+                       int image_range0,
+                       vec2<int> array_range) const {
         // Ensure our values are ok
         DIALS_ASSERT(s1.length_sq() > 0);
 
         // Get the rotation angle
-        double phi = scan_.get_angle_from_array_index(frame);
+        double phi = oscillation[0] + ((frame + 1) - image_range0) * oscillation[1];
 
         // Create the coordinate system for the reflection
         CoordinateSystem xcs(m2_, s0_, s1, phi);
@@ -185,8 +207,8 @@ namespace dials { namespace algorithms { namespace profile_model {
         double phi2 = xcs.to_rotation_angle_fast(+delta_m);
 
         // Get the array indices at the rotation angles
-        double z1 = scan_.get_array_index_from_angle(phi1);
-        double z2 = scan_.get_array_index_from_angle(phi2);
+        double z1 = (image_range0 + (phi1 - oscillation[0]) / oscillation[1]) - 1;
+        double z2 = (image_range0 + (phi2 - oscillation[0]) / oscillation[1]) - 1;
 
         // Return the roi in the following form:
         // (minx, maxx, miny, maxy, minz, maxz)
@@ -201,7 +223,6 @@ namespace dials { namespace algorithms { namespace profile_model {
                   (int)floor(min(z)),
                   (int)ceil(max(z)));
 
-        vec2<int> array_range = scan_.get_array_range();
         DIALS_ASSERT(bbox[4] <= frame && frame < bbox[5]);
         bbox[4] = std::max(bbox[4], array_range[0]);
         bbox[4] = std::min(bbox[4], array_range[1] - 1);
@@ -225,8 +246,29 @@ namespace dials { namespace algorithms { namespace profile_model {
         DIALS_ASSERT(s1.size() == frame.size());
         DIALS_ASSERT(s1.size() == panel.size());
         af::shared<int6> result(s1.size(), af::init_functor_null<int6>());
-        for (std::size_t i = 0; i < s1.size(); ++i) {
-          result[i] = single(s1[i], frame[i], panel[i]);
+        // exp48: reflections in parallel; if any throws, rerun serially so
+        // the error is raised as before
+        const vec2<double> oscillation = scan_.get_oscillation();
+        const int image_range0 = scan_.get_image_range()[0];
+        const vec2<int> array_range = scan_.get_array_range();
+        const long n = (long)s1.size();
+        int failed = 0;
+#if defined(_OPENMP)
+        bool par = n > 20000 && scitbx::omp_fork_safe();
+#pragma omp parallel for schedule(static) reduction(| : failed) if (par)
+#endif
+        for (long i = 0; i < n; ++i) {
+          try {
+            result[i] = single_impl(
+              s1[i], frame[i], panel[i], oscillation, image_range0, array_range);
+          } catch (...) {
+            failed = 1;
+          }
+        }
+        if (failed) {
+          for (long i = 0; i < n; ++i) {
+            result[i] = single(s1[i], frame[i], panel[i]);
+          }
         }
         return result;
       }
