@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
 import time
 from contextlib import contextmanager
 from io import StringIO
@@ -505,6 +507,15 @@ def merge_scaled_array(
         run_systematic_absences_checks(experiments, merged_reflections)
 
     stats_data = MergingStatisticsData(experiments, scaled_array)
+    if MergeJSONCollector.initiated and not os.environ.get("EXP48_NO_FORK_REPORT"):
+        # exp48: the report's xtriage and intensity plots need only the scaled
+        # array; compute them in a forked child while the merge continues.
+        from dials.algorithms.scaling.observers import intensity_statistics_plots
+        from dials.util.mp import ForkFuture
+
+        stats_data.intensity_plots_future = ForkFuture(
+            functools.partial(intensity_statistics_plots, scaled_array, True)
+        )
 
     try:
         stats, anom_stats = merging_stats_from_scaled_array(

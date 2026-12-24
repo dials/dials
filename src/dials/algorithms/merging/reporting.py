@@ -62,6 +62,8 @@ class MergingStatisticsData:
     cut_anom_merging_statistics_result: type[dataset_statistics] | None = None
     anomalous_amplitudes: miller.array | None = None
     Wilson_B_iso: float | None = None
+    # exp48: intensity_statistics_plots running in a forked child (ForkFuture)
+    intensity_plots_future: object | None = None
 
     def __str__(self):
         if not self.merging_statistics_result:

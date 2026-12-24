@@ -4,9 +4,11 @@ Helper functions/classes for making HTML report and scaling summary output.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
+import os
 from types import SimpleNamespace
 
 from jinja2 import ChoiceLoader, Environment, PackageLoader
@@ -229,7 +231,26 @@ class ScalingHTMLContextManager:
         return self
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
-        _make_scaling_html(self.script)
+        params = self.script.params
+        if (
+            exc_type is None
+            and getattr(self.script, "fork_report", False) is True
+            and (params.output.html or params.output.json)
+            and not os.environ.get("EXP48_NO_FORK_REPORT")
+        ):
+            # exp48: if the caller opts in (dials.scale, which waits for it
+            # before exiting), write the report from a forked child (the state
+            # it needs is final here) while this process carries on with the
+            # summary and the output files.
+            from dials.util.mp import ForkFuture
+
+            if params.output.html:
+                logger.info("Writing html report to %s", params.output.html)
+            if params.output.json:
+                logger.info("Writing html report data to %s", params.output.json)
+            ForkFuture(functools.partial(_make_scaling_html, self.script))
+        else:
+            _make_scaling_html(self.script)
 
 
 def _make_scaling_html(scaling_script):
@@ -438,6 +459,20 @@ def make_filtering_plots(script):
     return {"filter_plots": {}}
 
 
+def intensity_statistics_plots(scaled_miller_array, run_xtriage_analysis):
+    """The parts of the merging stats plots that need only the scaled intensities
+    (xtriage and the intensity statistics plots), as plain picklable data."""
+    plotter = IntensityStatisticsPlots(
+        scaled_miller_array, run_xtriage_analysis=run_xtriage_analysis
+    )
+    return {
+        "xtriage_output": plotter.generate_xtriage_output(),
+        "resolution_plots": plotter.generate_resolution_dependent_plots(),
+        "binner_limits": plotter.binner.limits(),
+        "misc_plots": plotter.generate_miscellanous_plots(),
+    }
+
+
 def make_merging_stats_plots(script, run_xtriage_analysis=False, make_batch_plots=True):
     """Make merging stats plots for HTML report"""
     d = {
@@ -474,11 +509,15 @@ def make_merging_stats_plots(script, run_xtriage_analysis=False, make_batch_plot
         plotter = ResolutionPlotsAndStats(stats, anom_stats, is_centric)
         d["resolution_plots"].update(plotter.make_all_plots())
         d["scaling_tables"] = plotter.statistics_tables()
-        plotter = IntensityStatisticsPlots(
-            script.scaled_miller_array, run_xtriage_analysis=run_xtriage_analysis
-        )
-        d["xtriage_output"] = plotter.generate_xtriage_output()
-        d["resolution_plots"].update(plotter.generate_resolution_dependent_plots())
+        future = getattr(script, "intensity_plots_future", None)
+        if future is not None and run_xtriage_analysis:
+            ip = future.result()
+        else:
+            ip = intensity_statistics_plots(
+                script.scaled_miller_array, run_xtriage_analysis
+            )
+        d["xtriage_output"] = ip["xtriage_output"]
+        d["resolution_plots"].update(ip["resolution_plots"])
         if d["resolution_plots"]["cc_one_half"]["data"][2]:
             cc_anom = d["resolution_plots"]["cc_one_half"]["data"][2]["y"]
             significance = d["resolution_plots"]["cc_one_half"]["data"][3]["y"]
@@ -489,10 +528,10 @@ def make_merging_stats_plots(script, run_xtriage_analysis=False, make_batch_plot
                     max_anom = i
                 else:
                     break
-            d_min = uctbx.d_star_sq_as_d(plotter.binner.limits())[max_anom + 1]
+            d_min = uctbx.d_star_sq_as_d(ip["binner_limits"])[max_anom + 1]
         else:
             d_min = 0.0
-        d["misc_plots"].update(plotter.generate_miscellanous_plots())
+        d["misc_plots"].update(ip["misc_plots"])
         intensities_anom = script.scaled_miller_array.as_anomalous_array()
         intensities_anom = intensities_anom.map_to_asu().customized_copy(
             info=script.scaled_miller_array.info()

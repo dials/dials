@@ -46,6 +46,7 @@ from libtbx import phil
 from dials.algorithms.scaling.algorithm import ScaleAndFilterAlgorithm, ScalingAlgorithm
 from dials.util import Sorry, log, show_mail_handle_errors
 from dials.util.export_mtz import log_summary
+from dials.util.mp import wait_for_fork_futures
 from dials.util.options import ArgumentParser, reflections_and_experiments_from_files
 from dials.util.version import dials_version
 
@@ -154,7 +155,7 @@ def _export_unmerged_mtz(params, experiments, reflection_table):
     export_mtz(export_params, experiments, [reflection_table])
 
 
-def run_scaling(params, experiments, reflections):
+def run_scaling(params, experiments, reflections, fork_report=False):
     """Run scaling algorithms; cross validation, scaling + filtering or standard.
 
     Returns:
@@ -190,6 +191,8 @@ def run_scaling(params, experiments, reflections):
         else:
             algorithm = ScalingAlgorithm(params, experiments, reflections)
 
+        # exp48: let the html/json report be written by a forked child
+        algorithm.fork_report = fork_report
         algorithm.run()
 
         experiments, joint_table = algorithm.finish()
@@ -229,7 +232,9 @@ def run(args: list[str] = None, phil: phil.scope = phil_scope) -> None:
         logger.info("The following parameters have been modified:\n%s", diff_phil)
 
     try:
-        scaled_experiments, joint_table = run_scaling(params, experiments, reflections)
+        scaled_experiments, joint_table = run_scaling(
+            params, experiments, reflections, fork_report=True
+        )
     except (ValueError, RuntimeError) as e:
         raise Sorry(e)
     else:
@@ -255,6 +260,8 @@ def run(args: list[str] = None, phil: phil.scope = phil_scope) -> None:
     logger.info(
         "See dials.github.io/dials_scale_user_guide.html for more info on scaling options"
     )
+    # exp48: the html/json report may be being written by a forked child
+    wait_for_fork_futures()
 
 
 if __name__ == "__main__":

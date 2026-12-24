@@ -221,3 +221,82 @@ if __name__ == "__main__":
         cluster_method="multiprocessing",
         callback=print,
     )
+
+
+class ForkFuture:
+    """exp48: run fn() in a forked child and collect its (picklable) result
+    later; the child inherits the parent's data, so nothing is sent to it.
+    The child does not log. Falls back to running fn() at result() time if
+    forking is not possible."""
+
+    def __init__(self, fn):
+        import os
+        import pickle
+
+        self._fn = fn
+        self._pid = None
+        try:
+            r, w = os.pipe()
+            pid = os.fork()
+        except OSError:
+            return
+        if pid == 0:  # child
+            try:
+                os.close(r)
+                logging.disable(logging.CRITICAL)
+                try:
+                    out = ("ok", fn())
+                except BaseException as e:  # report, parent re-runs fn
+                    out = ("err", repr(e))
+                with os.fdopen(w, "wb") as f:
+                    f.write(pickle.dumps(out, protocol=pickle.HIGHEST_PROTOCOL))
+            finally:
+                os._exit(0)
+        os.close(w)
+        self._pid, self._r = pid, r
+        _pending_fork_futures.append(self)
+
+    def wait(self):
+        """Wait for the child without using its result (no fallback)."""
+        import os
+
+        if self._pid is None:
+            return
+        with os.fdopen(self._r, "rb") as f:
+            f.read()
+        os.waitpid(self._pid, 0)
+        self._pid = None
+
+    def result(self):
+        import os
+        import pickle
+
+        if self._pid is None:
+            return self._fn()
+        with os.fdopen(self._r, "rb") as f:
+            data = f.read()
+        os.waitpid(self._pid, 0)
+        self._pid = None
+        try:
+            status, value = pickle.loads(data)
+        except Exception:
+            status, value = "err", "no result"
+        if status != "ok":
+            logger.debug("ForkFuture child failed (%s); running in process", value)
+            return self._fn()
+        return value
+
+
+_pending_fork_futures: list = []
+
+
+def wait_for_fork_futures():
+    """Wait for any ForkFuture children whose results were not collected (e.g.
+    reports written by the child), so that their output files are complete."""
+    while _pending_fork_futures:
+        _pending_fork_futures.pop().wait()
+
+
+import atexit  # noqa: E402
+
+atexit.register(wait_for_fork_futures)

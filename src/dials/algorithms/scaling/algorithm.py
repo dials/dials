@@ -299,7 +299,9 @@ class ScalingAlgorithm:
 
     def run(self):
         """Run the scaling script."""
-        with ScalingHTMLContextManager(self), ScalingSummaryContextManager(self):
+        # exp48: the HTML context exits first so the report (written by a forked
+        # child) overlaps the summary
+        with ScalingSummaryContextManager(self), ScalingHTMLContextManager(self):
             start_time = time.time()
             self.scale()
             self.remove_bad_data()
