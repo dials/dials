@@ -417,30 +417,16 @@ namespace dials { namespace algorithms {
             vec3<double> s0 = spec_.beam()->get_s0();
             CoordinateSystem cs(m2, s0, s1[i], xyzmm[i][2]);
 
-            // Create the data array
-            af::versa<double, af::c_grid<3> > data(sbox[i].data.accessor());
-            std::copy(sbox[i].data.begin(), sbox[i].data.end(), data.begin());
-
-            // Create the background array
-            af::versa<double, af::c_grid<3> > background(sbox[i].background.accessor());
-            std::copy(
-              sbox[i].background.begin(), sbox[i].background.end(), background.begin());
-
-            // Create the mask array
-            af::versa<bool, af::c_grid<3> > mask(sbox[i].mask.accessor());
-            std::transform(sbox[i].mask.begin(),
-                           sbox[i].mask.end(),
-                           mask.begin(),
-                           detail::check_mask_code(Valid | Foreground));
-
-            // Compute the transform
+            // Compute the transform straight from the shoebox arrays (exp48:
+            // the same as copying them to double and bool arrays first)
             TransformForward<double> transform(spec_,
                                                cs,
                                                sbox[i].bbox,
                                                sbox[i].panel,
-                                               data.const_ref(),
-                                               background.const_ref(),
-                                               mask.const_ref());
+                                               sbox[i].data.const_ref(),
+                                               sbox[i].background.const_ref(),
+                                               sbox[i].mask.const_ref(),
+                                               (uint8_t)(Valid | Foreground));
 
             // Get the transformed shoebox
             data_const_reference c = transform.profile().const_ref();

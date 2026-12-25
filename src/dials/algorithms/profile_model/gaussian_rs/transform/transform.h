@@ -217,6 +217,25 @@ namespace dials { namespace algorithms { namespace profile_model {
         call(spec.detector()[panel], image, bkgrd, mask);
       }
 
+      /**
+       * exp48: transform straight from shoebox arrays: the image and
+       * background of any float type (read as FloatType) and the mask as
+       * shoebox mask codes, a pixel used when all bits of code are set. The
+       * same as converting the arrays first.
+       */
+      template <typename ImgT>
+      TransformForward(const TransformSpec& spec,
+                       const CoordinateSystem& cs,
+                       int6 bbox,
+                       std::size_t panel,
+                       const af::const_ref<ImgT, af::c_grid<3> >& image,
+                       const af::const_ref<ImgT, af::c_grid<3> >& bkgrd,
+                       const af::const_ref<uint8_t, af::c_grid<3> >& mask,
+                       uint8_t code) {
+        init(spec, cs, bbox, panel);
+        call(spec.detector()[panel], image, bkgrd, CodeMask(mask.begin(), code), mask);
+      }
+
       /** @returns The transformed profile */
       af::versa<FloatType, af::c_grid<3> > profile() const {
         return profile_;
@@ -232,6 +251,25 @@ namespace dials { namespace algorithms { namespace profile_model {
       }
 
     private:
+      /** A mask given as bools */
+      struct BoolMask {
+        const bool* m;
+        explicit BoolMask(const bool* m_) : m(m_) {}
+        bool operator()(std::size_t i) const {
+          return m[i];
+        }
+      };
+
+      /** A mask given as shoebox mask codes: all bits of code set */
+      struct CodeMask {
+        const uint8_t* m;
+        uint8_t code;
+        CodeMask(const uint8_t* m_, uint8_t c) : m(m_), code(c) {}
+        bool operator()(std::size_t i) const {
+          return (m[i] & code) == code;
+        }
+      };
+
       /** Initialise using a coordinate system struct */
       void init(const TransformSpec& spec,
                 const CoordinateSystem& cs,
@@ -315,7 +353,7 @@ namespace dials { namespace algorithms { namespace profile_model {
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
         gc_grid(panel, attenuation_length, gc_array);
 
-        map_pixels(panel, image, image, false, mask, gc_array);
+        map_pixels(panel, image, image, false, BoolMask(mask.begin()), gc_array);
       }
 
       /**
@@ -328,6 +366,15 @@ namespace dials { namespace algorithms { namespace profile_model {
                 const af::const_ref<FloatType, af::c_grid<3> >& image,
                 const af::const_ref<FloatType, af::c_grid<3> >& bkgrd,
                 const af::const_ref<bool, af::c_grid<3> >& mask) {
+        call(panel, image, bkgrd, BoolMask(mask.begin()), mask);
+      }
+
+      template <typename ImgT, typename MaskF, typename MaskRef>
+      void call(const Panel& panel,
+                const af::const_ref<ImgT, af::c_grid<3> >& image,
+                const af::const_ref<ImgT, af::c_grid<3> >& bkgrd,
+                const MaskF& maskf,
+                const MaskRef& mask) {
         // Check the input
         DIALS_ASSERT(image.accessor().all_eq(shoebox_size_));
         DIALS_ASSERT(image.accessor().all_eq(mask.accessor()));
@@ -365,7 +412,7 @@ namespace dials { namespace algorithms { namespace profile_model {
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
         gc_grid(panel, attenuation_length, gc_array);
 
-        map_pixels(panel, image, bkgrd, true, mask, gc_array);
+        map_pixels(panel, image, bkgrd, true, maskf, gc_array);
       }
 
       /**
@@ -382,11 +429,12 @@ namespace dials { namespace algorithms { namespace profile_model {
        * gets the same additions in the same order as before. A pixel with no
        * masked frame contributes nothing, so it is not clipped.
        */
+      template <typename ImgT, typename MaskF>
       void map_pixels(const Panel& panel,
-                      const af::const_ref<FloatType, af::c_grid<3> >& image,
-                      const af::const_ref<FloatType, af::c_grid<3> >& bkgrd,
+                      const af::const_ref<ImgT, af::c_grid<3> >& image,
+                      const af::const_ref<ImgT, af::c_grid<3> >& bkgrd,
                       bool with_bkgrd,
-                      const af::const_ref<bool, af::c_grid<3> >& mask,
+                      const MaskF& mask,
                       const af::versa<vec2<double>, af::c_grid<2> >& gc_array) {
         af::const_ref<FloatType, af::c_grid<2> > zfraction = zfraction_arr_.const_ref();
         const int nz = shoebox_size_[0];
@@ -418,11 +466,11 @@ namespace dials { namespace algorithms { namespace profile_model {
         for (int k = 0; k < nz; ++k) {
           const int kb = kk_begin[k];
           const int ke = kk_end[k];
-          const bool* mk = &mask(k, 0, 0);
-          const FloatType* ik = &image(k, 0, 0);
-          const FloatType* bk = with_bkgrd ? &bkgrd(k, 0, 0) : 0;
+          const std::size_t k0 = (std::size_t)k * npix;
+          const ImgT* ik = &image(k, 0, 0);
+          const ImgT* bk = with_bkgrd ? &bkgrd(k, 0, 0) : 0;
           for (std::size_t p = 0; p < npix; ++p) {
-            if (mk[p]) {
+            if (mask(k0 + p)) {
               any[p] = 1;
               FloatType* pzp = &pz[p * G];
               const FloatType ivalue = ik[p];
