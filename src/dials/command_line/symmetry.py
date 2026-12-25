@@ -232,8 +232,15 @@ def symmetry(experiments, reflection_tables, params=None):
         _, refls_for_sym = _reindex_experiments_reflections(
             experiments, refls_for_sym, best_space_group, cb_op_inp_best
         )
+        # exp48: the input tables are not used again, so reindex them in place
+        # (unless one is also in refls_for_sym) instead of deep copying them.
+        sym_ids = {id(t) for t in refls_for_sym}
         experiments, reflection_tables = _reindex_experiments_reflections(
-            experiments, reflection_tables, best_space_group, cb_op_inp_best
+            experiments,
+            reflection_tables,
+            best_space_group,
+            cb_op_inp_best,
+            in_place=not any(id(t) in sym_ids for t in reflection_tables),
         )
 
     elif params.laue_group is not None:
@@ -351,13 +358,19 @@ Using space group I 2 2 2, space group I 21 21 21 is equally likely.\n"""
         ScrewAxisObserver().generate_html_report(params.output.html)
 
 
-def _reindex_experiments_reflections(experiments, reflections, space_group, cb_op):
+def _reindex_experiments_reflections(
+    experiments, reflections, space_group, cb_op, in_place=False
+):
     """Reindex the input data."""
     reindexed_experiments = reindex_experiments(
         experiments, cb_op, space_group=space_group
     )
-    reindexed_reflections = flex.reflection_table()
     reflections = update_imageset_ids(experiments, reflections)
+    if in_place and len(reflections) == 1:
+        table = reflections[0]
+        table["miller_index"] = cb_op.apply(table["miller_index"])
+        return reindexed_experiments, [table]
+    reindexed_reflections = flex.reflection_table()
     for i in range(len(reindexed_experiments)):
         reindexed_refl = copy.deepcopy(reflections[i])
         reindexed_refl["miller_index"] = cb_op.apply(reindexed_refl["miller_index"])
