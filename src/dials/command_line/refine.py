@@ -579,6 +579,9 @@ def run_dials_refine(experiments, reflections, params):
 usage = "dials.refine [options] [param.phil] models.expt observations.refl"
 
 
+_ROW_COLUMN = "_exp48_refine_input_row"
+
+
 @dials.util.show_mail_handle_errors()
 def run(args=None, phil=working_phil, usage=usage, epilog=__doc__):
     """
@@ -632,6 +635,15 @@ def run(args=None, phil=working_phil, usage=usage, epilog=__doc__):
         if key not in reflections:
             sys.exit(msg.format(key))
 
+    # exp48: refinement does not use the shoeboxes, but every select of the
+    # table copied them (and in forked workers touched the parent's buffers).
+    # Refine without them and attach them to the output by input row.
+    shoeboxes = None
+    if "shoebox" in reflections and _ROW_COLUMN not in reflections:
+        shoeboxes = reflections["shoebox"]
+        del reflections["shoebox"]
+        reflections[_ROW_COLUMN] = flex.size_t_range(len(reflections))
+
     logger.info(dials_version())
 
     # Log the diff phil
@@ -647,6 +659,12 @@ def run(args=None, phil=working_phil, usage=usage, epilog=__doc__):
         )
     except (DialsRefineConfigError, DialsRefineRuntimeError) as e:
         sys.exit(str(e))
+
+    if shoeboxes is not None and _ROW_COLUMN in reflections:
+        rows = reflections[_ROW_COLUMN]
+        del reflections[_ROW_COLUMN]
+        reflections["shoebox"] = shoeboxes.select(rows)
+    del shoeboxes
 
     # For the usual case of refinement of one crystal, print that model for information
     crystals = experiments.crystals()
@@ -701,6 +719,8 @@ def run(args=None, phil=working_phil, usage=usage, epilog=__doc__):
             )
         else:
             matches = refiner.get_matches()
+            if _ROW_COLUMN in matches:
+                del matches[_ROW_COLUMN]
             logger.info(
                 "Saving matches (use for debugging purposes) to %s",
                 params.output.matches,
