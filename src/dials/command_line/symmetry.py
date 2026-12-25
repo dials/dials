@@ -366,10 +366,19 @@ def _reindex_experiments_reflections(
         experiments, cb_op, space_group=space_group
     )
     reflections = update_imageset_ids(experiments, reflections)
-    if in_place and len(reflections) == 1:
-        table = reflections[0]
-        table["miller_index"] = cb_op.apply(table["miller_index"])
-        return reindexed_experiments, [table]
+    if in_place:
+        if len(reflections) == 1:
+            table = reflections[0]
+            table["miller_index"] = cb_op.apply(table["miller_index"])
+            return reindexed_experiments, [table]
+        # several tables: reindex each in place, then one copy to join them
+        reindexed_reflections = flex.reflection_table()
+        for i in range(len(reindexed_experiments)):
+            table = reflections[i]
+            table["miller_index"] = cb_op.apply(table["miller_index"])
+            reindexed_reflections.extend(table)
+            reflections[i] = None
+        return reindexed_experiments, [reindexed_reflections]
     reindexed_reflections = flex.reflection_table()
     for i in range(len(reindexed_experiments)):
         reindexed_refl = copy.deepcopy(reflections[i])
