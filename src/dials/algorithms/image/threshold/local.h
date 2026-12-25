@@ -12,6 +12,7 @@
 #define DIALS_ALGORITHMS_IMAGE_THRESHOLD_LOCAL_H
 
 #include <algorithm>
+#include <limits>
 #include <cstring>
 #include <cmath>
 #include <vector>
@@ -1194,7 +1195,15 @@ namespace dials { namespace algorithms {
       }
       for (int j = 0; j < ysize; ++j) {
         int r_in = j + ky, r_out = j - ky - 1;
-        if (r_in < ysize && r_out >= 0) {
+        if (!std::numeric_limits<T>::is_integer) {
+          // Floating point values: running sums would carry rounding (a hot
+          // pixel leaves a residue in the sum of squares), so the columns are
+          // summed afresh from the window's rows for every row.
+          clear_columns();
+          for (int r = std::max(0, j - ky); r <= std::min(ysize - 1, j + ky); ++r) {
+            update_columns(&src[r * xsize], mk + r * xsize, xsize, pad, true, true);
+          }
+        } else if (r_in < ysize && r_out >= 0) {
           update_columns2(&src[r_in * xsize],
                           mk + r_in * xsize,
                           &src[r_out * xsize],
@@ -1416,7 +1425,16 @@ namespace dials { namespace algorithms {
         int r_in = j + ky, r_out = j - ky - 1;
         const unsigned char* saved =
           r_out >= 0 ? &ring_[(r_out % ring_rows_) * xsize] : NULL;
-        if (r_in < ysize && r_out >= 0) {
+        if (!std::numeric_limits<T>::is_integer) {
+          // Floating point values: summed afresh (see the dispersion pass).
+          // Rows above j are already overwritten; their masks are in the ring.
+          clear_columns();
+          for (int r = std::max(0, j - ky); r <= std::min(ysize - 1, j + ky); ++r) {
+            const unsigned char* rm =
+              r < j ? &ring_[(r % ring_rows_) * xsize] : dm + r * xsize;
+            update_columns(&src[r * xsize], rm, xsize, pad, true, false);
+          }
+        } else if (r_in < ysize && r_out >= 0) {
           update_columns2(&src[r_in * xsize],
                           dm + r_in * xsize,
                           &src[r_out * xsize],
