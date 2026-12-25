@@ -434,9 +434,10 @@ def _get_filter_selection(reflections):
 def _determine_inverse_partiality(reflections):
     inverse_partiality = flex.double(reflections.size(), 1.0)
     nonzero_partiality_sel = reflections["partiality"] > 0.0
-    good_refl = reflections.select(nonzero_partiality_sel)
+    # exp48: select the column, not the whole table
+    good_partiality = reflections["partiality"].select(nonzero_partiality_sel)
     inverse_partiality.set_selected(
-        nonzero_partiality_sel.iselection(), 1.0 / good_refl["partiality"]
+        nonzero_partiality_sel.iselection(), 1.0 / good_partiality
     )
     return inverse_partiality
 
