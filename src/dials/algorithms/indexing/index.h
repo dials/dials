@@ -41,11 +41,6 @@ namespace dials { namespace algorithms {
           crystal_ids_(reciprocal_space_points.size(), -1) {
       DIALS_ASSERT(reciprocal_space_points.size() == phi.size());
 
-      typedef std::pair<const cctbx::miller::index<>, const std::size_t> pair_t;
-      typedef std::multimap<cctbx::miller::index<>, std::size_t> map_t;
-
-      map_t hkl_to_rlp_map;
-
       std::vector<af::shared<cctbx::miller::index<> > > hkl_ints;
       std::vector<af::shared<double> > lengths_sq;
 
@@ -74,77 +69,48 @@ namespace dials { namespace algorithms {
       }
 
       // loop over all reflections and choose the best hkl (and consequently
-      // crystal) for each reflection
+      // crystal) for each reflection. exp48: no per-reflection allocations,
+      // and a sorted vector in place of the multimap (same order: by hkl,
+      // then by reflection, as the multimap keeps insertion order)
       double tolerance_sq = tolerance * tolerance;
+      std::vector<std::pair<cctbx::miller::index<>, std::size_t> > assigned;
+      assigned.reserve(reciprocal_space_points.size());
+      const int n_lattices = UB_matrices.size();
       for (int i_ref = 0; i_ref < reciprocal_space_points.size(); i_ref++) {
-        af::shared<double> n;
-        af::shared<cctbx::miller::index<> > potential_hkls;
-        for (int i_lattice = 0; i_lattice < UB_matrices.size(); i_lattice++) {
-          n.push_back(lengths_sq[i_lattice][i_ref]);
-          potential_hkls.push_back(hkl_ints[i_lattice][i_ref]);
+        if (n_lattices == 0) break;
+        int i_best_lattice = 0;
+        double best = lengths_sq[0][i_ref];
+        for (int i_lattice = 1; i_lattice < n_lattices; i_lattice++) {
+          if (lengths_sq[i_lattice][i_ref] < best) {
+            best = lengths_sq[i_lattice][i_ref];
+            i_best_lattice = i_lattice;
+          }
         }
-        int i_best_lattice = af::min_index(n.const_ref());
-        if (n[i_best_lattice] > tolerance_sq) {
+        if (best > tolerance_sq) {
           continue;
         }
-        cctbx::miller::index<> hkl = potential_hkls[i_best_lattice];
+        cctbx::miller::index<> hkl = hkl_ints[i_best_lattice][i_ref];
         if (hkl[0] == 0 && hkl[1] == 0 && hkl[2] == 0) {
           continue;
         }
         miller_indices_[i_ref] = hkl;
-        hkl_to_rlp_map.insert(pair_t(hkl, i_ref));
+        assigned.push_back(std::make_pair(hkl, (std::size_t)i_ref));
         crystal_ids_[i_ref] = i_best_lattice;
       }
+      std::sort(assigned.begin(), assigned.end());
 
-      cctbx::miller::index<> curr_hkl(0, 0, 0);
-      std::vector<std::size_t> i_same_hkl;
       // if more than one spot can be assigned the same miller index then
       // choose the closest one
-      for (map_t::iterator it = hkl_to_rlp_map.begin(); it != hkl_to_rlp_map.end();
-           it++) {
-        if (it->first == cctbx::miller::index<>(0, 0, 0)) {
-          continue;
+      std::size_t g0 = 0;
+      while (g0 < assigned.size()) {
+        std::size_t g1 = g0 + 1;
+        while (g1 < assigned.size() && assigned[g1].first == assigned[g0].first) {
+          ++g1;
         }
-        if (it->first != curr_hkl) {
-          if (i_same_hkl.size() > 1) {
-            for (int i = 0; i < i_same_hkl.size(); i++) {
-              const std::size_t i_ref = i_same_hkl[i];
-              for (int j = i + 1; j < i_same_hkl.size(); j++) {
-                const std::size_t j_ref = i_same_hkl[j];
-                int crystal_i = crystal_ids_[i_ref];
-                int crystal_j = crystal_ids_[j_ref];
-                if (crystal_i != crystal_j) {
-                  continue;
-                } else if (crystal_i == -1) {
-                  continue;
-                }
-                double phi_i = phi[i_ref];
-                double phi_j = phi[j_ref];
-                if (std::abs(phi_i - phi_j) > pi_4) {
-                  continue;
-                }
-                if (lengths_sq[crystal_j][j_ref] < lengths_sq[crystal_i][i_ref]) {
-                  miller_indices_[i_ref] = cctbx::miller::index<>(0, 0, 0);
-                  crystal_ids_[i_ref] = -1;
-                } else {
-                  miller_indices_[j_ref] = cctbx::miller::index<>(0, 0, 0);
-                  crystal_ids_[j_ref] = -1;
-                }
-              }
-            }
-          }
-          curr_hkl = it->first;
-          i_same_hkl.clear();
-        }
-        i_same_hkl.push_back(it->second);
-      }
-
-      // Now check the final group!
-      if (i_same_hkl.size() > 1) {
-        for (int i = 0; i < i_same_hkl.size(); i++) {
-          const std::size_t i_ref = i_same_hkl[i];
-          for (int j = i + 1; j < i_same_hkl.size(); j++) {
-            const std::size_t j_ref = i_same_hkl[j];
+        for (std::size_t i = g0; i + 1 < g1; i++) {
+          const std::size_t i_ref = assigned[i].second;
+          for (std::size_t j = i + 1; j < g1; j++) {
+            const std::size_t j_ref = assigned[j].second;
             int crystal_i = crystal_ids_[i_ref];
             int crystal_j = crystal_ids_[j_ref];
             if (crystal_i != crystal_j) {
@@ -166,6 +132,7 @@ namespace dials { namespace algorithms {
             }
           }
         }
+        g0 = g1;
       }
     }
 
