@@ -1044,57 +1044,70 @@ def merging_stats_from_scaled_array(
             "Dataset contains no equivalent reflections, merging statistics "
             "cannot be calculated."
         )
-    try:
-        result = ExtendedDatasetStatistics(
-            i_obs=scaled_miller_array,
-            n_bins=n_bins,
-            anomalous=False,
-            sigma_filtering=None,
-            eliminate_sys_absent=False,
-            use_internal_variance=use_internal_variance,
-            cc_one_half_significance_level=cc_one_half_significance_level,
-            additional_stats=additional_stats,
-            sigma_tau_stats=sigma_tau_stats,
-            variance_floor_fraction=variance_floor_fraction,
-        )
-    except (RuntimeError, Sorry) as e:
-        raise DialsMergingStatisticsError(
-            f"Error encountered during merging statistics calculation:\n{e}"
-        )
+    kwargs = {
+        "n_bins": n_bins,
+        "sigma_filtering": None,
+        "eliminate_sys_absent": False,
+        "use_internal_variance": use_internal_variance,
+        "cc_one_half_significance_level": cc_one_half_significance_level,
+        "additional_stats": additional_stats,
+        "sigma_tau_stats": sigma_tau_stats,
+        "variance_floor_fraction": variance_floor_fraction,
+    }
 
-    anom_result = None
-
-    if anomalous:
+    def anomalous_stats():
+        """(status, result): "unique" if there are no anomalous equivalents,
+        "error" with the exception if the calculation failed."""
         intensities_anom = scaled_miller_array.as_anomalous_array()
         intensities_anom = intensities_anom.map_to_asu().customized_copy(
             info=scaled_miller_array.info()
         )
         if intensities_anom.is_unique_set_under_symmetry():
+            return "unique", None
+        try:
+            return "ok", ExtendedDatasetStatistics(
+                i_obs=intensities_anom, anomalous=True, **kwargs
+            )
+        except (RuntimeError, Sorry) as e:
+            return "error", e
+
+    # exp48: the anomalous statistics take as long as the normal ones; compute
+    # them in a forked child at the same time (the result pickles to ~10 kB).
+    anom_future = None
+    if anomalous and scaled_miller_array.size() > 100000:
+        from dials.util.mp import ForkFuture
+
+        anom_future = ForkFuture(anomalous_stats)
+
+    try:
+        result = ExtendedDatasetStatistics(
+            i_obs=scaled_miller_array, anomalous=False, **kwargs
+        )
+    except (RuntimeError, Sorry) as e:
+        if anom_future is not None:
+            anom_future.wait()
+        raise DialsMergingStatisticsError(
+            f"Error encountered during merging statistics calculation:\n{e}"
+        )
+
+    anom_result = None
+    if anomalous:
+        status, value = (
+            anom_future.result() if anom_future is not None else anomalous_stats()
+        )
+        if status == "unique":
             logger.warning(
                 "Anomalous dataset contains no equivalent reflections, anomalous "
                 "merging statistics cannot be calculated."
             )
+        elif status == "error":
+            logger.warning(
+                "Error encountered during anomalous merging statistics "
+                "calculation:\n%s",
+                value,
+            )
         else:
-            try:
-                anom_result = ExtendedDatasetStatistics(
-                    i_obs=intensities_anom,
-                    n_bins=n_bins,
-                    anomalous=True,
-                    sigma_filtering=None,
-                    cc_one_half_significance_level=cc_one_half_significance_level,
-                    eliminate_sys_absent=False,
-                    use_internal_variance=use_internal_variance,
-                    additional_stats=additional_stats,
-                    sigma_tau_stats=sigma_tau_stats,
-                    variance_floor_fraction=variance_floor_fraction,
-                )
-            except (RuntimeError, Sorry) as e:
-                logger.warning(
-                    "Error encountered during anomalous merging statistics "
-                    "calculation:\n%s",
-                    e,
-                    exc_info=True,
-                )
+            anom_result = value
     return result, anom_result
 
 
