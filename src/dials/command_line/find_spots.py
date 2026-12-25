@@ -146,7 +146,10 @@ def do_spotfinding(
             if experiment.imageset is not imageset:
                 continue
             selected.set_selected(reflections["id"] == j, True)
-        ascii_plot = spot_counts_per_image_plot(reflections.select(selected))
+        # exp48: the plot only needs the centroids, so select just that column
+        plot_table = flex.reflection_table()
+        plot_table["xyzobs.px.value"] = reflections["xyzobs.px.value"].select(selected)
+        ascii_plot = spot_counts_per_image_plot(plot_table)
         if len(ascii_plot):
             logger.info("\nHistogram of per-image spot count for imageset %i:", i)
             logger.info(ascii_plot)

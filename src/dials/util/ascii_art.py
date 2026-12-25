@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 from dials.array_family import flex
+from dxtbx import flumpy
 
 
 def spot_counts_per_image_plot(reflections, **kwargs):
@@ -23,8 +26,8 @@ def flex_histogram(z, char="*", width=60, height=10):
     min_z = flex.min(z)
     max_z = flex.max(z)
 
-    epsilon = flex.double(n % 2 for n in range(len(z)))
-    epsilon = (epsilon / 2) - 0.25
+    # -0.25, +0.25 alternately (exp48: built in numpy, not a Python loop)
+    epsilon = flumpy.from_numpy(np.where(np.arange(len(z)) % 2 == 1, 0.25, -0.25))
     z += epsilon
 
     # image numbers to display on x-axis label
