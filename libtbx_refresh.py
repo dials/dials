@@ -335,7 +335,34 @@ for cmd in [
         script.write("}\n")
 
 
+def _write_runtime_dispatcher_include():
+    """exp48: every dispatcher sets OMP_WAIT_POLICY=PASSIVE unless the user set
+    it. libgomp reads it when first loaded, which in script mode happens on
+    the first cctbx import, before dials/__init__.py can set it (see
+    _tune_process_runtime there for the reasons)."""
+    import libtbx.load_env
+
+    path = os.path.join(
+        abs(libtbx.env.build_path), "dispatcher_include_dials_runtime.sh"
+    )
+    text = (
+        "# include at start\n"
+        'if [ -z "$DIALS_NO_RUNTIME_TUNING" ]; then\n'
+        '  export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"\n'
+        "fi\n"
+    )
+    try:
+        with open(path) as f:
+            if f.read() == text:
+                return
+    except OSError:
+        pass
+    with open(path, "w") as f:
+        f.write(text)
+
+
 # _install_package_setup("dials")
+_write_runtime_dispatcher_include()
 _install_setup_readonly_fallback("dials")
 _create_dials_env_script()
 _install_dials_autocompletion()
