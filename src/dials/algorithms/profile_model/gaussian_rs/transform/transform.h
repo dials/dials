@@ -258,6 +258,13 @@ namespace dials { namespace algorithms { namespace profile_model {
         bool operator()(std::size_t i) const {
           return m[i];
         }
+        // exp48: whether any of [i, i + n) is selected (vectorisable)
+        bool any(std::size_t i, std::size_t n) const {
+          const uint8_t* b = reinterpret_cast<const uint8_t*>(m + i);
+          uint8_t r = 0;
+          for (std::size_t q = 0; q < n; ++q) r |= b[q];
+          return r != 0;
+        }
       };
 
       /** A mask given as shoebox mask codes: all bits of code set */
@@ -267,6 +274,15 @@ namespace dials { namespace algorithms { namespace profile_model {
         CodeMask(const uint8_t* m_, uint8_t c) : m(m_), code(c) {}
         bool operator()(std::size_t i) const {
           return (m[i] & code) == code;
+        }
+        // exp48: whether any of [i, i + n) is selected (vectorisable)
+        bool any(std::size_t i, std::size_t n) const {
+          const uint8_t* b = m + i;
+          uint8_t r = 0;
+          for (std::size_t q = 0; q < n; ++q) {
+            r |= (uint8_t)((b[q] & code) == code);
+          }
+          return r != 0;
         }
       };
 
@@ -469,19 +485,25 @@ namespace dials { namespace algorithms { namespace profile_model {
           const std::size_t k0 = (std::size_t)k * npix;
           const ImgT* ik = &image(k, 0, 0);
           const ImgT* bk = with_bkgrd ? &bkgrd(k, 0, 0) : 0;
-          for (std::size_t p = 0; p < npix; ++p) {
-            if (mask(k0 + p)) {
-              any[p] = 1;
-              FloatType* pzp = &pz[p * G];
-              const FloatType ivalue = ik[p];
-              for (int kk = kb; kk < ke; ++kk) {
-                pzp[kk] += ivalue * zfraction(k, kk);
-              }
-              if (with_bkgrd) {
-                FloatType* bzp = &bz[p * G];
-                const FloatType bvalue = bk[p];
+          // exp48: rows of the frame with no selected pixel add nothing; skip
+          // them after a vectorised test (the order of additions is unchanged)
+          for (int j = 0; j < ny; ++j) {
+            const std::size_t row = (std::size_t)j * nx;
+            if (!mask.any(k0 + row, (std::size_t)nx)) continue;
+            for (std::size_t p = row; p < row + (std::size_t)nx; ++p) {
+              if (mask(k0 + p)) {
+                any[p] = 1;
+                FloatType* pzp = &pz[p * G];
+                const FloatType ivalue = ik[p];
                 for (int kk = kb; kk < ke; ++kk) {
-                  bzp[kk] += bvalue * zfraction(k, kk);
+                  pzp[kk] += ivalue * zfraction(k, kk);
+                }
+                if (with_bkgrd) {
+                  FloatType* bzp = &bz[p * G];
+                  const FloatType bvalue = bk[p];
+                  for (int kk = kb; kk < ke; ++kk) {
+                    bzp[kk] += bvalue * zfraction(k, kk);
+                  }
                 }
               }
             }
