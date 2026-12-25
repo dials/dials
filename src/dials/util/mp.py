@@ -223,6 +223,21 @@ if __name__ == "__main__":
     )
 
 
+_IN_FORKED_CHILD = False
+
+
+def in_forked_child():
+    """exp48: True in a worker that dials forked from the process that set up
+    the work (fork_parallel_map, the integrate persistent pool), so it may
+    send results that refer to objects the parent holds."""
+    return _IN_FORKED_CHILD
+
+
+def mark_forked_child():
+    global _IN_FORKED_CHILD
+    _IN_FORKED_CHILD = True
+
+
 def fork_parallel_map(func, iterable, nproc, callback=None, preserve_order=True):
     """exp48: map func over iterable with a fresh forked process per item and
     up to nproc items in flight; results are passed to callback (in item order
@@ -258,6 +273,7 @@ def fork_parallel_map(func, iterable, nproc, callback=None, preserve_order=True)
         if pid == 0:  # child
             status = 0
             try:
+                mark_forked_child()
                 os.close(r)
                 try:
                     out = ("ok", func(items[i]))

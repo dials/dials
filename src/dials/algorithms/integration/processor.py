@@ -18,6 +18,7 @@ from dxtbx.imageset import ImageSequence
 import dials.algorithms.integration
 import dials.util
 import dials.util.log
+import dials.util.mp
 from dials.array_family import flex
 from dials.model.data import make_image
 from dials.util import tabulate
@@ -225,6 +226,7 @@ def _execute_pool_task(index):
     # Tasks share one executor object, which a task mutates (e.g. the profile
     # modeller accumulates). A forked-per-task worker always started from the
     # parent's copy; give each task here a fresh copy of the parent's executor.
+    dials.util.mp.mark_forked_child()
     task = _POOL_TASKS[index]
     if _POOL_EXECUTOR is not None and getattr(task, "executor", None) is not None:
         proto, state = _POOL_EXECUTOR
