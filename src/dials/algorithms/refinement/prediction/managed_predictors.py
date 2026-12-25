@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from math import pi
 
+import numpy as np
+
+from dxtbx import flumpy
 from dxtbx.model import tof_helpers
 from scitbx.array_family import flex
 
@@ -140,26 +143,36 @@ class ScansExperimentsPredictor(ExperimentsPredictor):
         """Modify the calculated phi values so that they match the full rotation
         from zero taken from the the observations, rather than being modulo 2*pi."""
 
-        x_obs, y_obs, phi_obs = reflections["xyzobs.mm.value"].parts()
-        x_calc, y_calc, phi_calc = reflections["xyzcal.mm"].parts()
-        resid = phi_calc - (flex.fmod_positive(phi_obs, TWO_PI))
+        # exp48: numpy on (n, 3) views of the columns instead of parts() and
+        # rebuilt vec3 columns; no id selection for a single experiment
+        phi_obs = flumpy.to_numpy(reflections["xyzobs.mm.value"])[:, 2]
+        cal = flumpy.to_numpy(reflections["xyzcal.mm"])
+        resid = cal[:, 2] - np.mod(phi_obs, TWO_PI)
         # ensure this is the smaller of two possibilities
-        resid = flex.fmod_positive((resid + pi), TWO_PI) - pi
-        phi_calc = phi_obs + resid
-        reflections["xyzcal.mm"] = flex.vec3_double(x_calc, y_calc, phi_calc)
+        resid = np.mod(resid + pi, TWO_PI) - pi
+        cal[:, 2] = phi_obs + resid
+        phi_calc = flumpy.from_numpy(np.ascontiguousarray(cal[:, 2]))
 
         # Update xyzcal.px with the correct z_px values in keeping with above
-        x_px, y_px, z_px = reflections["xyzcal.px"].parts()
+        px = flumpy.to_numpy(reflections["xyzcal.px"])
+        single = len(self._experiments) == 1
         for iexp, e in enumerate(self._experiments):
-            isel = (reflections["id"] == iexp).iselection()
+            if single:
+                isel = None
+                phi = phi_calc
+            else:
+                isel = (reflections["id"] == iexp).iselection()
+                phi = phi_calc.select(isel)
             scan = e.scan
             if scan is not None:
-                z = scan.get_array_index_from_angle(phi_calc.select(isel), deg=False)
+                z = scan.get_array_index_from_angle(phi, deg=False)
             else:
                 # must be a still image, z centroid not meaningful
-                z = phi_calc.select(isel)
-            z_px.set_selected(isel, z)
-        reflections["xyzcal.px"] = flex.vec3_double(x_px, y_px, z_px)
+                z = phi
+            if single:
+                px[:, 2] = flumpy.to_numpy(z)
+            else:
+                px[flumpy.to_numpy(isel), 2] = flumpy.to_numpy(z)
 
         return reflections
 
