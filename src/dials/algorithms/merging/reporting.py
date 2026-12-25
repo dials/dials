@@ -138,6 +138,7 @@ def generate_json_data(data: dict[float, MergingStatisticsData]) -> dict:
             stats,
             run_xtriage_analysis=True,
             make_batch_plots=False,
+            make_anom_plots=False,  # exp48: removed below in any case
         )
         # remove unneeded items
         for i in ["batch_plots", "anom_plots", "image_range_tables"]:

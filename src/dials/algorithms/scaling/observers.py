@@ -507,7 +507,11 @@ def intensity_statistics_plots(scaled_miller_array, run_xtriage_analysis):
 
 
 def make_merging_stats_plots(
-    script, run_xtriage_analysis=False, make_batch_plots=True, make_stats_plots=True
+    script,
+    run_xtriage_analysis=False,
+    make_batch_plots=True,
+    make_stats_plots=True,
+    make_anom_plots=True,
 ):
     """Make merging stats plots for HTML report"""
     d = {
@@ -567,6 +571,8 @@ def make_merging_stats_plots(
         else:
             d_min = 0.0
         d["misc_plots"].update(ip["misc_plots"])
+        if not make_anom_plots:
+            return d
         intensities_anom = script.scaled_miller_array.as_anomalous_array()
         intensities_anom = intensities_anom.map_to_asu().customized_copy(
             info=script.scaled_miller_array.info()
