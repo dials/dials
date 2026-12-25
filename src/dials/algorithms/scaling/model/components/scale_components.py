@@ -438,6 +438,12 @@ class SHScaleComponent(ScaleComponentBase):
     @property
     def harmonic_values(self):
         """Return the matrix of harmonic coefficients for the internal data."""
+        if self._harmonic_values is None:
+            # exp48: memory mode makes these only when asked for
+            self._harmonic_values = [
+                [(c.select(n0) + c.select(n1)) / 2.0 for c in self.coefficients_list]
+                for n0, n1 in self._lookups
+            ]
         return self._harmonic_values
 
     @property
@@ -517,10 +523,7 @@ class SHScaleComponent(ScaleComponentBase):
         # calculate_harmonic_tables_from_selections computes them) now; the
         # sparse derivative matrix only when derivatives are asked for
         self._lookups = lookups
-        self._harmonic_values = [
-            [(c.select(n0) + c.select(n1)) / 2.0 for c in self.coefficients_list]
-            for n0, n1 in lookups
-        ]
+        self._harmonic_values = None
         self._matrices = [None] * len(lookups)
         self._n_refl = [n0.size() for n0, _ in lookups]
 
@@ -568,13 +571,13 @@ class SHScaleComponent(ScaleComponentBase):
         return abs_scale
 
     def _calculate_scales_and_derivatives_memorymode(self, block_id, derivatives=True):
-        abs_scale = flex.double(
-            self._harmonic_values[block_id][0].size(), 1.0
-        )  # Unity term
-        for i, arr in enumerate(
-            self._harmonic_values[block_id]
-        ):  # iterate over a list of arrays
-            abs_scale += arr * self._parameters[i]
+        # exp48: 1 + sum_i p_i (c_i[n0] + c_i[n1]) / 2 summed over the small
+        # coefficient tables first: 1 + (S[n0] + S[n1]) / 2, S = sum_i p_i c_i
+        n0, n1 = self._lookups[block_id]
+        S = flex.double(self.coefficients_list[0].size(), 0.0)
+        for i, c in enumerate(self.coefficients_list):
+            S += c * self._parameters[i]
+        abs_scale = (S.select(n0) + S.select(n1)) / 2.0 + 1.0
         if derivatives:
             if self._matrices[block_id] is None:
                 n0, n1 = self._lookups[block_id]
