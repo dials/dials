@@ -904,13 +904,24 @@ class Indexer:
         self, experiments, reflections, d_min=None, unindexed_reflections=None
     ):
         if d_min is not None:
+            # exp48: select from tables of just the columns used below, not
+            # the whole reflection tables
+            def slim(table):
+                result = flex.reflection_table()
+                for key in ("rlp", "id", "flags", "imageset_id"):
+                    if key in table:
+                        result[key] = table[key]
+                return result
+
             reciprocal_lattice_points = reflections["rlp"]
             d_spacings = 1 / reciprocal_lattice_points.norms()
-            reflections = reflections.select(d_spacings > d_min)
+            reflections = slim(reflections).select(d_spacings > d_min)
             if unindexed_reflections:
                 reciprocal_lattice_points = unindexed_reflections["rlp"]
                 d_spacings = 1 / reciprocal_lattice_points.norms()
-                unindexed_reflections = unindexed_reflections.select(d_spacings > d_min)
+                unindexed_reflections = slim(unindexed_reflections).select(
+                    d_spacings > d_min
+                )
 
         for i_expt, expt in enumerate(experiments):
             logger.info(
