@@ -147,9 +147,14 @@ class ScansExperimentsPredictor(ExperimentsPredictor):
         # rebuilt vec3 columns; no id selection for a single experiment
         phi_obs = flumpy.to_numpy(reflections["xyzobs.mm.value"])[:, 2]
         cal = flumpy.to_numpy(reflections["xyzcal.mm"])
-        resid = cal[:, 2] - np.mod(phi_obs, TWO_PI)
+        # exp48: x - 2pi floor(x / 2pi) instead of np.mod (fmod, 3x slower);
+        # equal to ~1e-13 rad
+        inv = 1.0 / TWO_PI
+        resid = cal[:, 2] - (phi_obs - TWO_PI * np.floor(phi_obs * inv))
         # ensure this is the smaller of two possibilities
-        resid = np.mod(resid + pi, TWO_PI) - pi
+        resid += pi
+        resid -= TWO_PI * np.floor(resid * inv)
+        resid -= pi
         cal[:, 2] = phi_obs + resid
         phi_calc = flumpy.from_numpy(np.ascontiguousarray(cal[:, 2]))
 
