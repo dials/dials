@@ -226,6 +226,78 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(ub.size() == panel.size());
       DIALS_ASSERT(ub.size() == entering.size());
       DIALS_ASSERT(!scan_.is_still());
+      // exp48: predicted in parallel into preallocated columns (as the
+      // scan-varying predictor). Scan values are read first; the detector
+      // panels are only used through const methods. If anything throws in
+      // the region, the serial code is rerun so the error is raised as before.
+      std::size_t n = h.size();
+      bool par = false;
+#if defined(_OPENMP)
+      par = n > 2000 && scitbx::omp_fork_safe();
+#endif
+      if (par) {
+        std::size_t np = detector_.size();
+        for (std::size_t i = 0; i < n; ++i) DIALS_ASSERT(panel[i] < np);
+        const vec2<double> osc = scan_.get_oscillation();
+        const double ir0 = scan_.get_image_range()[0];
+        std::vector<const Panel*> panels(np);
+        for (std::size_t k = 0; k < np; ++k) panels[k] = &detector_[k];
+        af::reflection_table table;
+        prediction_data p(table);
+        p.hkl.resize(n);
+        p.enter.resize(n);
+        p.panel.resize(n);
+        p.s1.resize(n);
+        p.xyz_px.resize(n);
+        p.xyz_mm.resize(n);
+        p.flags.resize(n);
+        miller_index* hkl = p.hkl.begin();
+        bool* enter = p.enter.begin();
+        std::size_t* pnl = p.panel.begin();
+        vec3<double>* s1 = p.s1.begin();
+        vec3<double>* xyz_px = p.xyz_px.begin();
+        vec3<double>* xyz_mm = p.xyz_mm.begin();
+        std::size_t* flags = p.flags.begin();
+        int failed = 0;
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) reduction(| : failed)
+#endif
+        for (long i = 0; i < (long)n; ++i) {
+          try {
+            hkl[i] = h[i];
+            enter[i] = entering[i];
+            pnl[i] = panel[i];
+            s1[i] = vec3<double>(0, 0, 0);
+            xyz_mm[i] = vec3<double>(0, 0, 0);
+            xyz_px[i] = vec3<double>(0, 0, 0);
+            flags[i] = 0;
+            af::small<Ray, 2> rays = predict_rays_(h[i], ub[i]);
+            for (std::size_t r = 0; r < rays.size(); ++r) {
+              if (rays[r].entering != entering[i]) continue;
+              s1[i] = rays[r].s1;
+              double frame = (ir0 + (rays[r].angle - osc[0]) / osc[1]) - 1;
+              Panel const& pn = *panels[panel[i]];
+              auto mm = pn.try_get_ray_intersection(rays[r].s1);
+              if (mm) {
+                vec2<double> px = pn.millimeter_to_pixel(*mm);
+                xyz_mm[i] = vec3<double>((*mm)[0], (*mm)[1], rays[r].angle);
+                xyz_px[i] = vec3<double>(px[0], px[1], frame);
+                flags[i] = af::Predicted;
+              } else {
+                xyz_mm[i] = vec3<double>(0, 0, rays[r].angle);
+                xyz_px[i] = vec3<double>(0, 0, frame);
+              }
+              break;
+            }
+          } catch (...) {
+            failed = 1;
+          }
+        }
+        if (!failed) {
+          DIALS_ASSERT(table.nrows() == n);
+          return table;
+        }
+      }
       af::reflection_table table;
       prediction_data predictions(table);
       for (std::size_t i = 0; i < h.size(); ++i) {
