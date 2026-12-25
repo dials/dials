@@ -340,6 +340,8 @@ class ForkFuture:
 
         self._fn = fn
         self._pid = None
+        self._done = False
+        self._value = None
         try:
             r, w = os.pipe()
             pid = os.fork()
@@ -361,6 +363,11 @@ class ForkFuture:
         self._pid, self._r = pid, r
         _pending_fork_futures.append(self)
 
+    def forked(self) -> bool:
+        """True if fn() is running in a child (False: it will run in this
+        process when result() is called)."""
+        return self._pid is not None
+
     def wait(self):
         """Wait for the child without using its result (no fallback)."""
         import os
@@ -369,26 +376,40 @@ class ForkFuture:
             return
         with os.fdopen(self._r, "rb") as f:
             f.read()
-        os.waitpid(self._pid, 0)
+        try:
+            os.waitpid(self._pid, 0)
+        except ChildProcessError:
+            pass
         self._pid = None
 
     def result(self):
+        """The result, collected once and then kept (so a later fork of this
+        process, which cannot wait for our child, sees it too)."""
         import os
         import pickle
 
+        if self._done:
+            return self._value
         if self._pid is None:
-            return self._fn()
-        with os.fdopen(self._r, "rb") as f:
-            data = f.read()
-        os.waitpid(self._pid, 0)
-        self._pid = None
-        try:
-            status, value = pickle.loads(data)
-        except Exception:
-            status, value = "err", "no result"
-        if status != "ok":
-            logger.debug("ForkFuture child failed (%s); running in process", value)
-            return self._fn()
+            value = self._fn()
+        else:
+            with os.fdopen(self._r, "rb") as f:
+                data = f.read()
+            try:
+                os.waitpid(self._pid, 0)
+            except ChildProcessError:
+                # a fork of the process that started the child (e.g. a report
+                # child reading its sibling's result); the starter reaps it
+                pass
+            self._pid = None
+            try:
+                status, value = pickle.loads(data)
+            except Exception:
+                status, value = "err", "no result"
+            if status != "ok":
+                logger.debug("ForkFuture child failed (%s); running in process", value)
+                value = self._fn()
+        self._done, self._value = True, value
         return value
 
 
