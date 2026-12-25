@@ -11,6 +11,8 @@
 #ifndef DIALS_MODEL_DATA_PIXEL_LIST_H
 #define DIALS_MODEL_DATA_PIXEL_LIST_H
 
+#include <cstring>
+#include <stdint.h>
 #include <scitbx/vec3.h>
 #include <scitbx/array_family/tiny_types.h>
 #include <dials/array_family/scitbx_shared_and_versa.h>
@@ -46,6 +48,45 @@ namespace dials { namespace model {
     af::shared<std::size_t> index_;
 
   public:
+  private:
+    /**
+     * Fill the value and index lists from the set pixels of a mask. The mask
+     * is usually sparse, so it is scanned eight bytes at a time.
+     */
+    template <typename T>
+    void init_from_mask(const T* image,
+                        const af::const_ref<bool, af::c_grid<2> >& mask) {
+      const unsigned char* m = reinterpret_cast<const unsigned char*>(mask.begin());
+      std::size_t n = mask.size();
+      std::size_t n8 = n - n % 8;
+      std::size_t num = 0;
+      for (std::size_t i = 0; i < n; ++i) num += m[i];
+      value_.resize(num);
+      index_.resize(num);
+      std::size_t j = 0;
+      for (std::size_t i = 0; i < n8; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, m + i, 8);
+        if (w == 0) continue;
+        for (std::size_t k = i; k < i + 8; ++k) {
+          if (m[k]) {
+            value_[j] = image[k];
+            index_[j] = k;
+            j++;
+          }
+        }
+      }
+      for (std::size_t k = n8; k < n; ++k) {
+        if (m[k]) {
+          value_[j] = image[k];
+          index_[j] = k;
+          j++;
+        }
+      }
+      DIALS_ASSERT(j == num);
+    }
+
+  public:
     /**
      * Initialise an empty list
      */
@@ -61,25 +102,9 @@ namespace dials { namespace model {
               const af::const_ref<int, af::c_grid<2> >& image,
               const af::const_ref<bool, af::c_grid<2> >& mask) {
       DIALS_ASSERT(image.accessor().all_eq(mask.accessor()));
-
       frame_ = frame;
       size_ = image.accessor();
-
-      std::size_t num = 0;
-      for (std::size_t i = 0; i < mask.size(); ++i) {
-        if (mask[i]) num++;
-      }
-
-      value_.resize(num);
-      index_.resize(num);
-
-      for (std::size_t i = 0, j = 0; i < mask.size(); ++i) {
-        if (mask[i]) {
-          value_[j] = image[i];
-          index_[j] = i;
-          j++;
-        }
-      }
+      init_from_mask(image.begin(), mask);
     }
 
     /**
@@ -92,25 +117,9 @@ namespace dials { namespace model {
               const af::const_ref<double, af::c_grid<2> >& image,
               const af::const_ref<bool, af::c_grid<2> >& mask) {
       DIALS_ASSERT(image.accessor().all_eq(mask.accessor()));
-
       frame_ = frame;
       size_ = image.accessor();
-
-      std::size_t num = 0;
-      for (std::size_t i = 0; i < mask.size(); ++i) {
-        if (mask[i]) num++;
-      }
-
-      value_.resize(num);
-      index_.resize(num);
-
-      for (std::size_t i = 0, j = 0; i < mask.size(); ++i) {
-        if (mask[i]) {
-          value_[j] = image[i];
-          index_[j] = i;
-          j++;
-        }
-      }
+      init_from_mask(image.begin(), mask);
     }
 
     /**
