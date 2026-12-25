@@ -32,7 +32,7 @@ from dials.algorithms.scaling.combine_intensities import (
 )
 from dials.algorithms.scaling.error_model.engine import run_error_model_refinement
 from dials.algorithms.scaling.error_model.error_model import extract_error_model_groups
-from dials.algorithms.scaling.Ih_table import IhTable
+from dials.algorithms.scaling.Ih_table import IhTable, map_indices_to_asu
 from dials.algorithms.scaling.outlier_rejection import (
     determine_Esq_outlier_index_arrays,
     determine_outlier_index_arrays,
@@ -420,13 +420,32 @@ class SingleScaler(ScalerBase):
         "partiality",
     )
 
-    def get_valid_reflections_for_Ih_table(self, remove_outliers=False):
+    def _asu_miller_index(self, anomalous):
+        """exp48: the asu indices of the whole reflection table for this
+        anomalous flag, mapped once (the Ih tables are rebuilt many times)"""
+        table = self._reflection_table
+        key = (bool(anomalous), id(table), table.size())
+        cache = self.__dict__.setdefault("_asu_cache", {})
+        if key not in cache:
+            for k in [k for k in cache if k[1:] != key[1:]]:
+                del cache[k]
+            cache[key] = map_indices_to_asu(
+                table["miller_index"],
+                self._experiment.crystal.get_space_group(),
+                anomalous,
+            )
+        return cache[key]
+
+    def get_valid_reflections_for_Ih_table(self, remove_outliers=False, anomalous=None):
         """The valid reflections, with only the columns an IhTable reads, so
-        that the selection does not copy the whole reflection table."""
+        that the selection does not copy the whole reflection table. With
+        anomalous (the IhTable's flag), the asu indices come from a cache."""
         slim = flex.reflection_table()
         for col in self._IH_TABLE_COLUMNS:
             if col in self.reflection_table:
                 slim[col] = self.reflection_table[col]
+        if anomalous is not None:
+            slim["asu_miller_index"] = self._asu_miller_index(anomalous)
         slim = slim.select(self.suitable_refl_for_scaling_sel)
         if remove_outliers:
             slim = slim.select(~self.outliers)
@@ -782,7 +801,9 @@ attempting to use all reflections for minimisation."""
     def _create_global_Ih_table(
         self, free_set_percentage=0, anomalous=False, remove_outliers=False
     ):
-        sel_reflections = self.get_valid_reflections_for_Ih_table(remove_outliers)
+        sel_reflections = self.get_valid_reflections_for_Ih_table(
+            remove_outliers, anomalous
+        )
         free_Ih_table = None
         global_Ih_table = IhTable(
             [sel_reflections],
@@ -1041,7 +1062,7 @@ class MultiScalerBase(ScalerBase):
 
     def _create_global_Ih_table(self, anomalous=False, remove_outliers=False):
         tables = [
-            s.get_valid_reflections_for_Ih_table(remove_outliers)
+            s.get_valid_reflections_for_Ih_table(remove_outliers, anomalous)
             for s in self.active_scalers
         ]
         free_set_percentage = 0.0
@@ -1502,7 +1523,10 @@ class MultiScalerBase(ScalerBase):
             error_model = scalers[0]._experiment.scaling_model.error_model
             if not error_model.params.minimisation:
                 continue
-            tables = [s.get_valid_reflections_for_Ih_table(True) for s in scalers]
+            tables = [
+                s.get_valid_reflections_for_Ih_table(True, anomalous=True)
+                for s in scalers
+            ]
             space_group = scalers[0].experiment.crystal.get_space_group()
             Ih_table = IhTable(
                 tables,
