@@ -13,6 +13,10 @@
 #define DIALS_ALGORITHMS_STATISTICS_CORRELATION_H
 
 #include <algorithm>
+#include <exception>
+#include <utility>
+#include <vector>
+#include <scitbx/omp_fork_guard.h>
 #include <dials/error.h>
 
 namespace dials { namespace algorithms {
@@ -38,14 +42,22 @@ namespace dials { namespace algorithms {
    */
   template <typename T>
   af::shared<T> rank(const af::const_ref<T> data) {
-    // Construct the indices
-    std::vector<std::size_t> index(data.size());
-    for (std::size_t i = 0; i < index.size(); ++i) {
-      index[i] = i;
+    // exp48: sort (value, index) pairs rather than indices through the data
+    // (cache friendly); the order among equal values does not matter, as
+    // tied values all get their average rank below
+    std::vector<std::pair<T, std::size_t> > pairs(data.size());
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+      pairs[i] = std::make_pair(data[i], i);
     }
-
-    // Sort by index
-    std::sort(index.begin(), index.end(), detail::sort_by_index<T>(data));
+    std::sort(pairs.begin(),
+              pairs.end(),
+              [](const std::pair<T, std::size_t>& x,
+                 const std::pair<T, std::size_t>& y) { return x.first < y.first; });
+    std::vector<std::size_t> index(pairs.size());
+    for (std::size_t i = 0; i < pairs.size(); ++i) {
+      index[i] = pairs[i].second;
+    }
+    std::vector<std::pair<T, std::size_t> >().swap(pairs);
 
     // Loop through
     af::shared<T> result(index.size());
@@ -80,9 +92,31 @@ namespace dials { namespace algorithms {
                                      const af::const_ref<T>& b) {
     DIALS_ASSERT(a.size() == b.size());
 
-    // Rank the two datasets
-    af::shared<T> ra = rank(a);
-    af::shared<T> rb = rank(b);
+    // Rank the two datasets (exp48: at the same time for large arrays)
+    af::shared<T> ra, rb;
+    std::exception_ptr ea, eb;
+    bool par = a.size() > 100000 && scitbx::omp_fork_safe();
+#pragma omp parallel sections num_threads(2) if (par)
+    {
+#pragma omp section
+      {
+        try {
+          ra = rank(a);
+        } catch (...) {
+          ea = std::current_exception();
+        }
+      }
+#pragma omp section
+      {
+        try {
+          rb = rank(b);
+        } catch (...) {
+          eb = std::current_exception();
+        }
+      }
+    }
+    if (ea) std::rethrow_exception(ea);
+    if (eb) std::rethrow_exception(eb);
 
     // The numerator
     T num = 0.0;
