@@ -410,6 +410,15 @@ class SingleScaler(ScalerBase):
         """All reflections not bad for scaling or user excluded."""
         return self.reflection_table.select(self.suitable_refl_for_scaling_sel)
 
+    def _get_valid_columns(self, columns):
+        """exp48: the valid reflections with only the given columns (those
+        present), so that the selection does not copy the whole table."""
+        slim = flex.reflection_table()
+        for col in columns:
+            if col in self.reflection_table:
+                slim[col] = self.reflection_table[col]
+        return slim.select(self.suitable_refl_for_scaling_sel)
+
     # exp48: the columns an IhTable reads (plus its additional "partiality")
     _IH_TABLE_COLUMNS = (
         "miller_index",
@@ -706,7 +715,10 @@ class SingleScaler(ScalerBase):
         ):
             # do the random reflection selection.
             block = self.global_Ih_table.Ih_table_blocks[0]
-            suitable_table = self.get_valid_reflections()
+            # exp48: just the columns the subset selection reads
+            suitable_table = self._get_valid_columns(
+                ("d", "Esq", "intensity", "partiality", "variance", "flags")
+            )
             presel = flumpy.to_numpy(
                 calculate_scaling_subset_ranges(
                     suitable_table, self.params, print_summary=True
@@ -787,8 +799,13 @@ attempting to use all reflections for minimisation."""
 
     def _create_Ih_table(self):
         """Create an Ih_table from the reflection table using the scaling selection."""
+        # exp48: only the columns an IhTable reads
         self._Ih_table = IhTable(
-            [self.get_reflections_for_model_minimisation()],
+            [
+                self.get_valid_reflections_for_Ih_table(
+                    anomalous=self.params.anomalous
+                ).select(self.scaling_selection)
+            ],
             self.experiment.crystal.get_space_group(),
             indices_lists=[self.scaling_selection.iselection()],
             nblocks=self.params.scaling_options.nproc,
