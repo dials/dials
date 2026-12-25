@@ -173,6 +173,45 @@ def filter_reflection_table(
     return reflection_table
 
 
+# exp48: the columns that filter_reflection_table and
+# filtered_arrays_from_experiments_reflections (including outlier rejection)
+# read
+_FILTER_COLUMNS = (
+    "flags",
+    "id",
+    "miller_index",
+    "d",
+    "partiality",
+    "partial_id",
+    "fractioncalc",
+    "lp",
+    "qe",
+    "dqe",
+    "inverse_scale_factor",
+    "inverse_scale_factor_variance",
+    "intensity.prf.value",
+    "intensity.prf.variance",
+    "intensity.sum.value",
+    "intensity.sum.variance",
+    "intensity.scale.value",
+    "intensity.scale.variance",
+    "original_index",
+    "batch",
+)
+
+
+def _slim_table_for_filtering(table):
+    """A table of the _FILTER_COLUMNS of table (sharing their data), with the
+    same experiment identifiers."""
+    slim = flex.reflection_table()
+    for k in _FILTER_COLUMNS:
+        if k in table:
+            slim[k] = table[k]
+    for k, v in table.experiment_identifiers():
+        slim.experiment_identifiers()[k] = v
+    return slim
+
+
 def filtered_arrays_from_experiments_reflections(
     experiments,
     reflections,
@@ -216,6 +255,9 @@ def filtered_arrays_from_experiments_reflections(
                 intensity_choice.append("profile")
                 intensity_to_use = "intensity.prf"
 
+        # exp48: each filtering step selects from the whole table; filter a
+        # table of only the columns the filters and the arrays below need
+        refl = _slim_table_for_filtering(refl)
         try:
             logger.info("Filtering reflections for dataset %s", idx)
             refl = filter_reflection_table(
