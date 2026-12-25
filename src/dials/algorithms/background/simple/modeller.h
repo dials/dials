@@ -151,20 +151,25 @@ namespace dials { namespace algorithms { namespace background {
       const af::const_ref<bool, af::c_grid<3> >& mask) const {
       DIALS_ASSERT(data.size() == mask.size());
 
-      // Welford's one-pass mean and variance calculation
-      double M = 0;
-      double S = 0;
+      // exp48: two-pass mean and variance (no division per pixel, unlike
+      // Welford's one-pass update; same values to rounding)
+      double sum = 0;
       std::size_t count = 0;
       for (std::size_t i = 0; i < data.size(); ++i) {
         if (mask[i]) {
           count++;
-          double x = data[i];
-          double oldM = M;
-          M = M + (x - M) / count;
-          S = S + (x - M) * (x - oldM);
+          sum += data[i];
         }
       }
       DIALS_ASSERT(count > 1);
+      double M = sum / count;
+      double S = 0;
+      for (std::size_t i = 0; i < data.size(); ++i) {
+        if (mask[i]) {
+          double d = data[i] - M;
+          S += d * d;
+        }
+      }
       // variance is S/(count-1), SEM^2 is variance/count
       return std::make_shared<Constant3dModel>(M, S / (count * count - count));
     }

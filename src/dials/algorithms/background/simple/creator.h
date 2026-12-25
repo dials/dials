@@ -12,6 +12,7 @@
 #define DIALS_ALGORITHMS_BACKGROUND_CREATOR_H
 
 #include <omptbx/omp_or_stubs.h>
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <dials/array_family/reflection_table.h>
@@ -181,31 +182,47 @@ namespace dials { namespace algorithms { namespace background {
       std::shared_ptr<Model> model =
         modeller_->create(data.const_ref(), bgmask.const_ref());
 
-      // Populate the background shoebox
-      double mse = 0.0;
-      double M = 0;
-      double S = 0;
-      std::size_t count = 0;
-      for (std::size_t k = 0; k < background.accessor()[0]; ++k) {
-        for (std::size_t j = 0; j < background.accessor()[1]; ++j) {
-          for (std::size_t i = 0; i < background.accessor()[2]; ++i) {
-            background(k, j, i) = model->value(k + 0.5, j + 0.5, i + 0.5);
-            if (bgmask(k, j, i)) {
-              // Accumulate mean and variance by Welford's one-pass algorithm
-              count++;
-              double x = data(k, j, i);
-              double oldM = M;
-              M = M + (x - M) / count;
-              S = S + (x - M) * (x - oldM);
-
-              // Also accumulate mean squared error of the background estimator
-              double residual = (background(k, j, i) - data(k, j, i));
-              mse += residual * residual;
+      // Populate the background shoebox. exp48: a constant model fills it
+      // directly instead of a virtual call per pixel
+      const Constant3dModel* constant =
+        dynamic_cast<const Constant3dModel*>(model.get());
+      if (constant) {
+        std::fill(background.begin(),
+                  background.end(),
+                  (FloatType)constant->value(0.5, 0.5, 0.5));
+      } else {
+        for (std::size_t k = 0; k < background.accessor()[0]; ++k) {
+          for (std::size_t j = 0; j < background.accessor()[1]; ++j) {
+            for (std::size_t i = 0; i < background.accessor()[2]; ++i) {
+              background(k, j, i) = model->value(k + 0.5, j + 0.5, i + 0.5);
             }
           }
         }
       }
+
+      // Mean and variance of the background pixels (exp48: two passes, no
+      // division per pixel, in place of Welford's update) and the mean squared
+      // error of the background estimator
+      double sum = 0;
+      std::size_t count = 0;
+      for (std::size_t i = 0; i < bgmask.size(); ++i) {
+        if (bgmask[i]) {
+          count++;
+          sum += data[i];
+        }
+      }
       DIALS_ASSERT(count >= min_pixels_);
+      double M = count > 0 ? sum / count : 0;
+      double S = 0;
+      double mse = 0.0;
+      for (std::size_t i = 0; i < bgmask.size(); ++i) {
+        if (bgmask[i]) {
+          double d = data[i] - M;
+          S += d * d;
+          double residual = (background[i] - data[i]);
+          mse += residual * residual;
+        }
+      }
       double mean = M;
       double var = S / (count - 1);
       DIALS_ASSERT(mean >= 0);
