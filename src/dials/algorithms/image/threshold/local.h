@@ -1045,7 +1045,7 @@ namespace dials { namespace algorithms {
                          const af::const_ref<bool, af::c_grid<2> >& mask,
                          bool with_y = true) {
       // Largest value to consider
-      const T BIG = (1 << 24);  // About 16m counts
+      const double BIG = (1 << 24);  // About 16m counts
 
       // Get the size of the image
       std::size_t xsize = src.accessor()[1];
@@ -1055,14 +1055,14 @@ namespace dials { namespace algorithms {
       // This row's running sums, then add the previous row of the table
       // (vectorises); the final pass does not need the sum of squares
       double* __restrict om = row_m(row);
-      T* __restrict ox = row_x<T>(row);
-      T* __restrict oy = row_y<T>(row);
+      double* __restrict ox = row_x<double>(row);
+      double* __restrict oy = row_y<double>(row);
       double m = 0;
-      T x = 0;
-      T y = 0;
+      double x = 0;
+      double y = 0;
       if (with_y) {
         for (std::size_t i = 0; i < xsize; ++i) {
-          T v = s[i];
+          double v = s[i];
           int mm = (mk[i] && v < BIG) ? 1 : 0;
           m += mm;
           x += mm * v;
@@ -1073,7 +1073,7 @@ namespace dials { namespace algorithms {
         }
       } else {
         for (std::size_t i = 0; i < xsize; ++i) {
-          T v = s[i];
+          double v = s[i];
           int mm = (mk[i] && v < BIG) ? 1 : 0;
           m += mm;
           x += mm * v;
@@ -1083,8 +1083,8 @@ namespace dials { namespace algorithms {
       }
       if (row > 0) {
         const double* __restrict pm = row_m(row - 1);
-        const T* __restrict px = row_x<T>(row - 1);
-        const T* __restrict py = row_y<T>(row - 1);
+        const double* __restrict px = row_x<double>(row - 1);
+        const double* __restrict py = row_y<double>(row - 1);
         for (std::size_t i = 0; i < xsize; ++i) {
           om[i] = pm[i] + om[i];
           ox[i] = px[i] + ox[i];
@@ -1114,11 +1114,11 @@ namespace dials { namespace algorithms {
       int i0 = i - kx - 1, i1 = i + kx;
       i1 = i1 < (int)xsize ? i1 : xsize - 1;
       const double* m0 = j0 >= 0 ? row_m(j0) : NULL;
-      const T* x0 = j0 >= 0 ? row_x<T>(j0) : NULL;
-      const T* y0 = j0 >= 0 ? row_y<T>(j0) : NULL;
+      const double* x0 = j0 >= 0 ? row_x<double>(j0) : NULL;
+      const double* y0 = j0 >= 0 ? row_y<double>(j0) : NULL;
       const double* m1 = row_m(j1);
-      const T* x1 = row_x<T>(j1);
-      const T* y1 = row_y<T>(j1);
+      const double* x1 = row_x<double>(j1);
+      const double* y1 = row_y<double>(j1);
       m = 0;
       x = 0;
       y = 0;
@@ -1204,17 +1204,17 @@ namespace dials { namespace algorithms {
             continue;
           }
           double m, x, y;
-          window_sums<T>(i, j0, j1, kx, xsize, m, x, y);
+          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
           drow[i] = dispersion_pixel(mrow[i], m, x, y);
         }
         if (a1 <= a0) continue;
         // Interior: the same sums and test, branch free
         const double* __restrict m0 = row_m(j0);
-        const T* __restrict x0 = row_x<T>(j0);
-        const T* __restrict y0 = row_y<T>(j0);
+        const double* __restrict x0 = row_x<double>(j0);
+        const double* __restrict y0 = row_y<double>(j0);
         const double* __restrict m1 = row_m(j1);
-        const T* __restrict x1 = row_x<T>(j1);
-        const T* __restrict y1 = row_y<T>(j1);
+        const double* __restrict x1 = row_x<double>(j1);
+        const double* __restrict y1 = row_y<double>(j1);
         const int o0 = -kx - 1, o1 = kx;
         // all-double arithmetic first (vectorises), then the bool output
         double* __restrict t = &scratch_[0];
@@ -1261,7 +1261,7 @@ namespace dials { namespace algorithms {
         }
         for (std::size_t i = 0; i < xsize; ++i, ++k) {
           double m, x, y;
-          window_sums<T>(i, j0, j1, kx, xsize, m, x, y);
+          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
           dst[k] = false;
           if (!mask[k]) {
             dst[k] = true;
@@ -1471,15 +1471,15 @@ namespace dials { namespace algorithms {
             continue;
           }
           double m, x, y;
-          window_sums<T>(i, j0, j1, kx, xsize, m, x, y);
+          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
           drow[i] =
             final_pixel<T>(mrow[i], drow[i], srow[i], m, x, grow ? grow[i] : 1.0);
         }
         if (a1 <= a0) continue;
         const double* __restrict m0 = row_m(j0);
-        const T* __restrict x0 = row_x<T>(j0);
+        const double* __restrict x0 = row_x<double>(j0);
         const double* __restrict m1 = row_m(j1);
-        const T* __restrict x1 = row_x<T>(j1);
+        const double* __restrict x1 = row_x<double>(j1);
         const int o0 = -kx - 1, o1 = kx;
         // all-double arithmetic first (vectorises), then the bool output
         double* __restrict t = &scratch_[0];

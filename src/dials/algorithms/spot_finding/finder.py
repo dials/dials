@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import pickle
 from collections import defaultdict
 from copy import deepcopy
@@ -62,6 +63,37 @@ class ExtractPixelsFromImage:
             detector = self.imageset.get_detector()
             assert len(self.mask) == len(detector)
 
+    def _use_raw_data(self):
+        """
+        Whether the raw image data can be passed to the threshold function in
+        place of the corrected data: the threshold must accept integer images
+        and the imageset must apply no gain or pedestal (as decided in
+        ImageSet::get_corrected_data).
+        """
+        use = getattr(self, "_raw_data_ok", None)
+        if use is not None:
+            return use
+        use = False
+        if getattr(
+            self.threshold_function, "accepts_integer_images", False
+        ) and not os.environ.get("EXP48_NO_RAW_SPOTFINDING"):
+            try:
+                lookup = self.imageset.external_lookup
+                no_maps = (
+                    lookup.gain.data is None or lookup.gain.data.empty()
+                ) and (lookup.pedestal.data is None or lookup.pedestal.data.empty())
+                detector = self.imageset.get_detector()
+                gains = [p.get_gain() for p in detector]
+                use_gain = all(g > 0 for g in gains) and any(
+                    abs(g - 1.0) > 1e-7 for g in gains
+                )
+                use_pedestal = any(abs(p.get_pedestal()) > 1e-7 for p in detector)
+                use = no_maps and not use_gain and not use_pedestal
+            except Exception:
+                use = False
+        self._raw_data_ok = use
+        return use
+
     def __call__(self, index):
         """
         Extract strong pixels from an image
@@ -80,8 +112,13 @@ class ExtractPixelsFromImage:
         # Create the list of pixel lists
         pixel_list = []
 
-        # Get the image and mask
-        image = self.imageset.get_corrected_data(index)
+        # Get the image and mask. exp48: a threshold that accepts integer
+        # images gets the raw data when it equals the corrected data (no gain
+        # or pedestal), skipping the conversion of every pixel to double.
+        if self._use_raw_data():
+            image = self.imageset.get_raw_data(index)
+        else:
+            image = self.imageset.get_corrected_data(index)
         mask = self.imageset.get_mask(index)
 
         # Set the mask
@@ -130,7 +167,9 @@ class ExtractPixelsFromImage:
 
             # Get average background
             if self.compute_mean_background:
-                background = im.as_1d().select((mk & ~threshold_mask).as_1d())
+                background = (
+                    im.as_1d().select((mk & ~threshold_mask).as_1d()).as_double()
+                )
                 average_background += flex.mean(background)
 
             # Add to the spot count

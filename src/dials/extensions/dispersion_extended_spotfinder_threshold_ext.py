@@ -24,6 +24,9 @@ class DispersionExtendedSpotFinderThresholdExt:
     def phil():
         return None
 
+    # exp48: the algorithm takes integer images as well as double
+    accepts_integer_images = True
+
     def __init__(self, params):
         """
         Initialise the algorithm.
@@ -31,6 +34,7 @@ class DispersionExtendedSpotFinderThresholdExt:
         :param params: The input parameters
         """
         self.params = params
+        self._algorithm = None
 
     def compute_threshold(self, image, mask, **kwargs):
         r"""
@@ -44,6 +48,8 @@ class DispersionExtendedSpotFinderThresholdExt:
 
         params = self.params
         if params.spotfinder.threshold.dispersion.global_threshold is libtbx.Auto:
+            if not isinstance(image, flex.double):
+                image = image.as_double()
             params.spotfinder.threshold.dispersion.global_threshold = int(
                 estimate_global_threshold(image, mask)
             )
@@ -52,6 +58,9 @@ class DispersionExtendedSpotFinderThresholdExt:
                 params.spotfinder.threshold.dispersion.global_threshold,
             )
 
+        # exp48: build the strategy (and its C++ algorithm) once, not per image
+        if getattr(self, "_algorithm", None) is not None:
+            return self._algorithm(image, mask)
         self._algorithm = DispersionExtendedThresholdStrategy(
             kernel_size=params.spotfinder.threshold.dispersion.kernel_size,
             gain=params.spotfinder.threshold.dispersion.gain,
