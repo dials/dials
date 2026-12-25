@@ -23,6 +23,7 @@ from dials.util.normalisation import quasi_normalisation
 from dials_scaling_ext import (
     determine_outlier_indices,
     limit_outlier_weights,
+    limit_outlier_weights_csc,
     normdev_outlier_rejection,
 )
 
@@ -164,6 +165,28 @@ def determine_outlier_index_arrays(Ih_table, method="standard", zmax=6.0, target
     return outlier_index_arrays
 
 
+
+def _limit_outlier_weights(block):
+    """exp48: limit_outlier_weights on the block's CSC h_index matrix, without
+    building the scitbx sparse matrix."""
+    # a flex copy of the weights: passing a numpy array converts it element
+    # by element
+    weights = block.weights
+    if isinstance(weights, np.ndarray):
+        weights = flumpy.from_numpy(np.array(weights, dtype=np.float64))
+    else:
+        weights = copy.deepcopy(weights)
+    csc = getattr(block, "_csc_h_index_matrix", None)
+    if csc is None:
+        return limit_outlier_weights(weights, block.h_index_matrix)
+    if csc.format != "csc":  # a selected block's matrix may be CSR
+        csc = csc.tocsc()
+    return limit_outlier_weights_csc(
+        weights,
+        flumpy.from_numpy(np.ascontiguousarray(csc.indptr, dtype=np.uint64)),
+        flumpy.from_numpy(np.ascontiguousarray(csc.indices, dtype=np.uint64)),
+    )
+
 class OutlierRejectionBase:
     """
     Base class for outlier rejection algorithms using an IhTable datastructure.
@@ -300,10 +323,7 @@ class SimpleNormDevOutlierRejection(OutlierRejectionBase):
     def __init__(self, Ih_table, zmax):
         super().__init__(Ih_table, zmax)
         self.weights = flumpy.to_numpy(
-            limit_outlier_weights(
-                copy.deepcopy(self._Ih_table_block.weights),
-                self._Ih_table_block.h_index_matrix,
-            )
+            _limit_outlier_weights(self._Ih_table_block)
         )
 
     def _do_outlier_rejection(self):
@@ -353,10 +373,7 @@ class NormDevOutlierRejection(OutlierRejectionBase):
     def __init__(self, Ih_table, zmax):
         super().__init__(Ih_table, zmax)
         self.weights = flumpy.to_numpy(
-            limit_outlier_weights(
-                copy.deepcopy(self._Ih_table_block.weights),
-                self._Ih_table_block.h_index_matrix,
-            )
+            _limit_outlier_weights(self._Ih_table_block)
         )
 
     def _do_outlier_rejection(self):

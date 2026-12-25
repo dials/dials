@@ -130,26 +130,18 @@ scitbx::sparse::matrix<double> elementwise_square(scitbx::sparse::matrix<double>
   return result;
 }
 
-scitbx::af::shared<double> limit_outlier_weights(
-  scitbx::af::shared<double> weights,
-  scitbx::sparse::matrix<double> h_index_mat) {
-  // exp48: groups gathered serially into CSR form, then each group's median
-  // (exact, same value as median_functor) and cap applied in parallel. Each
-  // reflection belongs to one group, so groups write disjoint weights.
-  long n_groups = h_index_mat.n_cols();
-  std::vector<std::size_t> offsets(n_groups + 1, 0);
-  std::vector<std::size_t> members;
-  members.reserve(weights.size());
-  for (long i = 0; i < n_groups; ++i) {
-    const col_type column = h_index_mat.col(i);
-    for (col_type::const_iterator it = column.begin(); it != column.end(); ++it) {
-      std::size_t r = it.index();
-      DIALS_ASSERT(r < weights.size());
-      members.push_back(r);
-    }
-    offsets[i + 1] = members.size();
-  }
-  double* w = weights.begin();
+/**
+ * exp48: cap each group's weights at ten times the group median, the groups
+ * given in CSR form (members[offsets[i]:offsets[i+1]] are group i). Each
+ * group's median is exact (the same value as median_functor) and the groups
+ * are done in parallel; each reflection belongs to one group, so groups write
+ * disjoint weights.
+ */
+inline void limit_outlier_weights_groups(double* w,
+                                         std::size_t n_weights,
+                                         const std::size_t* offsets,
+                                         const std::size_t* members,
+                                         long n_groups) {
 #if defined(_OPENMP)
   bool par = n_groups > 1000 && scitbx::omp_fork_safe();
 #pragma omp parallel if (par)
@@ -184,6 +176,47 @@ scitbx::af::shared<double> limit_outlier_weights(
       }
     }
   }
+}
+
+scitbx::af::shared<double> limit_outlier_weights(
+  scitbx::af::shared<double> weights,
+  scitbx::sparse::matrix<double> h_index_mat) {
+  // exp48: groups gathered serially into CSR form, then capped in parallel
+  long n_groups = h_index_mat.n_cols();
+  std::vector<std::size_t> offsets(n_groups + 1, 0);
+  std::vector<std::size_t> members;
+  members.reserve(weights.size());
+  for (long i = 0; i < n_groups; ++i) {
+    const col_type column = h_index_mat.col(i);
+    for (col_type::const_iterator it = column.begin(); it != column.end(); ++it) {
+      std::size_t r = it.index();
+      DIALS_ASSERT(r < weights.size());
+      members.push_back(r);
+    }
+    offsets[i + 1] = members.size();
+  }
+  limit_outlier_weights_groups(
+    weights.begin(), weights.size(), &offsets[0], members.data(), n_groups);
+  return weights;
+}
+
+/**
+ * exp48: limit_outlier_weights with the groups given as the column pointers
+ * and row indices of the CSC n_refl x n_groups h_index matrix, so that no
+ * scitbx sparse matrix has to be built (or copied) for it.
+ */
+scitbx::af::shared<double> limit_outlier_weights_csc(
+  scitbx::af::shared<double> weights,
+  scitbx::af::const_ref<std::size_t> indptr,
+  scitbx::af::const_ref<std::size_t> indices) {
+  DIALS_ASSERT(indptr.size() >= 1);
+  long n_groups = (long)indptr.size() - 1;
+  DIALS_ASSERT(indptr[n_groups] == indices.size());
+  for (std::size_t k = 0; k < indices.size(); ++k) {
+    DIALS_ASSERT(indices[k] < weights.size());
+  }
+  limit_outlier_weights_groups(
+    weights.begin(), weights.size(), indptr.begin(), indices.begin(), n_groups);
   return weights;
 }
 

@@ -83,6 +83,9 @@ namespace dials_scaling { namespace boost_python {
     def("limit_outlier_weights",
         &limit_outlier_weights,
         (arg("weights"), arg("h_index_mat")));
+    def("limit_outlier_weights_csc",
+        &limit_outlier_weights_csc,
+        (arg("weights"), arg("indptr"), arg("indices")));
   }
 
   void export_calc_lookup_index() {
