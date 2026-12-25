@@ -65,6 +65,15 @@ logger = logging.getLogger("dials")
 
 
 def assert_is_json_serialisable(thing, name, path=None):
+    # exp48: one C-accelerated dumps of the whole structure first; walk it
+    # element by element (for the error message) only if that fails. The walk
+    # took 3.8 s on the 6NKQ scaling report.
+    if path is None:
+        try:
+            json.dumps(thing)
+            return
+        except (TypeError, ValueError):
+            pass
     path = path or []
     if isinstance(thing, list):
         for n, element in enumerate(thing):
