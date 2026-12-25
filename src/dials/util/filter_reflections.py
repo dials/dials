@@ -72,8 +72,13 @@ def filter_reflection_table_selection(
     """Return the selection mask for filtering."""
     reflection_table["original_index"] = flex.size_t_range(0, reflection_table.size())
     sel = flex.bool(reflection_table.size(), False)
+    # exp48: filter a table of only the columns the filters read (each step
+    # selects from the whole table)
     filtered_table = filter_reflection_table(
-        reflection_table, intensity_choice, *args, **kwargs
+        _slim_table_for_filtering(reflection_table),
+        intensity_choice,
+        *args,
+        **kwargs,
     )
     sel.set_selected(filtered_table["original_index"], True)
     return sel
