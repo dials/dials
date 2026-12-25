@@ -8,7 +8,10 @@ from __future__ import annotations
 import copy
 import logging
 
+import numpy as np
+
 import iotbx.phil
+from dxtbx import flumpy
 from dxtbx.util import ersatz_uuid4
 
 from dials.array_family import flex
@@ -160,6 +163,26 @@ def renumber_table_id_columns(reflection_tables):
     return reflection_tables
 
 
+def _split_by_experiment_id_skipping_unindexed(refl_table):
+    """split_by_experiment_id for a table with id = -1 rows, which are left out."""
+    ids = flumpy.to_numpy(refl_table["id"])
+    order = np.argsort(ids, kind="stable")
+    sorted_ids = ids[order]
+    identifiers = refl_table.experiment_identifiers()
+    result = []
+    for id_ in np.unique(sorted_ids):
+        if id_ < 0:
+            continue
+        lo, hi = np.searchsorted(sorted_ids, [id_, id_ + 1])
+        table = refl_table.select(
+            flumpy.from_numpy(np.ascontiguousarray(order[lo:hi], dtype=np.uint64))
+        )
+        if int(id_) in identifiers:
+            table.experiment_identifiers()[int(id_)] = identifiers[int(id_)]
+        result.append(table)
+    return result
+
+
 def parse_multiple_datasets(reflections):
     """
     Split a list of multi-dataset reflection tables, selecting on id
@@ -188,8 +211,12 @@ def parse_multiple_datasets(reflections):
             # FIXME fix split_by_experiment_id so that don't need to filter
             # unindxeded reflections here to get rid of id = -1
             if -1 in refl_table["id"]:
-                refl_table = refl_table.select(refl_table["id"] != -1)
-            result = refl_table.split_by_experiment_id()
+                # exp48: select each dataset's rows straight from the input
+                # (stable order, as split_by_experiment_id) rather than
+                # copying the whole table without the id = -1 rows first
+                result = _split_by_experiment_id_skipping_unindexed(refl_table)
+            else:
+                result = refl_table.split_by_experiment_id()
             single_reflection_tables.extend(result)
         else:
             single_reflection_tables.append(refl_table)

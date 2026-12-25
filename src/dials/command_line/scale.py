@@ -223,6 +223,8 @@ def run(args: list[str] = None, phil: phil.scope = phil_scope) -> None:
     reflections, experiments = reflections_and_experiments_from_files(
         params.input.reflections, params.input.experiments
     )
+    # exp48: the parser's references to the input tables are no longer needed
+    params.input.reflections = []
 
     log.config(verbosity=options.verbose, logfile=params.output.log)
     logger.info(dials_version())

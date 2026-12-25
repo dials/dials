@@ -97,7 +97,12 @@ def prepare_input(params, experiments, reflections):
         "Checking for the existence of a reflection table \n"
         "containing multiple datasets \n"
     )
-    reflections = parse_multiple_datasets(reflections)
+    split_reflections = parse_multiple_datasets(reflections)
+    if isinstance(reflections, list):
+        # exp48: replace the caller's tables in place, so that an input table
+        # that was split is not kept alive alongside its parts
+        reflections[:] = split_reflections
+    reflections = split_reflections
     logger.info(
         "Found %s reflection tables & %s experiments in total.",
         len(reflections),
