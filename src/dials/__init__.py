@@ -38,10 +38,13 @@ def _tune_process_runtime():
         import ctypes
 
         libc = ctypes.CDLL(None)
-        # (mallopt parameter, value, glibc env var that overrides it)
+        # (mallopt parameter, value, glibc env var that overrides it). The
+        # values are C ints. Trim threshold 0: give freed heap top back at
+        # once, so forked workers do not copy-on-write a retained parent heap
+        # (6NKQ integrate: 127M minor faults vs 296M with no trimming).
         for param, value, env in (
             (-4, 0, "MALLOC_MMAP_MAX_"),
-            (-1, 4 << 30, "MALLOC_TRIM_THRESHOLD_"),
+            (-1, 0, "MALLOC_TRIM_THRESHOLD_"),
             (-2, 64 << 20, "MALLOC_TOP_PAD_"),
         ):
             if env not in _os.environ:
