@@ -1,6 +1,44 @@
 from __future__ import annotations
 
 import math
+import os
+
+
+def _nn_sq_distances(query, AnnAdaptor):
+    """
+    Squared distance from each point to its nearest other point (ANN as built
+    in cctbx excludes zero-distance matches). exp48: a scipy KD tree queried
+    on the available cores; EXP48_ANN_NN=1 uses ANN.
+    """
+    from scitbx.array_family import flex
+
+    try:
+        workers = len(os.sched_getaffinity(0))
+    except AttributeError:
+        workers = os.cpu_count() or 1
+    # on one or two cores ANN is faster
+    if workers >= 4 and not os.environ.get("EXP48_ANN_NN"):
+        try:
+            import numpy as np
+            from scipy.spatial import cKDTree
+
+            pts = query.as_numpy_array().reshape(-1, 3)
+            if len(pts) >= 2:
+                k = min(4, len(pts))
+                d, _ = cKDTree(pts).query(pts, k=k, workers=workers)
+                d = d.reshape(len(pts), k)
+                # first non-zero distance per point (skips itself/duplicates)
+                nz = d > 0
+                first = np.argmax(nz, axis=1)
+                ok = nz[np.arange(len(pts)), first]
+                if ok.all():
+                    r = d[np.arange(len(pts)), first]
+                    return flex.double(r * r)
+        except ImportError:
+            pass
+    IS_adapt = AnnAdaptor(data=query, dim=3, k=1)
+    IS_adapt.query(query)
+    return IS_adapt.distances
 
 
 class NeighborAnalysis:
@@ -65,10 +103,7 @@ class NeighborAnalysis:
                     if query.size() == 0:
                         continue
 
-                    IS_adapt = AnnAdaptor(data=query, dim=3, k=1)
-                    IS_adapt.query(query)
-
-                    direct.extend(1 / flex.sqrt(IS_adapt.distances))
+                    direct.extend(1 / flex.sqrt(_nn_sq_distances(query, AnnAdaptor)))
                     d_spacings.extend(1 / rs_vectors.norms())
 
         assert len(direct) > NEAR, (
