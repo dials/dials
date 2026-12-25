@@ -73,8 +73,6 @@ class Reasons:
 def calc_crystal_frame_vectors(reflection_table, experiment):
     """Calculate the diffraction vectors in the crystal frame."""
 
-    from scipy.spatial.transform import Rotation
-
     gonio = experiment.goniometer
     fixed_rotation = np.array(gonio.get_fixed_rotation()).reshape(3, 3)
     setting_rotation = np.array(gonio.get_setting_rotation()).reshape(3, 3)
@@ -90,18 +88,30 @@ def calc_crystal_frame_vectors(reflection_table, experiment):
         )
     )
     # exclude any data that has a bad s1.
-    lengths = np.linalg.norm(s1, axis=1)
-    non_zero = np.where(lengths > 0.0)
-    sel_s1 = s1[non_zero]
-    s1n = sel_s1 / lengths[non_zero][:, np.newaxis]
-    rotation_matrix = Rotation.from_rotvec(
-        phi[non_zero][:, np.newaxis] * rotation_axis
-    ).as_matrix()
-    R = setting_rotation @ rotation_matrix @ fixed_rotation
-    R_inv = np.transpose(R, axes=(0, 2, 1))
-    s0c[non_zero] = R_inv @ s0
-    # Pairwise matrix multiplication of the arrays of R_inv matrices and s1n vectors
-    s1c[non_zero] = np.einsum("ijk,ik->ij", R_inv, s1n)
+    lengths = np.sqrt(np.einsum("ij,ij->i", s1, s1))
+    non_zero = lengths > 0.0
+    if non_zero.all():
+        non_zero = slice(None)  # exp48: no copies in the usual case
+    s1n = s1[non_zero] / lengths[non_zero][:, np.newaxis]
+    # exp48: R = S Rot(phi) F, so R^-1 v = F^T Rot(-phi) S^T v; rotate the
+    # vectors directly (Rodrigues' formula) instead of forming a matrix per
+    # reflection
+    k = rotation_axis / np.linalg.norm(rotation_axis)
+    theta = -phi[non_zero]
+    cos_t = np.cos(theta)[:, np.newaxis]
+    sin_t = np.sin(theta)[:, np.newaxis]
+
+    def rotate_to_crystal_frame(v):
+        u = v @ setting_rotation  # rows of S^T v
+        kxu = np.cross(k, u)
+        kdotu = (u @ k)[:, np.newaxis]
+        u = u * cos_t + kxu * sin_t + k * kdotu * (1.0 - cos_t)
+        return u @ fixed_rotation  # rows of F^T u
+
+    s0c[non_zero] = rotate_to_crystal_frame(
+        np.broadcast_to(s0, (len(theta), 3))
+    )
+    s1c[non_zero] = rotate_to_crystal_frame(s1n)
 
     reflection_table["s0c"] = flumpy.vec_from_numpy(s0c)
     reflection_table["s1c"] = flumpy.vec_from_numpy(s1c)
