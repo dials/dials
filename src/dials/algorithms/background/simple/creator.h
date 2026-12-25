@@ -151,6 +151,51 @@ namespace dials { namespace algorithms { namespace background {
       const af::const_ref<FloatType, af::c_grid<3> >& data_in,
       af::ref<uint8_t, af::c_grid<3> > mask,
       af::ref<FloatType, af::c_grid<3> > background) const {
+      // exp48: no outlier rejector and a constant model (the defaults): mark
+      // the background pixels and sum them in one pass, then fill and take
+      // the variance and the estimator's mean squared error in a second, with
+      // the same sums in the same order as the general path below
+      if (!rejector_
+          && dynamic_cast<const Constant3dModeller*>(modeller_.get()) != 0) {
+        const uint8_t mask_code = Valid | Background;
+        const std::size_t n = mask.size();
+        double sum = 0;
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+          uint8_t m = mask[i];
+          if ((m & mask_code) == mask_code && (m & Overlapped) == 0) {
+            m |= BackgroundUsed;
+            mask[i] = m;
+          }
+          if (m & BackgroundUsed) {
+            count++;
+            sum += (double)data_in[i];
+          }
+        }
+        DIALS_ASSERT(count > 1);
+        const double M = sum / count;
+        const FloatType value = (FloatType)M;
+        std::fill(background.begin(), background.end(), value);
+        double S = 0;
+        double mse = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+          if (mask[i] & BackgroundUsed) {
+            const double x = (double)data_in[i];
+            const double d = x - M;
+            S += d * d;
+            const double residual = (background[i] - x);
+            mse += residual * residual;
+          }
+        }
+        DIALS_ASSERT(count >= min_pixels_);
+        double var = S / (count - 1);
+        DIALS_ASSERT(M >= 0);
+        DIALS_ASSERT(var >= 0);
+        double dispersion = M > 0 ? var / M : 0;
+        mse /= count;
+        return af::tiny<FloatType, 2>(mse, dispersion);
+      }
+
       // Copy the array to a double
       af::versa<double, af::c_grid<3> > data(data_in.accessor());
       std::copy(data_in.begin(), data_in.end(), data.begin());
