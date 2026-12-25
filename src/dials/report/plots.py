@@ -6,6 +6,7 @@ for reports of several programs.
 from __future__ import annotations
 
 import logging
+import os
 from io import StringIO
 
 import numpy as np
@@ -313,12 +314,23 @@ class IntensityStatisticsPlots:
 
             xtriage_params = xtriage_master_params.fetch(sources=[]).extract()
             xtriage_params.scaling.input.xray_data.skip_sanity_checks = True
+            # exp48: xtriage's own merging statistics in a forked process
+            # while it runs its other analyses
+            runner = None
+            if hasattr(os, "fork") and not (
+                os.environ.get("EXP48_NO_FORK_REPORT")
+                or os.environ.get("EXP48_NO_XTRIAGE_FORK")
+            ):
+                from dials.util.mp import ForkFuture
+
+                runner = ForkFuture
             try:
                 self._xanalysis = xtriage_analyses(
                     miller_obs=self.merged_intensities,
                     unmerged_obs=intensities,
                     text_out="silent",
                     params=xtriage_params,
+                    merging_stats_runner=runner,
                 )
             except (RuntimeError, Sorry):
                 logger.warning("Xtriage analysis failed.", exc_info=True)
