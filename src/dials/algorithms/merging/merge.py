@@ -667,36 +667,55 @@ def merge(
     )
 
 
-def show_wilson_scaling_analysis(merged_intensities, n_residues=200):
+def _wilson_scaling_analysis(merged_intensities, n_residues=200):
+    """The Wilson statistics of show_wilson_scaling_analysis, as plain data
+    (no logging, so that it can run in a forked child): a dict with the
+    "text" to log, "B_iso" and "error" (a formatted traceback) or None."""
+    out = {"text": None, "B_iso": None, "error": None}
+    if merged_intensities.space_group().is_centric():
+        return out
+    try:
+        wilson_scaling = data_statistics.wilson_scaling(
+            miller_array=merged_intensities, n_residues=n_residues
+        )
+    except (IndexError, RuntimeError):
+        import traceback
+
+        out["error"] = traceback.format_exc()
+        return out
+    # Divert output through logger - do with StringIO rather than
+    # info_handle else get way too much whitespace in output.
+    text = StringIO()
+    wilson_scaling.show(out=text)
+    out["text"] = text.getvalue()
+    out["B_iso"] = wilson_scaling.iso_b_wilson
+    return out
+
+
+def show_wilson_scaling_analysis(merged_intensities, n_residues=200, result=None):
     """
     Report the wilson statistics for a merged intensity array
 
     Args:
         merged_intensities: A merged miller intensity array.
         n_residues: The number of residues to use for the wilson analysis.
+        result: (exp48) the result of _wilson_scaling_analysis, if already
+            computed.
     """
-    if not merged_intensities.space_group().is_centric():
-        try:
-            wilson_scaling = data_statistics.wilson_scaling(
-                miller_array=merged_intensities, n_residues=n_residues
-            )
-        except (IndexError, RuntimeError) as e:
-            logger.error(
-                "\n"
-                "Error encountered during Wilson statistics calculation:\n"
-                "Perhaps there are too few unique reflections.\n"
-                "%s",
-                e,
-                exc_info=True,
-            )
-        else:
-            # Divert output through logger - do with StringIO rather than
-            # info_handle else get way too much whitespace in output.
-            out = StringIO()
-            wilson_scaling.show(out=out)
-            logger.info(out.getvalue())
-            return wilson_scaling.iso_b_wilson
-    return None
+    if result is None:
+        result = _wilson_scaling_analysis(merged_intensities, n_residues)
+    if result["error"]:
+        logger.error(
+            "\n"
+            "Error encountered during Wilson statistics calculation:\n"
+            "Perhaps there are too few unique reflections.\n"
+            "%s",
+            result["error"],
+        )
+        return None
+    if result["text"] is not None:
+        logger.info(result["text"])
+    return result["B_iso"]
 
 
 def truncate(
@@ -826,6 +845,15 @@ def process_merged_data(params, mtz_dataset, merged, merged_anomalous, stats_sum
     else:
         merged_intensities = merged_array
     anom_amplitudes = None
+    # exp48: the Wilson analysis needs only the merged intensities; compute it
+    # in a forked child during the French-Wilson treatment, and log it below
+    wilson_future = None
+    if not os.environ.get("EXP48_NO_FORK_REPORT"):
+        from dials.util.mp import ForkFuture
+
+        wilson_future = ForkFuture(
+            functools.partial(_wilson_scaling_analysis, merged_intensities)
+        )
     if params.truncate:
         amplitudes, anom_amplitudes, dano = truncate(
             merged_intensities,
@@ -842,7 +870,10 @@ def process_merged_data(params, mtz_dataset, merged, merged_anomalous, stats_sum
 
     # print out analysis statistics
     try:
-        B_iso = show_wilson_scaling_analysis(merged_intensities)
+        B_iso = show_wilson_scaling_analysis(
+            merged_intensities,
+            result=wilson_future.result() if wilson_future is not None else None,
+        )
     except Exception as e:
         logger.info(e)
     else:
