@@ -342,12 +342,19 @@ class LatticeSearch(indexer.Indexer):
                 wave = list(itertools.islice(candidates, nproc))
                 if not wave:
                     break
-                outcomes = easy_mp.parallel_map(
-                    worker,
-                    wave,
-                    processes=nproc,
-                    preserve_exception_message=True,
-                )
+                if os.environ.get("EXP48_EASY_MP"):
+                    outcomes = easy_mp.parallel_map(
+                        worker,
+                        wave,
+                        processes=nproc,
+                        preserve_exception_message=True,
+                    )
+                else:
+                    # exp48: one fork per candidate without the easy_mp
+                    # scheduler's polling (6DKM: 3 waves took 2.8 s)
+                    from dials.util.mp import fork_parallel_map
+
+                    outcomes = fork_parallel_map(worker, wave, nproc)
                 for outcome in outcomes:
                     if outcome is None or len(results) == max_refine:
                         continue
