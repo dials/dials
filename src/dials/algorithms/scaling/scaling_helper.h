@@ -562,14 +562,40 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
   }
 
   // Build the jacobian in compressed row storage: row i is at start[i] to start[i+1].
+  // exp48: built in parallel over the columns (atomic counts and slots), then
+  // each row sorted by column index, which is the order the serial build
+  // gave (columns in increasing global index), so the sums are unchanged.
   std::size_t n_refl = d[0]->n_rows();
-  std::vector<std::size_t> start(n_refl + 1);
-  for (int c = 0; c < n_components; c++) {
-    for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
-      const col_type& column = d[c]->col(j);
-      for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
-        start[p.index() + 1]++;
+  std::vector<int> col_component, col_global;
+  std::vector<std::size_t> col_local;
+  {
+    std::size_t block_start = 0;
+    for (int c = 0; c < n_components; c++) {
+      for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
+        col_component.push_back(c);
+        col_local.push_back(j);
+        col_global.push_back((int)(block_start + j));
       }
+      block_start += boost::python::extract<int>(n_params[c]);
+    }
+    DIALS_ASSERT(block_start == n_param);
+  }
+  long n_cols_all = (long)col_component.size();
+#if defined(_OPENMP)
+  bool par_build = n_refl > 20000 && scitbx::omp_fork_safe();
+#endif
+  std::vector<std::size_t> start(n_refl + 1, 0);
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1) if (par_build)
+#endif
+  for (long cc = 0; cc < n_cols_all; cc++) {
+    const col_type& column = d[col_component[cc]]->col(col_local[cc]);
+    for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
+      std::size_t* target = &start[p.index() + 1];
+#if defined(_OPENMP)
+#pragma omp atomic
+#endif
+      (*target)++;
     }
   }
   for (std::size_t i = 0; i < n_refl; i++) {
@@ -578,23 +604,47 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
   std::vector<int> index(start[n_refl]);
   std::vector<double> value(start[n_refl]);
   std::vector<std::size_t> next(start.begin(), start.end() - 1);
-  std::size_t block_start = 0;
-  for (int c = 0; c < n_components; c++) {
-    for (std::size_t j = 0; j < d[c]->n_cols(); j++) {
-      const col_type& column = d[c]->col(j);
-      for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
-        std::size_t i = p.index();
-        double v = *p;
-        for (int c2 = 0; c2 < n_components; c2++) {
-          if (c2 != c) v *= s[c2][i];
-        }
-        index[next[i]] = block_start + j;
-        value[next[i]++] = v;
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1) if (par_build)
+#endif
+  for (long cc = 0; cc < n_cols_all; cc++) {
+    const int c = col_component[cc];
+    const col_type& column = d[c]->col(col_local[cc]);
+    for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
+      std::size_t i = p.index();
+      double v = *p;
+      for (int c2 = 0; c2 < n_components; c2++) {
+        if (c2 != c) v *= s[c2][i];
       }
+      std::size_t slot;
+#if defined(_OPENMP)
+#pragma omp atomic capture
+#endif
+      slot = next[i]++;
+      index[slot] = col_global[cc];
+      value[slot] = v;
     }
-    block_start += boost::python::extract<int>(n_params[c]);
   }
-  DIALS_ASSERT(block_start == n_param);
+  // Sort each row by column index (insertion sort: rows are short)
+  long n_refl_rows = (long)n_refl;
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) if (par_build)
+#endif
+  for (long ii = 0; ii < n_refl_rows; ii++) {
+    std::size_t b = start[ii], e = start[ii + 1];
+    for (std::size_t a = b + 1; a < e; a++) {
+      int ka = index[a];
+      double va = value[a];
+      std::size_t q = a;
+      while (q > b && index[q - 1] > ka) {
+        index[q] = index[q - 1];
+        value[q] = value[q - 1];
+        q--;
+      }
+      index[q] = ka;
+      value[q] = va;
+    }
+  }
 
   scitbx::af::shared<double> sigmasq(n_refl);
   // exp48: reflections are independent
