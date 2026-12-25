@@ -183,14 +183,22 @@ were considered for use when refining the scaling model.
                             raise DialsMergingStatisticsError(
                                 "no equivalent reflections"
                             )
+                        # exp48: the anomalous half in a forked child, at the
+                        # same time (the result pickles to a few kB)
+                        from dials.util.mp import ForkFuture
+
+                        anom_future = ForkFuture(
+                            functools.partial(
+                                _overall_and_outer_bin_stats,
+                                cut_array.as_anomalous_array().map_to_asu(),
+                                True,
+                                script.params,
+                            )
+                        )
                         cut_stats = _overall_and_outer_bin_stats(
                             cut_array, False, script.params
                         )
-                        cut_anom_stats = _overall_and_outer_bin_stats(
-                            cut_array.as_anomalous_array().map_to_asu(),
-                            True,
-                            script.params,
-                        )
+                        cut_anom_stats = anom_future.result()
                 except DialsMergingStatisticsError:
                     pass
                 else:
