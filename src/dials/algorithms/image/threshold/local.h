@@ -1355,12 +1355,11 @@ namespace dials { namespace algorithms {
           }
           hr[i] = a;
         }
-        for (int i = lo; i < hi; ++i) {
-          unsigned char a = 1;
-          for (int t = -r; t <= r; ++t) {
-            a &= dr[i + t];
-          }
-          hr[i] = a;
+        // interior as whole-row ANDs of shifted copies (vectorises)
+        for (int i = lo; i < hi; ++i) hr[i] = dr[i - r];
+        for (int t = -r + 1; t <= r; ++t) {
+          const unsigned char* __restrict ds = dr + t;
+          for (int i = lo; i < hi; ++i) hr[i] &= ds[i];
         }
         for (int i = hi; i < xsize; ++i) {
           unsigned char a = 1;
