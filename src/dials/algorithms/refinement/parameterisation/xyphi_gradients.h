@@ -15,6 +15,10 @@
 #include <scitbx/array_family/shared.h>
 #include <scitbx/array_family/ref.h>
 #include <dials/error.h>
+#include <scitbx/omp_fork_guard.h>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 
 namespace dials { namespace refinement {
 
@@ -526,19 +530,49 @@ namespace dials { namespace refinement {
         }
       }
 
-      Element e(element);
-      double grad[ngrad];
+      // exp48: one work item per (group, member), each writing its own range
+      // of its parameter's outputs; the items run in parallel, each thread with
+      // its own element (the element's product cache reuses only bitwise
+      // identical products, so the results do not depend on the threads).
+      std::vector<std::size_t> item_grp, item_a, item_off;
       for (std::size_t grp = 0; grp < group_rows.size(); ++grp) {
         member_list const& m = members[grp];
         for (std::size_t a = 0; a < m.size(); ++a) {
           std::size_t p = m[a].first;
-          e.set_derivative(m[a].second);
+          item_grp.push_back(grp);
+          item_a.push_back(a);
+          item_off.push_back(count[p]);
+          count[p] += first[grp + 1] - first[grp];
+        }
+      }
+      const long nitems = (long)item_grp.size();
+      std::size_t nwork = 0;
+      for (std::size_t grp = 0; grp < group_rows.size(); ++grp) {
+        nwork += (first[grp + 1] - first[grp]) * members[grp].size();
+      }
+      bool parallel = nitems > 1 && nwork > 20000 && scitbx::omp_fork_safe();
+      (void)parallel;
+#if defined(_OPENMP)
+#pragma omp parallel if (parallel)
+#endif
+      {
+        Element e(element);
+        double grad[ngrad];
+#if defined(_OPENMP)
+#pragma omp for schedule(dynamic)
+#endif
+        for (long it = 0; it < nitems; ++it) {
+          std::size_t grp = item_grp[it];
+          std::pair<std::size_t, derivative_type> const& ma =
+            members[grp][item_a[it]];
+          std::size_t p = ma.first;
+          e.set_derivative(ma.second);
           std::size_t* rows_out = rows_ptr[p];
           double* g[ngrad];
           for (std::size_t c = 0; c < ngrad; ++c) {
             g[c] = out_ptr[p * ngrad + c];
           }
-          std::size_t n = count[p];
+          std::size_t n = item_off[it];
           for (std::size_t k = first[grp]; k < first[grp + 1]; ++k) {
             std::size_t i = mapped[k];
             e(i, grad);
@@ -548,7 +582,6 @@ namespace dials { namespace refinement {
             }
             ++n;
           }
-          count[p] = n;
         }
       }
 
