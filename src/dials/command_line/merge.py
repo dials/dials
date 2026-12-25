@@ -285,6 +285,7 @@ def merge_data_to_mtz(
             n_bins=params.merging.n_bins,
             use_internal_variance=params.merging.use_internal_variance,
             show_additional_stats=params.output.additional_stats,
+            defer_stats=True,
         )
         process_merged_data(
             params, mtz_dataset, merged, merged_anomalous, stats_summary

@@ -484,8 +484,24 @@ def merge_scaled_array(
     n_bins=20,
     show_additional_stats=False,
     applied_d_min=None,
+    defer_stats=False,
 ):
     # assumes filtering already done and converted to combined scaled array
+
+    intensity_plots_future = None
+    if MergeJSONCollector.initiated and not os.environ.get("EXP48_NO_FORK_REPORT"):
+        # exp48: the report's xtriage and intensity plots need only the scaled
+        # array; compute them in a forked child while the merge continues. It
+        # is the longest task, so start it first, and import xtriage here (this
+        # process has time to spare; the child does not).
+        import mmtbx.scaling.xtriage  # noqa: F401
+
+        from dials.algorithms.scaling.observers import intensity_statistics_plots
+        from dials.util.mp import ForkFuture
+
+        intensity_plots_future = ForkFuture(
+            functools.partial(intensity_statistics_plots, scaled_array, True)
+        )
 
     # Note, merge_equivalents does not raise an error if data is unique.
     merged = scaled_array.merge_equivalents(use_internal_variance=use_internal_variance)
@@ -507,16 +523,37 @@ def merge_scaled_array(
         run_systematic_absences_checks(experiments, merged_reflections)
 
     stats_data = MergingStatisticsData(experiments, scaled_array)
-    if MergeJSONCollector.initiated and not os.environ.get("EXP48_NO_FORK_REPORT"):
-        # exp48: the report's xtriage and intensity plots need only the scaled
-        # array; compute them in a forked child while the merge continues.
-        from dials.algorithms.scaling.observers import intensity_statistics_plots
+    stats_data.intensity_plots_future = intensity_plots_future
+
+    compute = functools.partial(
+        _merging_stats_for_merge,
+        scaled_array,
+        n_bins,
+        use_internal_variance,
+        show_additional_stats,
+        applied_d_min,
+    )
+    if defer_stats:
+        # exp48: the merging statistics need only the scaled array; compute
+        # them in a forked child while the merged data are processed
+        # (truncate, Wilson analysis). collect_merging_stats() picks them up.
         from dials.util.mp import ForkFuture
 
-        stats_data.intensity_plots_future = ForkFuture(
-            functools.partial(intensity_statistics_plots, scaled_array, True)
-        )
+        stats_data.stats_future = ForkFuture(compute)
+    else:
+        _apply_merging_stats(stats_data, compute())
 
+    return merged, merged_anom, stats_data
+
+
+def _merging_stats_for_merge(
+    scaled_array, n_bins, use_internal_variance, show_additional_stats, applied_d_min
+):
+    """Merging statistics, plus those cut at the CC1/2 resolution if that is
+    lower than the data. Returns a dict; "error" holds a merging statistics
+    error and "debug" a message to log, instead of logging them here (this may
+    run in a forked child)."""
+    out = {"debug": None, "error": None}
     try:
         stats, anom_stats = merging_stats_from_scaled_array(
             scaled_array,
@@ -525,37 +562,55 @@ def merge_scaled_array(
             additional_stats=show_additional_stats,
         )
     except DialsMergingStatisticsError as e:
-        logger.error(e, exc_info=True)
-    else:
-        stats_data.merging_statistics_result = stats
-        stats_data.anom_merging_statistics_result = anom_stats
-        # try to fit resolution
-        try:
-            if applied_d_min is None:
-                d_min = resolution_cc_half(stats, limit=0.3).d_min
-            else:
-                d_min = applied_d_min
-        except RuntimeError as e:
-            logger.debug(f"Resolution fit failed: {e}")
+        out["error"] = e
+        return out
+    out["stats"], out["anom_stats"] = stats, anom_stats
+    # try to fit resolution
+    try:
+        if applied_d_min is None:
+            d_min = resolution_cc_half(stats, limit=0.3).d_min
         else:
-            max_current_res = stats.bins[-1].d_min
-            if d_min and d_min - max_current_res > 0.005:
-                try:
-                    cut_stats, cut_anom_stats = merging_stats_from_scaled_array(
-                        scaled_array.resolution_filter(d_min=d_min),
-                        n_bins,
-                        use_internal_variance,
-                        additional_stats=show_additional_stats,
-                    )
-                except DialsMergingStatisticsError:
-                    pass
-                else:
-                    if scaled_array.space_group().is_centric():
-                        cut_anom_stats = None
-                    stats_data.cut_merging_statistics_result = cut_stats
-                    stats_data.cut_anom_merging_statistics_result = cut_anom_stats
+            d_min = applied_d_min
+    except RuntimeError as e:
+        out["debug"] = f"Resolution fit failed: {e}"
+    else:
+        max_current_res = stats.bins[-1].d_min
+        if d_min and d_min - max_current_res > 0.005:
+            try:
+                cut_stats, cut_anom_stats = merging_stats_from_scaled_array(
+                    scaled_array.resolution_filter(d_min=d_min),
+                    n_bins,
+                    use_internal_variance,
+                    additional_stats=show_additional_stats,
+                )
+            except DialsMergingStatisticsError:
+                pass
+            else:
+                if scaled_array.space_group().is_centric():
+                    cut_anom_stats = None
+                out["cut_stats"], out["cut_anom_stats"] = cut_stats, cut_anom_stats
+    return out
 
-    return merged, merged_anom, stats_data
+
+def _apply_merging_stats(stats_data, out):
+    if out["error"] is not None:
+        logger.error(out["error"])
+        return
+    stats_data.merging_statistics_result = out["stats"]
+    stats_data.anom_merging_statistics_result = out["anom_stats"]
+    if out["debug"]:
+        logger.debug(out["debug"])
+    if "cut_stats" in out:
+        stats_data.cut_merging_statistics_result = out["cut_stats"]
+        stats_data.cut_anom_merging_statistics_result = out["cut_anom_stats"]
+
+
+def collect_merging_stats(stats_data):
+    """Store the merging statistics of a deferred merge_scaled_array."""
+    future = getattr(stats_data, "stats_future", None)
+    if future is not None:
+        stats_data.stats_future = None
+        _apply_merging_stats(stats_data, future.result())
 
 
 def merge(
@@ -571,6 +626,7 @@ def merge(
     assess_space_group=False,
     n_bins=20,
     show_additional_stats=False,
+    defer_stats=False,
 ):
     """
     Merge reflection table data and generate a summary of the merging statistics.
@@ -607,6 +663,7 @@ def merge(
         n_bins,
         show_additional_stats=show_additional_stats,
         applied_d_min=d_min,
+        defer_stats=defer_stats,
     )
 
 
@@ -768,14 +825,6 @@ def process_merged_data(params, mtz_dataset, merged, merged_anomalous, stats_sum
         merged_intensities = merged_anomalous_array
     else:
         merged_intensities = merged_array
-    if (
-        hasattr(stats_summary.merging_statistics_result, "merged_half_datasets")
-        and stats_summary.merging_statistics_result.merged_half_datasets is not None
-    ):
-        mtz_dataset.merged_half_datasets = (
-            stats_summary.merging_statistics_result.merged_half_datasets
-        )
-
     anom_amplitudes = None
     if params.truncate:
         amplitudes, anom_amplitudes, dano = truncate(
@@ -801,6 +850,15 @@ def process_merged_data(params, mtz_dataset, merged, merged_anomalous, stats_sum
 
     if anom_amplitudes:
         logger.info(make_dano_table(anom_amplitudes))
+
+    collect_merging_stats(stats_summary)
+    if (
+        hasattr(stats_summary.merging_statistics_result, "merged_half_datasets")
+        and stats_summary.merging_statistics_result.merged_half_datasets is not None
+    ):
+        mtz_dataset.merged_half_datasets = (
+            stats_summary.merging_statistics_result.merged_half_datasets
+        )
 
     if stats_summary.merging_statistics_result:
         logger.info(stats_summary)

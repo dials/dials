@@ -64,6 +64,8 @@ class MergingStatisticsData:
     Wilson_B_iso: float | None = None
     # exp48: intensity_statistics_plots running in a forked child (ForkFuture)
     intensity_plots_future: object | None = None
+    # exp48: deferred merging statistics (merge_scaled_array(defer_stats=True))
+    stats_future: object | None = None
 
     def __str__(self):
         if not self.merging_statistics_result:
