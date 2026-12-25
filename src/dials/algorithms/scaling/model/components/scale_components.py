@@ -500,33 +500,29 @@ class SHScaleComponent(ScaleComponentBase):
             self.coefficients_list = self.coefficients_list[0 : self.n_params]
             # modify only for this instance, only needs to be done once per instance.
         if selection:
-            n0 = self.data["s0_lookup"].select(selection)
-            n1 = self.data["s1_lookup"].select(selection)
-            values, matrix = calculate_harmonic_tables_from_selections(
-                n0, n1, self.coefficients_list
-            )
-            self._harmonic_values = [values]
-            self._matrices = [matrix]
-        elif block_selections:
-            self._harmonic_values = []
-            self._matrices = []
-            for sel in block_selections:
-                n0 = self.data["s0_lookup"].select(sel)
-                n1 = self.data["s1_lookup"].select(sel)
-                values, matrix = calculate_harmonic_tables_from_selections(
-                    n0, n1, self.coefficients_list
+            lookups = [
+                (
+                    self.data["s0_lookup"].select(selection),
+                    self.data["s1_lookup"].select(selection),
                 )
-                self._harmonic_values.append(values)
-                self._matrices.append(matrix)
+            ]
+        elif block_selections:
+            lookups = [
+                (self.data["s0_lookup"].select(sel), self.data["s1_lookup"].select(sel))
+                for sel in block_selections
+            ]
         else:
-            n0 = self.data["s0_lookup"]
-            n1 = self.data["s1_lookup"]
-            values, matrix = calculate_harmonic_tables_from_selections(
-                n0, n1, self.coefficients_list
-            )
-            self._harmonic_values = [values]
-            self._matrices = [matrix]
-        self._n_refl = [val[0].size() for val in self._harmonic_values]
+            lookups = [(self.data["s0_lookup"], self.data["s1_lookup"])]
+        # exp48: the harmonic values ((c[n0] + c[n1]) / 2, as
+        # calculate_harmonic_tables_from_selections computes them) now; the
+        # sparse derivative matrix only when derivatives are asked for
+        self._lookups = lookups
+        self._harmonic_values = [
+            [(c.select(n0) + c.select(n1)) / 2.0 for c in self.coefficients_list]
+            for n0, n1 in lookups
+        ]
+        self._matrices = [None] * len(lookups)
+        self._n_refl = [n0.size() for n0, _ in lookups]
 
     def _update_reflection_data_speedmode(self, selection=None, block_selections=None):
         if selection:
@@ -580,5 +576,10 @@ class SHScaleComponent(ScaleComponentBase):
         ):  # iterate over a list of arrays
             abs_scale += arr * self._parameters[i]
         if derivatives:
+            if self._matrices[block_id] is None:
+                n0, n1 = self._lookups[block_id]
+                _, self._matrices[block_id] = calculate_harmonic_tables_from_selections(
+                    n0, n1, self.coefficients_list
+                )
             return abs_scale, self._matrices[block_id]
         return abs_scale
