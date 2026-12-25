@@ -11,6 +11,7 @@ import time
 
 from libtbx import Auto
 
+from dials import release_freed_memory
 from dials.algorithms.scaling.observers import (
     ScalingHTMLContextManager,
     ScalingSummaryContextManager,
@@ -441,6 +442,9 @@ class ScalingAlgorithm:
         # joining reflection tables - just need experiments for mtz export
         # and a reflection table.
         del self.scaler
+        # exp48: the scaler is in reference cycles; collect it (GBs of arrays)
+        # and give its pages back now, before the joint table is built
+        release_freed_memory()
         cols_to_del = [
             "variance",
             "intensity",

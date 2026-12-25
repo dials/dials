@@ -55,6 +55,27 @@ def _tune_process_runtime():
 
 _tune_process_runtime()
 
+
+def release_freed_memory():
+    """exp48: collect reference cycles and return free heap pages to the
+    system (glibc malloc_trim). With mmap off (above), the heap keeps the
+    pages of freed arrays, and a later allocation larger than any one hole
+    grows the heap instead: after a big object goes, call this before making
+    another (6NKQ dials.scale, scaler then joint table: peak 14.0 -> 10.5 GB)."""
+    import gc
+
+    gc.collect()
+    if _os.environ.get("DIALS_NO_RUNTIME_TUNING"):
+        return
+    if not _os.sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
 # Intercept easy_mp exceptions to extract stack traces before they are lost at
 # the libtbx process boundary/the easy_mp API. In the case of a subprocess
 # crash we print the subprocess stack trace, which will be most useful for
