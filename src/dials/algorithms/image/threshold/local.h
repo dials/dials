@@ -12,6 +12,7 @@
 #define DIALS_ALGORITHMS_IMAGE_THRESHOLD_LOCAL_H
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <vector>
 #include <iostream>
@@ -1020,155 +1021,155 @@ namespace dials { namespace algorithms {
         DIALS_ASSERT(min_count_ <= num_kernel && min_count_ > 1);
       }
 
-      // Allocate the summed area table as a ring of rows. For image row j a
-      // pass reads the table rows j - ky - 1 and j + ky, where ky is the kernel
-      // half-height (kernel_size[0] + 2 in the final pass). Each pass computes
-      // table rows just ahead of the image row it is on, so it needs
-      // 2 * (kernel_size[0] + 2) + 2 rows instead of the whole image.
-      // exp48: the table is stored as separate arrays for the count, sum and
-      // sum of squares (structure of arrays), so the row loops vectorise.
-      table_rows_ = std::min<std::size_t>(2 * (kernel_size[0] + 2) + 2, image_size[0]);
-      std::size_t n = table_rows_ * image_size[1];
-      table_m_.resize(n);
-      table_x_.resize(n);
-      table_y_.resize(n);
-      scratch_.resize(image_size[1]);
+      // exp48: the local sums are computed as separable box sums: running
+      // column sums over the window rows (the entering row added, the leaving
+      // row subtracted), then a horizontal sum of shifted column sums, zero
+      // padded so the window is clipped at the image edges. For integer
+      // images every sum is an exact integer, as with a summed area table.
+      std::size_t xsize = image_size[1];
+      std::size_t pad = kernel_size[1] + 2;
+      std::size_t n = xsize + 2 * pad;
+      col_m_.resize(n);
+      col_x_.resize(n);
+      col_y_.resize(n);
+      sum_m_.resize(xsize);
+      sum_x_.resize(xsize);
+      sum_y_.resize(xsize);
+      scratch_.resize(xsize);
+      ring_rows_ = kernel_size[0] + 4;
+      ring_.resize(ring_rows_ * xsize);
     }
 
     /**
-     * Compute one row of the summed area tables for the mask, src and src^2.
-     * The previous row must already be in the table.
+     * Add (sign > 0) or subtract an image row's masked count, value and value
+     * squared to the column sums.
      */
     template <typename T>
-    void compute_sat_row(std::size_t row,
-                         const af::const_ref<T, af::c_grid<2> >& src,
-                         const af::const_ref<bool, af::c_grid<2> >& mask,
-                         bool with_y = true) {
-      // Largest value to consider
+    void update_columns(const T* src,
+                        const unsigned char* mask,
+                        std::size_t xsize,
+                        std::size_t pad,
+                        bool add,
+                        bool with_y) {
       const double BIG = (1 << 24);  // About 16m counts
-
-      // Get the size of the image
-      std::size_t xsize = src.accessor()[1];
-      const T* __restrict s = &src[row * xsize];
-      const bool* __restrict mk = &mask[row * xsize];
-
-      // This row's running sums, then add the previous row of the table
-      // (vectorises); the final pass does not need the sum of squares
-      double* __restrict om = row_m(row);
-      double* __restrict ox = row_x<double>(row);
-      double* __restrict oy = row_y<double>(row);
-      double m = 0;
-      double x = 0;
-      double y = 0;
-      if (with_y) {
+      double* __restrict cm = &col_m_[pad];
+      double* __restrict cx = &col_x_[pad];
+      double* __restrict cy = &col_y_[pad];
+      const T* __restrict s = src;
+      const unsigned char* __restrict mk = mask;
+      if (add) {
         for (std::size_t i = 0; i < xsize; ++i) {
           double v = s[i];
-          int mm = (mk[i] && v < BIG) ? 1 : 0;
-          m += mm;
-          x += mm * v;
-          y += mm * v * v;
-          om[i] = m;
-          ox[i] = x;
-          oy[i] = y;
+          double mm = (mk[i] & (v < BIG)) ? 1.0 : 0.0;
+          cm[i] += mm;
+          cx[i] += mm * v;
+          if (with_y) cy[i] += mm * v * v;
         }
       } else {
         for (std::size_t i = 0; i < xsize; ++i) {
           double v = s[i];
-          int mm = (mk[i] && v < BIG) ? 1 : 0;
-          m += mm;
-          x += mm * v;
-          om[i] = m;
-          ox[i] = x;
-        }
-      }
-      if (row > 0) {
-        const double* __restrict pm = row_m(row - 1);
-        const double* __restrict px = row_x<double>(row - 1);
-        const double* __restrict py = row_y<double>(row - 1);
-        for (std::size_t i = 0; i < xsize; ++i) {
-          om[i] = pm[i] + om[i];
-          ox[i] = px[i] + ox[i];
-        }
-        if (with_y) {
-          for (std::size_t i = 0; i < xsize; ++i) {
-            oy[i] = py[i] + oy[i];
-          }
+          double mm = (mk[i] & (v < BIG)) ? 1.0 : 0.0;
+          cm[i] -= mm;
+          cx[i] -= mm * v;
+          if (with_y) cy[i] -= mm * v * v;
         }
       }
     }
 
     /**
-     * The window count, sum and sum of squares at column i of an image row
-     * whose window spans table rows j0 (exclusive, < 0 if none) to j1, with
-     * the window half-width kx; the general form, for the image edges.
+     * Add one image row and subtract another in a single pass over the
+     * column sums.
      */
     template <typename T>
-    void window_sums(int i,
-                     int j0,
-                     int j1,
-                     int kx,
-                     std::size_t xsize,
-                     double& m,
-                     double& x,
-                     double& y) const {
-      int i0 = i - kx - 1, i1 = i + kx;
-      i1 = i1 < (int)xsize ? i1 : xsize - 1;
-      const double* m0 = j0 >= 0 ? row_m(j0) : NULL;
-      const double* x0 = j0 >= 0 ? row_x<double>(j0) : NULL;
-      const double* y0 = j0 >= 0 ? row_y<double>(j0) : NULL;
-      const double* m1 = row_m(j1);
-      const double* x1 = row_x<double>(j1);
-      const double* y1 = row_y<double>(j1);
-      m = 0;
-      x = 0;
-      y = 0;
-      if (i0 >= 0 && j0 >= 0) {
-        m += m0[i0] - (m1[i0] + m0[i1]);
-        x += x0[i0] - (x1[i0] + x0[i1]);
-        y += y0[i0] - (y1[i0] + y0[i1]);
-      } else if (i0 >= 0) {
-        m -= m1[i0];
-        x -= x1[i0];
-        y -= y1[i0];
-      } else if (j0 >= 0) {
-        m -= m0[i1];
-        x -= x0[i1];
-        y -= y0[i1];
+    void update_columns2(const T* src_in,
+                         const unsigned char* mask_in,
+                         const T* src_out,
+                         const unsigned char* mask_out,
+                         std::size_t xsize,
+                         std::size_t pad,
+                         bool with_y) {
+      const double BIG = (1 << 24);  // About 16m counts
+      double* __restrict cm = &col_m_[pad];
+      double* __restrict cx = &col_x_[pad];
+      double* __restrict cy = &col_y_[pad];
+      const T* __restrict si = src_in;
+      const T* __restrict so = src_out;
+      const unsigned char* __restrict ki = mask_in;
+      const unsigned char* __restrict ko = mask_out;
+      if (with_y) {
+        for (std::size_t i = 0; i < xsize; ++i) {
+          double vi = si[i], vo = so[i];
+          double mi = (ki[i] & (vi < BIG)) ? 1.0 : 0.0;
+          double mo = (ko[i] & (vo < BIG)) ? 1.0 : 0.0;
+          cm[i] = (cm[i] + mi) - mo;
+          cx[i] = (cx[i] + mi * vi) - mo * vo;
+          cy[i] = (cy[i] + mi * vi * vi) - mo * vo * vo;
+        }
+      } else {
+        for (std::size_t i = 0; i < xsize; ++i) {
+          double vi = si[i], vo = so[i];
+          double mi = (ki[i] & (vi < BIG)) ? 1.0 : 0.0;
+          double mo = (ko[i] & (vo < BIG)) ? 1.0 : 0.0;
+          cm[i] = (cm[i] + mi) - mo;
+          cx[i] = (cx[i] + mi * vi) - mo * vo;
+        }
       }
-      m += m1[i1];
-      x += x1[i1];
-      y += y1[i1];
     }
 
     /**
-     * The columns [ilo, ihi) of a row where the window lies wholly inside the
-     * image horizontally (needs j0 >= 0 too for the interior form).
+     * The horizontal window sums of one array, half-width K known at compile
+     * time so the taps are unrolled and the loop over i vectorises.
      */
-    void interior_columns(int kx, std::size_t xsize, int& ilo, int& ihi) const {
-      ilo = kx + 1;
-      ihi = (int)xsize - kx;
-      if (ihi < ilo) ihi = ilo;
-      if (ilo > (int)xsize) ilo = ihi = (int)xsize;
+    template <int K>
+    static void hsum_fixed(const double* c, double* __restrict h, std::size_t n) {
+      for (std::size_t i = 0; i < n; ++i) {
+        double s = c[i];
+        for (int t = 1; t <= 2 * K; ++t) s += c[i + t];
+        h[i] = s;
+      }
     }
 
-    /** The dispersion test for one pixel (no gain) */
-    bool dispersion_pixel(bool mk, double m, double x, double y) const {
-      if (!mk) {
-        /*
-         * Masked pixels are set as non-background in order to
-         * prevent them from affecting the erosion calculation.
-         */
-        return true;
-      } else if (m >= min_count_ && x >= 0) {
-        double a = m * y - x * x - x * (m - 1);
-        double c = x * nsig_b_ * std::sqrt(2 * (m - 1));
-        return (a > c);
+    static void hsum(const double* c, double* __restrict h, std::size_t n, int k) {
+      switch (k) {
+      case 1: hsum_fixed<1>(c, h, n); return;
+      case 2: hsum_fixed<2>(c, h, n); return;
+      case 3: hsum_fixed<3>(c, h, n); return;
+      case 4: hsum_fixed<4>(c, h, n); return;
+      case 5: hsum_fixed<5>(c, h, n); return;
+      case 6: hsum_fixed<6>(c, h, n); return;
+      case 7: hsum_fixed<7>(c, h, n); return;
+      case 8: hsum_fixed<8>(c, h, n); return;
+      case 9: hsum_fixed<9>(c, h, n); return;
+      case 10: hsum_fixed<10>(c, h, n); return;
+      case 11: hsum_fixed<11>(c, h, n); return;
+      case 12: hsum_fixed<12>(c, h, n); return;
+      default:
+        for (std::size_t i = 0; i < n; ++i) h[i] = c[i];
+        for (int t = 1; t <= 2 * k; ++t) {
+          for (std::size_t i = 0; i < n; ++i) h[i] += c[i + t];
+        }
       }
-      return false;
     }
 
     /**
-     * Compute the threshold
+     * The horizontal window sums of the column sums, half-width kx, into
+     * sum_m_, sum_x_ (and sum_y_).
+     */
+    void horizontal_sums(std::size_t xsize, std::size_t pad, int kx, bool with_y) {
+      hsum(&col_m_[pad - kx], &sum_m_[0], xsize, kx);
+      hsum(&col_x_[pad - kx], &sum_x_[0], xsize, kx);
+      if (with_y) hsum(&col_y_[pad - kx], &sum_y_[0], xsize, kx);
+    }
+
+    /** Zero the column sums */
+    void clear_columns() {
+      std::fill(col_m_.begin(), col_m_.end(), 0.0);
+      std::fill(col_x_.begin(), col_x_.end(), 0.0);
+      std::fill(col_y_.begin(), col_y_.end(), 0.0);
+    }
+
+    /**
+     * Compute the dispersion threshold. gain may be null (unit gain).
      * @param src - The input array
      * @param mask - The mask array
      * @param dst The output array
@@ -1176,100 +1177,67 @@ namespace dials { namespace algorithms {
     template <typename T>
     void compute_dispersion_threshold(const af::const_ref<T, af::c_grid<2> >& src,
                                       const af::const_ref<bool, af::c_grid<2> >& mask,
+                                      const double* gain,
                                       af::ref<bool, af::c_grid<2> > dst) {
-      std::size_t ysize = src.accessor()[0];
+      int ysize = src.accessor()[0];
       std::size_t xsize = src.accessor()[1];
       int kx = kernel_size_[1];
       int ky = kernel_size_[0];
-      int ilo, ihi;
-      interior_columns(kx, xsize, ilo, ihi);
+      std::size_t pad = kernel_size_[1] + 2;
+      const unsigned char* mk = reinterpret_cast<const unsigned char*>(&mask[0]);
       const double nsig_b = nsig_b_;
       const double min_count = min_count_;
-      std::size_t next_row = 0;
-      for (std::size_t j = 0; j < ysize; ++j) {
-        // Table rows for this image row; compute any not yet in the ring
-        int j0 = j - ky - 1, j1 = j + ky;
-        j1 = j1 < (int)ysize ? j1 : ysize - 1;
-        for (; next_row <= (std::size_t)j1; ++next_row) {
-          compute_sat_row(next_row, src, mask);
-        }
-        const bool* __restrict mrow = &mask[j * xsize];
-        bool* __restrict drow = &dst[j * xsize];
-        int a0 = ilo, a1 = ihi;
-        if (j0 < 0) a0 = a1 = 0;
-        // Edges in the general form
-        for (int i = 0; i < (int)xsize; ++i) {
-          if (i == a0 && a1 > a0) {
-            i = a1 - 1;
-            continue;
-          }
-          double m, x, y;
-          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
-          drow[i] = dispersion_pixel(mrow[i], m, x, y);
-        }
-        if (a1 <= a0) continue;
-        // Interior: the same sums and test, branch free
-        const double* __restrict m0 = row_m(j0);
-        const double* __restrict x0 = row_x<double>(j0);
-        const double* __restrict y0 = row_y<double>(j0);
-        const double* __restrict m1 = row_m(j1);
-        const double* __restrict x1 = row_x<double>(j1);
-        const double* __restrict y1 = row_y<double>(j1);
-        const int o0 = -kx - 1, o1 = kx;
-        // all-double arithmetic first (vectorises), then the bool output
-        double* __restrict t = &scratch_[0];
-        for (int i = a0; i < a1; ++i) {
-          double m = m0[i + o0] - (m1[i + o0] + m0[i + o1]);
-          double x = (double)(x0[i + o0] - (x1[i + o0] + x0[i + o1]));
-          double y = (double)(y0[i + o0] - (y1[i + o0] + y0[i + o1]));
-          m += m1[i + o1];
-          x += x1[i + o1];
-          y += y1[i + o1];
-          double a = m * y - x * x - x * (m - 1);
-          double c = x * nsig_b * std::sqrt(std::max(2 * (m - 1), 0.0));
-          bool ok = (m >= min_count) & (x >= 0) & (a > c);
-          t[i] = ok ? 1.0 : 0.0;
-        }
-        for (int i = a0; i < a1; ++i) {
-          drow[i] = !mrow[i] | (t[i] != 0.0);
-        }
+      clear_columns();
+      // Rows 0 .. ky - 1 enter before row 0 (row r enters at j = r - ky)
+      for (int r = 0; r < std::min(ky, ysize); ++r) {
+        update_columns(&src[r * xsize], mk + r * xsize, xsize, pad, true, true);
       }
-    }
-
-    /**
-     * Compute the threshold
-     * @param src - The input array
-     * @param mask - The mask array
-     * @param gain - The gain array
-     * @param dst The output array
-     */
-    template <typename T>
-    void compute_dispersion_threshold(const af::const_ref<T, af::c_grid<2> >& src,
-                                      const af::const_ref<bool, af::c_grid<2> >& mask,
-                                      const af::const_ref<double, af::c_grid<2> >& gain,
-                                      af::ref<bool, af::c_grid<2> > dst) {
-      std::size_t ysize = src.accessor()[0];
-      std::size_t xsize = src.accessor()[1];
-      int kx = kernel_size_[1];
-      int ky = kernel_size_[0];
-      std::size_t next_row = 0;
-      for (std::size_t j = 0, k = 0; j < ysize; ++j) {
-        int j0 = j - ky - 1, j1 = j + ky;
-        j1 = j1 < (int)ysize ? j1 : ysize - 1;
-        for (; next_row <= (std::size_t)j1; ++next_row) {
-          compute_sat_row(next_row, src, mask);
+      for (int j = 0; j < ysize; ++j) {
+        int r_in = j + ky, r_out = j - ky - 1;
+        if (r_in < ysize && r_out >= 0) {
+          update_columns2(&src[r_in * xsize],
+                          mk + r_in * xsize,
+                          &src[r_out * xsize],
+                          mk + r_out * xsize,
+                          xsize,
+                          pad,
+                          true);
+        } else if (r_in < ysize) {
+          update_columns(&src[r_in * xsize], mk + r_in * xsize, xsize, pad, true, true);
+        } else if (r_out >= 0) {
+          update_columns(
+            &src[r_out * xsize], mk + r_out * xsize, xsize, pad, false, true);
         }
-        for (std::size_t i = 0; i < xsize; ++i, ++k) {
-          double m, x, y;
-          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
-          dst[k] = false;
-          if (!mask[k]) {
-            dst[k] = true;
-          } else if (m >= min_count_ && x >= 0) {
-            double a = m * y - x * x;
-            double c = gain[k] * x * (m - 1 + nsig_b_ * std::sqrt(2 * (m - 1)));
-            dst[k] = (a > c);
+        horizontal_sums(xsize, pad, kx, true);
+        const double* __restrict hm = &sum_m_[0];
+        const double* __restrict hx = &sum_x_[0];
+        const double* __restrict hy = &sum_y_[0];
+        const unsigned char* __restrict mrow = mk + j * xsize;
+        bool* __restrict drow = &dst[j * xsize];
+        double* __restrict t = &scratch_[0];
+        if (gain == NULL) {
+          for (std::size_t i = 0; i < xsize; ++i) {
+            double m = hm[i], x = hx[i], y = hy[i];
+            double a = m * y - x * x - x * (m - 1);
+            double c = x * nsig_b * std::sqrt(std::max(2 * (m - 1), 0.0));
+            bool ok = (m >= min_count) & (x >= 0) & (a > c);
+            t[i] = ok ? 1.0 : 0.0;
           }
+        } else {
+          const double* __restrict g = gain + j * xsize;
+          for (std::size_t i = 0; i < xsize; ++i) {
+            double m = hm[i], x = hx[i], y = hy[i];
+            double a = m * y - x * x;
+            double c =
+              g[i] * x * (m - 1 + nsig_b * std::sqrt(std::max(2 * (m - 1), 0.0)));
+            bool ok = (m >= min_count) & (x >= 0) & (a > c);
+            t[i] = ok ? 1.0 : 0.0;
+          }
+        }
+        // Masked pixels are set as non-background in order to prevent them
+        // from affecting the erosion calculation.
+        for (std::size_t i = 0; i < xsize; ++i) {
+          drow[i] = (mrow[i] == 0) | (t[i] != 0.0);
         }
       }
     }
@@ -1420,82 +1388,74 @@ namespace dials { namespace algorithms {
       }
     }
 
-    /** The final test for one pixel; dst_k is the eroded dispersion mask */
-    template <typename T>
-    bool final_pixel(bool mk, bool dst_k, T v, double m, double x, double g) const {
-      if (mk && m >= 0 && x >= 0) {
-        bool dispersion_mask = !dst_k;
-        bool global_mask = v > threshold_;
-        double mean = (m >= 2 ? (x / m) : 0);
-        bool local_mask = v >= (mean + nsig_s_ * std::sqrt(g * mean));
-        return dispersion_mask && global_mask && local_mask;
-      }
-      return false;
-    }
-
     /**
-     * Compute the final threshold. The summed area table is filled again from
-     * dst; each table row is computed before the pass overwrites that row of
-     * dst. gain may be null (unit gain).
+     * Compute the final threshold. The local sums use the eroded dispersion
+     * mask in dst; rows of dst are copied to a ring before being overwritten,
+     * for when they leave the window. gain may be null (unit gain).
      */
     template <typename T>
     void compute_final_threshold(const af::const_ref<T, af::c_grid<2> >& src,
                                  const af::const_ref<bool, af::c_grid<2> >& mask,
                                  const double* gain,
                                  af::ref<bool, af::c_grid<2> > dst) {
-      std::size_t ysize = src.accessor()[0];
+      int ysize = src.accessor()[0];
       std::size_t xsize = src.accessor()[1];
       int kx = kernel_size_[1] + 2;
       int ky = kernel_size_[0] + 2;
-      int ilo, ihi;
-      interior_columns(kx, xsize, ilo, ihi);
+      std::size_t pad = kernel_size_[1] + 2;
+      const unsigned char* mk = reinterpret_cast<const unsigned char*>(&mask[0]);
+      unsigned char* dm = reinterpret_cast<unsigned char*>(&dst[0]);
       const double thr = threshold_;
       const double nsig_s = nsig_s_;
-      af::const_ref<bool, af::c_grid<2> > dmask(dst.begin(), dst.accessor());
-      std::size_t next_row = 0;
-      for (std::size_t j = 0; j < ysize; ++j) {
-        int j0 = j - ky - 1, j1 = j + ky;
-        j1 = j1 < (int)ysize ? j1 : ysize - 1;
-        for (; next_row <= (std::size_t)j1; ++next_row) {
-          compute_sat_row(next_row, src, dmask, false);
+      DIALS_ASSERT(ring_rows_ >= (std::size_t)ky + 2);
+      clear_columns();
+      for (int r = 0; r < std::min(ky, ysize); ++r) {
+        update_columns(&src[r * xsize], dm + r * xsize, xsize, pad, true, false);
+      }
+      for (int j = 0; j < ysize; ++j) {
+        int r_in = j + ky, r_out = j - ky - 1;
+        const unsigned char* saved =
+          r_out >= 0 ? &ring_[(r_out % ring_rows_) * xsize] : NULL;
+        if (r_in < ysize && r_out >= 0) {
+          update_columns2(&src[r_in * xsize],
+                          dm + r_in * xsize,
+                          &src[r_out * xsize],
+                          saved,
+                          xsize,
+                          pad,
+                          false);
+        } else if (r_in < ysize) {
+          update_columns(
+            &src[r_in * xsize], dm + r_in * xsize, xsize, pad, true, false);
+        } else if (r_out >= 0) {
+          update_columns(&src[r_out * xsize], saved, xsize, pad, false, false);
         }
-        const bool* __restrict mrow = &mask[j * xsize];
-        bool* __restrict drow = &dst[j * xsize];
+        horizontal_sums(xsize, pad, kx, false);
+        unsigned char* __restrict drow = dm + j * xsize;
+        std::memcpy(&ring_[(j % ring_rows_) * xsize], drow, xsize);
+        const double* __restrict hm = &sum_m_[0];
+        const double* __restrict hx = &sum_x_[0];
+        const unsigned char* __restrict mrow = mk + j * xsize;
         const T* __restrict srow = &src[j * xsize];
-        const double* grow = gain ? gain + j * xsize : NULL;
-        int a0 = ilo, a1 = ihi;
-        if (j0 < 0 || gain) a0 = a1 = 0;
-        for (int i = 0; i < (int)xsize; ++i) {
-          if (i == a0 && a1 > a0) {
-            i = a1 - 1;
-            continue;
-          }
-          double m, x, y;
-          window_sums<double>(i, j0, j1, kx, xsize, m, x, y);
-          drow[i] =
-            final_pixel<T>(mrow[i], drow[i], srow[i], m, x, grow ? grow[i] : 1.0);
-        }
-        if (a1 <= a0) continue;
-        const double* __restrict m0 = row_m(j0);
-        const double* __restrict x0 = row_x<double>(j0);
-        const double* __restrict m1 = row_m(j1);
-        const double* __restrict x1 = row_x<double>(j1);
-        const int o0 = -kx - 1, o1 = kx;
-        // all-double arithmetic first (vectorises), then the bool output
+        const double* g = gain ? gain + j * xsize : NULL;
         double* __restrict t = &scratch_[0];
-        for (int i = a0; i < a1; ++i) {
-          double m = m0[i + o0] - (m1[i + o0] + m0[i + o1]);
-          double x = (double)(x0[i + o0] - (x1[i + o0] + x0[i + o1]));
-          m += m1[i + o1];
-          x += x1[i + o1];
+        // The pixel is marked True if:
+        // 1. The pixel is valid
+        // 2. It has 1 or more unmasked neighbours
+        // 3. It is within the dispersion masked region
+        // 4. It is greater than the global threshold
+        // 5. It is greater than the local mean threshold
+        for (std::size_t i = 0; i < xsize; ++i) {
+          double m = hm[i], x = hx[i];
           double v = srow[i];
+          double gg = g ? g[i] : 1.0;
           double mean = (m >= 2 ? (x / std::max(m, 2.0)) : 0);
           bool ok = (m >= 0) & (x >= 0) & (v > thr)
-                    & (v >= (mean + nsig_s * std::sqrt(std::max(mean, 0.0))));
+                    & (v >= (mean + nsig_s * std::sqrt(std::max(gg * mean, 0.0))));
           t[i] = ok ? 1.0 : 0.0;
         }
-        for (int i = a0; i < a1; ++i) {
-          drow[i] = mrow[i] & !drow[i] & (t[i] != 0.0);
+        for (std::size_t i = 0; i < xsize; ++i) {
+          drow[i] = mrow[i] & (drow[i] ^ 1) & (unsigned char)(t[i] != 0.0);
         }
       }
     }
@@ -1514,21 +1474,18 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(src.accessor().all_eq(image_size_));
       DIALS_ASSERT(src.accessor().all_eq(mask.accessor()));
       DIALS_ASSERT(src.accessor().all_eq(dst.accessor()));
-      DIALS_ASSERT(sizeof(T) <= sizeof(double));
 
-      // Compute the dispersion threshold, filling the summed area table as it
-      // goes. This output is in dst which contains
+      // Compute the dispersion threshold. This output is in dst which contains
       // a mask where 1 is valid background and 0 is invalid pixels and stuff
       // above the dispersion threshold
-      compute_dispersion_threshold(src, mask, dst);
+      compute_dispersion_threshold(src, mask, (const double*)NULL, dst);
 
       // Erode the dispersion mask: N.B. this changes in place the definition of
       // dst from "pixels that are not background" to "pixels that are background"
       erode_dispersion_mask(mask, dst);
 
-      // Compute the final threshold. The summed area table is filled again
-      // from dst, now excluding the threshold pixels (which are set to false);
-      // each table row is computed before the pass overwrites that row of dst.
+      // Compute the final threshold, the local sums now excluding the
+      // threshold pixels (which are set to false)
       compute_final_threshold(src, mask, (const double*)NULL, dst);
     }
 
@@ -1549,49 +1506,23 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(src.accessor().all_eq(mask.accessor()));
       DIALS_ASSERT(src.accessor().all_eq(gain.accessor()));
       DIALS_ASSERT(src.accessor().all_eq(dst.accessor()));
-      DIALS_ASSERT(sizeof(T) <= sizeof(double));
-      compute_dispersion_threshold(src, mask, gain, dst);
+      compute_dispersion_threshold(src, mask, gain.begin(), dst);
       erode_dispersion_mask(mask, dst);
       compute_final_threshold(src, mask, gain.begin(), dst);
     }
 
   private:
-    double* row_m(std::size_t row) {
-      return &table_m_[(row % table_rows_) * image_size_[1]];
-    }
-    const double* row_m(std::size_t row) const {
-      return &table_m_[(row % table_rows_) * image_size_[1]];
-    }
-    template <typename T>
-    T* row_x(std::size_t row) {
-      return reinterpret_cast<T*>(&table_x_[0]) + (row % table_rows_) * image_size_[1];
-    }
-    template <typename T>
-    const T* row_x(std::size_t row) const {
-      return reinterpret_cast<const T*>(&table_x_[0])
-             + (row % table_rows_) * image_size_[1];
-    }
-    template <typename T>
-    T* row_y(std::size_t row) {
-      return reinterpret_cast<T*>(&table_y_[0]) + (row % table_rows_) * image_size_[1];
-    }
-    template <typename T>
-    const T* row_y(std::size_t row) const {
-      return reinterpret_cast<const T*>(&table_y_[0])
-             + (row % table_rows_) * image_size_[1];
-    }
-
     int2 image_size_;
     int2 kernel_size_;
     double nsig_b_;
     double nsig_s_;
     double threshold_;
     int min_count_;
-    std::size_t table_rows_;
-    std::vector<double> table_m_;  // integer counts, exact in double
-    std::vector<double> table_x_;
-    std::vector<double> table_y_;
+    std::vector<double> col_m_, col_x_, col_y_;
+    std::vector<double> sum_m_, sum_x_, sum_y_;
     std::vector<double> scratch_;
+    std::size_t ring_rows_;
+    std::vector<unsigned char> ring_;
     std::vector<unsigned char> erode_buffer_;
   };
 
