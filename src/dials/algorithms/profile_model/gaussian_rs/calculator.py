@@ -12,6 +12,7 @@ import collections
 import copy
 import logging
 import math
+import os
 
 import numpy as np
 
@@ -327,6 +328,39 @@ class ComputeEsdReflectingRange:
             self.seg = indices.as_numpy_array().astype(np.intp)[:-1]
             self.K = np.add.reduceat(self.n, self.seg)
 
+            # exp48: evaluate the target in threads over chunks of whole
+            # segments (scipy's erf and numpy release the GIL); the partial
+            # sums are added in chunk order
+            self._pool = None
+            self._chunks = None
+            nthreads = min(16, len(os.sched_getaffinity(0)))
+            if len(self.n) > 200000 and nthreads > 1 and not os.environ.get(
+                "EXP48_SERIAL_SIGMA_M"
+            ):
+                from concurrent.futures import ThreadPoolExecutor
+
+                e1, e2 = self.e1.as_numpy_array(), self.e2.as_numpy_array()
+                starts = np.append(self.seg, len(self.n))
+                bounds = np.searchsorted(
+                    starts, np.linspace(0, len(self.n), nthreads + 1)
+                )
+                bounds[0], bounds[-1] = 0, len(self.seg)
+                self._chunks = []
+                for c0, c1 in zip(bounds[:-1], bounds[1:]):
+                    if c1 <= c0:
+                        continue
+                    p0, p1 = starts[c0], starts[c1]
+                    self._chunks.append(
+                        (
+                            e1[p0:p1],
+                            e2[p0:p1],
+                            self.n[p0:p1],
+                            self.seg[c0:c1] - p0,
+                            self.K[c0:c1],
+                        )
+                    )
+                self._pool = ThreadPoolExecutor(len(self._chunks))
+
             # Set the starting values to try 1, 3 degrees seems sensible for
             # crystal mosaic spread
             start = math.log(0.1 * math.pi / 180)
@@ -339,7 +373,11 @@ class ComputeEsdReflectingRange:
             )
 
             # Get the solution
-            sigma = math.exp(optimizer.get_solution()[0])
+            try:
+                sigma = math.exp(optimizer.get_solution()[0])
+            finally:
+                if self._pool is not None:
+                    self._pool.shutdown()
 
             # Save the result
             self.sigma = sigma
@@ -351,6 +389,26 @@ class ComputeEsdReflectingRange:
             # Tiny value
             TINY = 1e-10
             assert sigma_m > TINY
+
+            if self._chunks is not None:
+                from scipy.special import erf
+
+                def part(chunk):
+                    e1, e2, n, seg, K = chunk
+                    zi = (erf(e1 / sigma_m) - erf(e2 / sigma_m)) / 2.0
+                    assert (zi >= 0).all()
+                    small = zi < TINY
+                    zi[small] = TINY
+                    seg_zi = np.add.reduceat(zi, seg)
+                    weighted = np.add.reduceat(n * np.log(zi), seg)
+                    total = np.sum(weighted + (1.0 - K) * np.log(seg_zi))
+                    return float(total), int(small.sum())
+
+                parts = list(self._pool.map(part, self._chunks))
+                assert sum(p[1] for p in parts) < len(self.n)
+                L = sum(p[0] for p in parts)
+                logger.debug("Sigma M: %f, log(L): %f", sigma_m * 180 / math.pi, L)
+                return -L
 
             # Calculate the two components to the fraction
             a = scitbx.math.erf(self.e1 / sigma_m)
