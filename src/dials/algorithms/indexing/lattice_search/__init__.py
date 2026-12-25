@@ -168,20 +168,26 @@ class LatticeSearch(indexer.Indexer):
                 )
         return experiments
 
-    def _prepare_candidate(self, cm):
-        """Index the reflections with a candidate orientation and apply the
-        candidate checks; return (experiments, reflections) or None if the
-        candidate is rejected."""
-        from dials.algorithms.indexing import non_primitive_basis
+    def _candidate_rows(self):
+        """exp48: rows of self.reflections used to score candidates, computed
+        once (before the evaluation workers fork) instead of per candidate.
 
+        Unindexed spots within d_min and the first 360 degrees of each scan, as
+        before; then an evenly strided subset of at most EXP48_CANDIDATE_MAX_REFL
+        (default 20000), as quicken scores candidates on a spot pool. Ranking uses
+        the fraction indexed and the RMSDs of a 20 refl/degree refinement subset,
+        which a subset estimates equally; the chosen crystal is re-indexed with
+        all spots afterwards."""
+        key = (id(self.reflections), len(self.reflections), self.d_min)
+        cached = getattr(self, "_candidate_rows_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
         sel = self.reflections["id"] == -1
         if self.d_min is not None:
             sel &= 1 / self.reflections["rlp"].norms() > self.d_min
-        xo, yo, zo = self.reflections["xyzobs.mm.value"].parts()
+        zo = self.reflections["xyzobs.mm.value"].parts()[2]
         imageset_id = self.reflections["imageset_id"]
-        experiments = ExperimentList()
         for i_expt, expt in enumerate(self.experiments):
-            # XXX Not sure if we still need this loop over self.experiments
             if expt.scan is not None and expt.scan.has_property("oscillation"):
                 start, end = expt.scan.get_oscillation_range()
                 if (end - start) > 360:
@@ -191,6 +197,22 @@ class LatticeSearch(indexer.Indexer):
                         & (zo > ((start * math.pi / 180) + 2 * math.pi)),
                         False,
                     )
+        rows = flex.size_t_range(len(sel)).select(sel)
+        max_refl = int(os.environ.get("EXP48_CANDIDATE_MAX_REFL", "20000"))
+        if max_refl > 0 and len(rows) > max_refl:
+            stride = -(-len(rows) // max_refl)
+            rows = rows.select(flex.size_t_range(0, len(rows), stride))
+        self._candidate_rows_cache = (key, rows)
+        return rows
+
+    def _prepare_candidate(self, cm):
+        """Index the reflections with a candidate orientation and apply the
+        candidate checks; return (experiments, reflections) or None if the
+        candidate is rejected."""
+        from dials.algorithms.indexing import non_primitive_basis
+
+        experiments = ExperimentList()
+        for expt in self.experiments:
             experiments.append(
                 Experiment(
                     imageset=expt.imageset,
@@ -201,7 +223,7 @@ class LatticeSearch(indexer.Indexer):
                     crystal=cm,
                 )
             )
-        refl = self.reflections.select(sel)
+        refl = self.reflections.select(self._candidate_rows())
         self.index_reflections(experiments, refl)
         if refl.get_flags(refl.flags.indexed).count(True) == 0:
             return None
@@ -273,6 +295,7 @@ class LatticeSearch(indexer.Indexer):
             )
 
         evaluator = model_evaluation.ModelEvaluation(self.all_params)
+        self._candidate_rows()  # exp48: once, before the workers fork
         # index_reflections applies a pending hkl_offset once and clears it;
         # keep that ordering by preparing serially in that case
         if os.environ.get("EXP48_SERIAL_CANDIDATES") or (
@@ -305,7 +328,9 @@ class LatticeSearch(indexer.Indexer):
             # evaluated than needed for max_refine accepted ones (+ < nproc).
             from libtbx import easy_mp
 
-            candidates = list(candidate_orientation_matrices)
+            # lazily: generating and filtering every basis vector combination
+            # costs seconds; take only as many waves as needed
+            candidates = iter(candidate_orientation_matrices)
             max_refine = self.params.basis_vector_combinations.max_refine
             nproc = self.params.nproc
             if nproc in (None, libtbx.Auto):
@@ -313,10 +338,13 @@ class LatticeSearch(indexer.Indexer):
             nproc = max(1, nproc)
             worker = _CandidateWorker(self, evaluator)
             results = []
-            for i in range(0, len(candidates), nproc):
+            while True:
+                wave = list(itertools.islice(candidates, nproc))
+                if not wave:
+                    break
                 outcomes = easy_mp.parallel_map(
                     worker,
-                    candidates[i : i + nproc],
+                    wave,
                     processes=nproc,
                     preserve_exception_message=True,
                 )

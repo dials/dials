@@ -211,8 +211,14 @@ def index(experiments, reflections, params):
         indexed_experiments = ExperimentList()
 
         nproc = params.indexing.nproc
+        sweep_params = params
         if nproc in (None, Auto):
-            nproc = min(len(os.sched_getaffinity(0)), len(experiments.imagesets()))
+            ncpu = len(os.sched_getaffinity(0))
+            nproc = min(ncpu, len(experiments.imagesets()))
+            # exp48: each sweep's candidate evaluation would otherwise also use
+            # every CPU (nproc x CPUs processes); give each sweep its share
+            sweep_params = copy.deepcopy(params)
+            sweep_params.indexing.nproc = max(1, ncpu // nproc)
         with concurrent.futures.ProcessPoolExecutor(max_workers=nproc) as pool:
             futures = {}
             # we might have multiple lattices per imageset, so need to select on imageset rather than experiment
@@ -233,7 +239,7 @@ def index(experiments, reflections, params):
                         _index_experiments,
                         elist,
                         refl,
-                        copy.deepcopy(params),
+                        copy.deepcopy(sweep_params),
                         known_crystal_models=known_crystal_models_this,
                         log_text=f"Indexing imageset id {iset_id} ({iset_id + 1}/{len(experiments.imagesets())})",
                     )

@@ -892,6 +892,10 @@ class ReflectionManager:
                 "Unable to calculate summary statistics for zero observations"
             )
             return
+        # exp48: the summary is for the log only; skip the sorts when it would
+        # not be shown (e.g. candidate evaluation in indexing logs at ERROR)
+        if not logger.isEnabledFor(logging.INFO):
+            return
 
         try:
             x_resid = l["x_resid"]
@@ -991,6 +995,10 @@ class StillsReflectionManager(ReflectionManager):
             logger.warning(
                 "Unable to calculate summary statistics for zero observations"
             )
+            return
+        # exp48: the summary is for the log only; skip the sorts when it would
+        # not be shown (e.g. candidate evaluation in indexing logs at ERROR)
+        if not logger.isEnabledFor(logging.INFO):
             return
 
         from scitbx.math import five_number_summary
@@ -1154,6 +1162,10 @@ class LaueReflectionManager(ReflectionManager):
                 "Unable to calculate summary statistics for zero observations"
             )
             return
+        # exp48: the summary is for the log only; skip the sorts when it would
+        # not be shown (e.g. candidate evaluation in indexing logs at ERROR)
+        if not logger.isEnabledFor(logging.INFO):
+            return
 
         from scitbx.math import five_number_summary
 
@@ -1243,6 +1255,10 @@ class TOFReflectionManager(LaueReflectionManager):
             logger.warning(
                 "Unable to calculate summary statistics for zero observations"
             )
+            return
+        # exp48: the summary is for the log only; skip the sorts when it would
+        # not be shown (e.g. candidate evaluation in indexing logs at ERROR)
+        if not logger.isEnabledFor(logging.INFO):
             return
 
         try:
