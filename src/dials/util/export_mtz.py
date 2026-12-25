@@ -572,6 +572,35 @@ def write_columns(mtz, reflection_table, polychromatic=False):
     mtz.set_data(mtz_data.to_numpy())
 
 
+# exp48: the reflection columns that write_columns reads, plus those needed
+# to assign batches and check the split
+_MTZ_SOURCE_COLUMNS = (
+    "id",
+    "miller_index",
+    "xyzobs.px.value",
+    "xyzcal.px",
+    "panel",
+    "batch",
+    "partiality",
+    "fractioncalc",
+    "intensity.prf.value",
+    "intensity.prf.variance",
+    "intensity.scale.value",
+    "intensity.scale.variance",
+    "intensity.sum.value",
+    "intensity.sum.variance",
+    "inverse_scale_factor",
+    "inverse_scale_factor_variance",
+    "background.sum.value",
+    "background.sum.variance",
+    "lp",
+    "qe",
+    "dqe",
+    "tof_cal",
+    "wavelength_cal",
+)
+
+
 def export_mtz(
     reflection_table,
     experiment_list,
@@ -780,6 +809,15 @@ def export_mtz(
     # ✓ decide a sensible BATCH increment to apply to the BATCH value between
     #   experiments and add this
 
+    # exp48: several experiments are split from a table of only the columns
+    # that are written (write_columns) or needed for the batches
+    split_source = reflection_table
+    if len(expids_in_table) > 1:
+        split_source = flex.reflection_table()
+        for k in _MTZ_SOURCE_COLUMNS:
+            if k in reflection_table:
+                split_source[k] = reflection_table[k]
+
     for id_ in expids_in_table.keys():
         # Grab our subset of the data
         loc = expids_in_list.index(
@@ -802,7 +840,7 @@ def export_mtz(
             # exp48: a single experiment needs no split
             reflections = reflection_table
         else:
-            reflections = reflection_table.select(reflection_table["id"] == id_)
+            reflections = split_source.select(split_source["id"] == id_)
         batch_offset = batch_offsets[loc]
         image_range = image_ranges[loc]
         if polychromatic:
