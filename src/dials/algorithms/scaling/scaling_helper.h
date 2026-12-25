@@ -403,6 +403,66 @@ scitbx::sparse::matrix<double> calc_jacobian_by_param(
   return Jacobian;
 }
 
+/**
+ * exp48: the chain-rule derivatives of a product of scale components, as
+ * basis_functions._calculate_derivatives assembles them: block i (the columns
+ * of derivatives[i]) is derivatives[i] with each row r multiplied by the
+ * product of scales[j][r] (j != i, in order) and constant_g[r] (if given).
+ * Built in one pass, each column written in order, so no compaction is
+ * needed; the values are the same products as row_multiply's.
+ */
+scitbx::sparse::matrix<double> calculate_chained_derivatives(
+  boost::python::list derivatives,
+  boost::python::list scales,
+  scitbx::af::const_ref<double> constant_g) {
+  typedef scitbx::sparse::matrix<double> matrix_t;
+  int n = boost::python::len(derivatives);
+  DIALS_ASSERT(n == boost::python::len(scales) && n > 0);
+  std::vector<matrix_t> d;
+  std::vector<scitbx::af::shared<double> > s;
+  std::size_t n_cols = 0;
+  for (int i = 0; i < n; i++) {
+    d.push_back(boost::python::extract<matrix_t>(derivatives[i])());
+    s.push_back(boost::python::extract<scitbx::af::shared<double> >(scales[i])());
+    n_cols += d.back().n_cols();
+  }
+  std::size_t n_obs = d[0].n_rows();
+  for (int i = 0; i < n; i++) {
+    DIALS_ASSERT(d[i].n_rows() == n_obs && s[i].size() == n_obs);
+  }
+  bool has_g = constant_g.size() > 0;
+  if (has_g) DIALS_ASSERT(constant_g.size() == n_obs);
+  matrix_t result(n_obs, n_cols);
+  std::vector<double> mult(n_obs);
+  std::size_t col0 = 0;
+  for (int i = 0; i < n; i++) {
+    for (std::size_t r = 0; r < n_obs; r++) mult[r] = 1.0;
+    for (int j = 0; j < n; j++) {
+      if (j == i) continue;
+      const double* sj = s[j].begin();
+      for (std::size_t r = 0; r < n_obs; r++) mult[r] *= sj[r];
+    }
+    if (has_g) {
+      for (std::size_t r = 0; r < n_obs; r++) mult[r] *= constant_g[r];
+    }
+    matrix_t& m = d[i];
+    m.compact();
+    long nc = (long)m.n_cols();
+    // (an OpenMP loop over the columns gave no gain on 6NKQ)
+    for (long c = 0; c < nc; c++) {
+      const matrix_t::column_type& in = m.col(c);
+      matrix_t::column_type& out = result.col(col0 + c);
+      for (matrix_t::const_row_iterator p = in.begin(); p != in.end(); ++p) {
+        std::size_t r = p.index();
+        out[r] = *p * mult[r];
+      }
+      out.set_compact(true);
+    }
+    col0 += m.n_cols();
+  }
+  return result;
+}
+
 scitbx::sparse::matrix<double> row_multiply(scitbx::sparse::matrix<double> m,
                                             scitbx::af::const_ref<double> v) {
   DIALS_ASSERT(m.n_rows() == v.size());

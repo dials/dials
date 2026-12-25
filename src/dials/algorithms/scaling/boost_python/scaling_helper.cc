@@ -77,6 +77,9 @@ namespace dials_scaling { namespace boost_python {
 
   void export_row_multiply() {
     def("row_multiply", &row_multiply, (arg("m"), arg("v")));
+    def("calculate_chained_derivatives",
+        &calculate_chained_derivatives,
+        (arg("derivatives"), arg("scales"), arg("constant_g")));
   }
 
   void export_limit_outlier_weights() {

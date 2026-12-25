@@ -9,7 +9,7 @@ from __future__ import annotations
 from scitbx import sparse
 
 from dials.array_family import flex
-from dials_scaling_ext import row_multiply
+from dials_scaling_ext import calculate_chained_derivatives, row_multiply
 
 
 class RefinerCalculator:
@@ -50,6 +50,14 @@ class RefinerCalculator:
             # only one active parameter, so don't need to chain rule any derivatives
             # for block_id in range(len(apm.n_obs)):
             return derivatives_list[0]
+        # exp48: in one C++ pass (same values as the loop below)
+        if sum(d.n_cols for d in derivatives_list) == apm.n_active_params:
+            g = apm.constant_g_values[block_id] if apm.constant_g_values else None
+            return calculate_chained_derivatives(
+                list(derivatives_list),
+                list(scales),
+                g if g is not None else flex.double(),
+            )
         derivatives = sparse.matrix(apm.n_obs[block_id], apm.n_active_params)
         col_idx = 0
         for i, d in enumerate(derivatives_list):
