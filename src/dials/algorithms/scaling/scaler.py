@@ -639,6 +639,10 @@ class SingleScaler(ScalerBase):
             self.reflection_table.size(), 0.0
         )
         n_blocks = self.params.scaling_options.nproc
+        # exp48: blocks of at most 500k reflections, so that the derivative
+        # matrices (for the variances) of all reflections are never held at
+        # once (9S04: 3+ GB)
+        n_blocks = max(n_blocks, -(-self.n_suitable_refl // 500000))
         n_start = 0
         all_scales = flex.double([])
         all_invsfvars = flex.double([])

@@ -14,6 +14,9 @@
 #include <cctbx/sgtbx/reciprocal_space_asu.h>
 #include <scitbx/array_family/shared.h>
 #include <algorithm>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #include <map>
 #include <set>
 #include <vector>
@@ -674,21 +677,59 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
     DIALS_ASSERT(block_start == n_param);
   }
   long n_cols_all = (long)col_component.size();
+  // exp48: built over chunks of rows in parallel: each chunk finds its rows
+  // in every column by binary search (the columns are sorted by row) and
+  // fills them visiting the columns in increasing global index, so each row
+  // is in column order (as the serial build gave) with no atomics or sort.
+  bool par_build = false;
+  int n_chunks = 1;
 #if defined(_OPENMP)
-  bool par_build = n_refl > 20000 && scitbx::omp_fork_safe();
+  par_build = n_refl > 20000 && scitbx::omp_fork_safe();
+  if (par_build) n_chunks = 4 * omp_get_max_threads();
 #endif
-  std::vector<std::size_t> start(n_refl + 1, 0);
+  if ((std::size_t)n_chunks > n_refl) n_chunks = (int)std::max<std::size_t>(n_refl, 1);
+  std::vector<std::size_t> chunk_row(n_chunks + 1);
+  for (int t = 0; t <= n_chunks; t++) {
+    chunk_row[t] = (std::size_t)((double)n_refl * t / n_chunks);
+  }
+  chunk_row[n_chunks] = n_refl;
+  // offsets[t * (n_cols_all + 1) + cc]: within column cc, the first element of
+  // row >= chunk_row[t]; one extra row of offsets for the end
+  std::vector<int> offsets((std::size_t)(n_chunks + 1) * n_cols_all);
 #if defined(_OPENMP)
 #pragma omp parallel for schedule(dynamic, 1) if (par_build)
 #endif
   for (long cc = 0; cc < n_cols_all; cc++) {
     const col_type& column = d[col_component[cc]]->col(col_local[cc]);
-    for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
-      std::size_t* target = &start[p.index() + 1];
+    col_type::const_iterator first = column.begin();
+    const int n = column.end() - first;
+    int lo = 0;
+    for (int t = 0; t <= n_chunks; t++) {
+      // first element with row >= chunk_row[t], searching from lo
+      std::size_t r = chunk_row[t];
+      int l = lo, h = n;
+      while (l < h) {
+        int m = l + (h - l) / 2;
+        col_type::const_iterator q = first;
+        q += m;
+        if (q.index() < r) l = m + 1; else h = m;
+      }
+      offsets[(std::size_t)t * n_cols_all + cc] = l;
+      lo = l;
+    }
+  }
+  std::vector<std::size_t> start(n_refl + 1, 0);
 #if defined(_OPENMP)
-#pragma omp atomic
+#pragma omp parallel for schedule(dynamic, 1) if (par_build)
 #endif
-      (*target)++;
+  for (int t = 0; t < n_chunks; t++) {
+    for (long cc = 0; cc < n_cols_all; cc++) {
+      const col_type& column = d[col_component[cc]]->col(col_local[cc]);
+      col_type::const_iterator p = column.begin();
+      p += offsets[(std::size_t)t * n_cols_all + cc];
+      col_type::const_iterator e = column.begin();
+      e += offsets[(std::size_t)(t + 1) * n_cols_all + cc];
+      for (; p != e; ++p) start[p.index() + 1]++;
     }
   }
   for (std::size_t i = 0; i < n_refl; i++) {
@@ -700,42 +741,24 @@ scitbx::af::shared<double> calc_sigmasq(boost::python::list derivatives,
 #if defined(_OPENMP)
 #pragma omp parallel for schedule(dynamic, 1) if (par_build)
 #endif
-  for (long cc = 0; cc < n_cols_all; cc++) {
-    const int c = col_component[cc];
-    const col_type& column = d[c]->col(col_local[cc]);
-    for (col_type::const_iterator p = column.begin(); p != column.end(); ++p) {
-      std::size_t i = p.index();
-      double v = *p;
-      for (int c2 = 0; c2 < n_components; c2++) {
-        if (c2 != c) v *= s[c2][i];
+  for (int t = 0; t < n_chunks; t++) {
+    for (long cc = 0; cc < n_cols_all; cc++) {
+      const int c = col_component[cc];
+      const col_type& column = d[c]->col(col_local[cc]);
+      col_type::const_iterator p = column.begin();
+      p += offsets[(std::size_t)t * n_cols_all + cc];
+      col_type::const_iterator e = column.begin();
+      e += offsets[(std::size_t)(t + 1) * n_cols_all + cc];
+      for (; p != e; ++p) {
+        std::size_t i = p.index();
+        double v = *p;
+        for (int c2 = 0; c2 < n_components; c2++) {
+          if (c2 != c) v *= s[c2][i];
+        }
+        std::size_t slot = next[i]++;
+        index[slot] = col_global[cc];
+        value[slot] = v;
       }
-      std::size_t slot;
-#if defined(_OPENMP)
-#pragma omp atomic capture
-#endif
-      slot = next[i]++;
-      index[slot] = col_global[cc];
-      value[slot] = v;
-    }
-  }
-  // Sort each row by column index (insertion sort: rows are short)
-  long n_refl_rows = (long)n_refl;
-#if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if (par_build)
-#endif
-  for (long ii = 0; ii < n_refl_rows; ii++) {
-    std::size_t b = start[ii], e = start[ii + 1];
-    for (std::size_t a = b + 1; a < e; a++) {
-      int ka = index[a];
-      double va = value[a];
-      std::size_t q = a;
-      while (q > b && index[q - 1] > ka) {
-        index[q] = index[q - 1];
-        value[q] = value[q - 1];
-        q--;
-      }
-      index[q] = ka;
-      value[q] = va;
     }
   }
 
