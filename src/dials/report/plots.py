@@ -1250,9 +1250,7 @@ class ResolutionPlotsAndStats:
 class AnomalousPlotter:
     def __init__(self, anomalous_array, strong_cutoff=0.0, n_bins=20):
         self.intensities_anom = anomalous_array.map_to_asu()
-        self.merged = self.intensities_anom.merge_equivalents(
-            use_internal_variance=False
-        ).array()
+        self._merged = None
         self.n_bins = n_bins
         self.strong_cutoff = strong_cutoff
         if strong_cutoff > 0.0:
@@ -1263,7 +1261,18 @@ class AnomalousPlotter:
                 use_internal_variance=False
             ).array()
 
-    def make_plots(self):
+    @property
+    def merged(self):
+        # exp48: only needed without a strong cutoff; merge when first used
+        if self._merged is None:
+            self._merged = self.intensities_anom.merge_equivalents(
+                use_internal_variance=False
+            ).array()
+        return self._merged
+
+    def make_plots(self, correlation_ratio_plot=None):
+        """correlation_ratio_plot: the del_anom_correlation_ratio(...) result,
+        if already computed (exp48: the scaling report makes it in parallel)."""
         d = {}
         if self.strong_cutoff > 0.0:
             d.update(self.del_anom_normal_plot(self.strong_merged, self.strong_cutoff))
@@ -1274,7 +1283,11 @@ class AnomalousPlotter:
             )
         else:
             d.update(self.del_anom_normal_plot(self.merged))
-        d.update(self.del_anom_correlation_ratio(self.intensities_anom))
+        if correlation_ratio_plot is None:
+            correlation_ratio_plot = self.del_anom_correlation_ratio(
+                self.intensities_anom
+            )
+        d.update(correlation_ratio_plot)
         return d
 
     def del_anom_correlation_ratio(self, unmerged_intensities):

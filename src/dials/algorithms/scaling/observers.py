@@ -299,20 +299,37 @@ def _make_scaling_html(scaling_script):
     if not (html_file or json_file):
         return
     # exp48: the three slow parts made at once in forked children
-    parts = [
-        lambda: make_scaling_model_plots(
-            scaling_script.experiments, scaling_script.reflections
-        ),
-        lambda: make_merging_stats_plots(scaling_script, make_stats_plots=False),
-        lambda: make_merging_stats_plots(scaling_script, make_batch_plots=False),
-    ]
     if hasattr(os, "fork") and not os.environ.get("EXP48_SERIAL_SCALING_REPORT"):
-        from dials.util.mp import fork_parallel_map
+        from dials.util.mp import ForkFuture, fork_parallel_map
 
+        # the anomalous correlation ratio plot (part of the merging stats
+        # plots, but independent of the rest) in a child of its own
+        anom_ratio = ForkFuture(
+            functools.partial(make_anomalous_correlation_ratio_plot, scaling_script)
+        )
+        parts = [
+            lambda: make_scaling_model_plots(
+                scaling_script.experiments, scaling_script.reflections
+            ),
+            lambda: make_merging_stats_plots(scaling_script, make_stats_plots=False),
+            lambda: make_merging_stats_plots(
+                scaling_script,
+                make_batch_plots=False,
+                anom_correlation_ratio_plot=anom_ratio,
+            ),
+        ]
         model_plots, batch_plots, merging_plots = fork_parallel_map(
             lambda part: part(), parts, len(parts)
         )
+        anom_ratio.wait()
     else:
+        parts = [
+            lambda: make_scaling_model_plots(
+                scaling_script.experiments, scaling_script.reflections
+            ),
+            lambda: make_merging_stats_plots(scaling_script, make_stats_plots=False),
+            lambda: make_merging_stats_plots(scaling_script, make_batch_plots=False),
+        ]
         model_plots, batch_plots, merging_plots = (part() for part in parts)
     merging_plots["batch_plots"] = batch_plots["batch_plots"]
     merging_plots["image_range_tables"] = batch_plots["image_range_tables"]
@@ -534,6 +551,7 @@ def make_merging_stats_plots(
     make_batch_plots=True,
     make_stats_plots=True,
     make_anom_plots=True,
+    anom_correlation_ratio_plot=None,
 ):
     """Make merging stats plots for HTML report"""
     d = {
@@ -595,10 +613,27 @@ def make_merging_stats_plots(
         d["misc_plots"].update(ip["misc_plots"])
         if not make_anom_plots:
             return d
-        intensities_anom = script.scaled_miller_array.as_anomalous_array()
-        intensities_anom = intensities_anom.map_to_asu().customized_copy(
-            info=script.scaled_miller_array.info()
-        )
+        intensities_anom = _scaled_anomalous_intensities(script)
         anom_plotter = AnomalousPlotter(intensities_anom, strong_cutoff=d_min)
-        d["anom_plots"].update(anom_plotter.make_plots())
+        if hasattr(anom_correlation_ratio_plot, "result"):  # a future
+            anom_correlation_ratio_plot = anom_correlation_ratio_plot.result()
+        d["anom_plots"].update(
+            anom_plotter.make_plots(correlation_ratio_plot=anom_correlation_ratio_plot)
+        )
     return d
+
+
+def _scaled_anomalous_intensities(script):
+    intensities_anom = script.scaled_miller_array.as_anomalous_array()
+    return intensities_anom.map_to_asu().customized_copy(
+        info=script.scaled_miller_array.info()
+    )
+
+
+def make_anomalous_correlation_ratio_plot(script):
+    """exp48: the anomalous correlation ratio plot of make_merging_stats_plots,
+    which does not depend on the other statistics (so can be made at once)."""
+    if not script.merging_statistics_result:
+        return None
+    plotter = AnomalousPlotter(_scaled_anomalous_intensities(script))
+    return plotter.del_anom_correlation_ratio(plotter.intensities_anom)
