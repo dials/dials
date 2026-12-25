@@ -315,11 +315,20 @@ def scaled_data_as_miller_array(
             refl_for_joint_table = refl_for_joint_table.select(good_refl_sel)
             joint_table.extend(refl_for_joint_table)
     else:
+        # exp48: select only the four columns used below, not the whole table
         reflection_table = reflection_table_list[0]
         good_refl_sel = ~reflection_table.get_flags(
             reflection_table.flags.bad_for_scaling, all=False
         )
-        joint_table = reflection_table.select(good_refl_sel)
+        joint_table = flex.reflection_table()
+        for col in [
+            "miller_index",
+            "intensity.scale.value",
+            "inverse_scale_factor",
+            "intensity.scale.variance",
+        ]:
+            joint_table[col] = reflection_table[col]
+        joint_table = joint_table.select(good_refl_sel)
     # Filter out negative scale factors to avoid merging statistics errors.
     # These are not removed from the output data, as it is likely one would
     # want to do further analysis e.g. delta cc1/2 and rescaling, to exclude

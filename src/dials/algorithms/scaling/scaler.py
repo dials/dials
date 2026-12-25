@@ -410,6 +410,28 @@ class SingleScaler(ScalerBase):
         """All reflections not bad for scaling or user excluded."""
         return self.reflection_table.select(self.suitable_refl_for_scaling_sel)
 
+    # exp48: the columns an IhTable reads (plus its additional "partiality")
+    _IH_TABLE_COLUMNS = (
+        "miller_index",
+        "asu_miller_index",
+        "intensity",
+        "variance",
+        "inverse_scale_factor",
+        "partiality",
+    )
+
+    def get_valid_reflections_for_Ih_table(self, remove_outliers=False):
+        """The valid reflections, with only the columns an IhTable reads, so
+        that the selection does not copy the whole reflection table."""
+        slim = flex.reflection_table()
+        for col in self._IH_TABLE_COLUMNS:
+            if col in self.reflection_table:
+                slim[col] = self.reflection_table[col]
+        slim = slim.select(self.suitable_refl_for_scaling_sel)
+        if remove_outliers:
+            slim = slim.select(~self.outliers)
+        return slim
+
     def get_work_set_reflections(self):
         valid = self.get_valid_reflections()
         return valid.select(~self.free_set_selection)
@@ -760,9 +782,7 @@ attempting to use all reflections for minimisation."""
     def _create_global_Ih_table(
         self, free_set_percentage=0, anomalous=False, remove_outliers=False
     ):
-        sel_reflections = self.get_valid_reflections()
-        if remove_outliers:
-            sel_reflections = sel_reflections.select(~self.outliers)
+        sel_reflections = self.get_valid_reflections_for_Ih_table(remove_outliers)
         free_Ih_table = None
         global_Ih_table = IhTable(
             [sel_reflections],
@@ -1020,13 +1040,10 @@ class MultiScalerBase(ScalerBase):
                 )
 
     def _create_global_Ih_table(self, anomalous=False, remove_outliers=False):
-        if remove_outliers:
-            tables = [
-                s.get_valid_reflections().select(~s.outliers)
-                for s in self.active_scalers
-            ]
-        else:
-            tables = [s.get_valid_reflections() for s in self.active_scalers]
+        tables = [
+            s.get_valid_reflections_for_Ih_table(remove_outliers)
+            for s in self.active_scalers
+        ]
         free_set_percentage = 0.0
         free_Ih_table = None
         if self.params.scaling_options.use_free_set:
@@ -1485,7 +1502,7 @@ class MultiScalerBase(ScalerBase):
             error_model = scalers[0]._experiment.scaling_model.error_model
             if not error_model.params.minimisation:
                 continue
-            tables = [s.get_valid_reflections().select(~s.outliers) for s in scalers]
+            tables = [s.get_valid_reflections_for_Ih_table(True) for s in scalers]
             space_group = scalers[0].experiment.crystal.get_space_group()
             Ih_table = IhTable(
                 tables,
