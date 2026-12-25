@@ -187,6 +187,35 @@ def index(experiments, reflections, params):
     if params.indexing.image_range:
         reflections = slice_reflections(reflections, params.indexing.image_range)
 
+    # exp48: indexing does not use the shoeboxes, but every select of the
+    # table copied them, and in forked per-sweep workers the copies touch the
+    # parent's shoebox buffers (copy-on-write: 6NKQ 17M page faults, 60 s
+    # sys). Index without them and attach them to the output by input row.
+    shoeboxes = None
+    if "shoebox" in reflections and _ROW_COLUMN not in reflections:
+        shoeboxes = reflections["shoebox"]
+        del reflections["shoebox"]
+        reflections[_ROW_COLUMN] = flex.size_t_range(len(reflections))
+    try:
+        indexed_experiments, indexed_reflections = _index_all(
+            experiments, reflections, params, known_crystal_models
+        )
+    finally:
+        if shoeboxes is not None:
+            reflections["shoebox"] = shoeboxes
+            del reflections[_ROW_COLUMN]
+    if shoeboxes is not None and indexed_reflections is not None:
+        if _ROW_COLUMN in indexed_reflections:
+            rows = indexed_reflections[_ROW_COLUMN]
+            del indexed_reflections[_ROW_COLUMN]
+            indexed_reflections["shoebox"] = shoeboxes.select(rows)
+    return indexed_experiments, indexed_reflections
+
+
+_ROW_COLUMN = "_exp48_index_input_row"
+
+
+def _index_all(experiments, reflections, params, known_crystal_models):
     if params.indexing.joint_indexing is Auto and len(experiments) > 1:
         if all(e.is_still() for e in experiments):
             params.indexing.joint_indexing = False
