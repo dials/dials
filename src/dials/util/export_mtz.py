@@ -798,7 +798,11 @@ def export_mtz(
             wavelength = list(wavelengths.values())[0].weighted_mean
             dataset_id = 1
 
-        reflections = reflection_table.select(reflection_table["id"] == id_)
+        if len(expids_in_table) == 1:
+            # exp48: a single experiment needs no split
+            reflections = reflection_table
+        else:
+            reflections = reflection_table.select(reflection_table["id"] == id_)
         batch_offset = batch_offsets[loc]
         image_range = image_ranges[loc]
         if polychromatic:
@@ -854,7 +858,12 @@ def export_mtz(
         ds.wavelength = wavelength.weighted_mean
 
     # Combine all of the experiment data columns before writing
-    combined_data = {k: v.deep_copy() for k, v in experiment_list[0].data.items()}
+    if len(experiment_list) == 1:
+        combined_data = dict(experiment_list[0].data)
+    else:
+        combined_data = {
+            k: v.deep_copy() for k, v in experiment_list[0].data.items()
+        }
     for experiment in experiment_list[1:]:
         for k, v in experiment.data.items():
             combined_data[k].extend(v)
@@ -943,12 +952,24 @@ class WavelengthGroup:
         self, reflection_tables: list[flex.reflection_table]
     ) -> None:
         n, nw = (0, 0)
+        # exp48: count integrated rows per identifier from the id column, not
+        # by selecting a copy of the table for each one
+        counts = []
+        for table in reflection_tables:
+            ids = table["id"].as_numpy_array()
+            integrated = table.get_flags(
+                table.flags.integrated, all=False
+            ).as_numpy_array()
+            per_id = np.bincount(ids[integrated & (ids >= 0)])
+            eids = table.experiment_identifiers()
+            id_of = dict(zip(eids.values(), eids.keys()))
+            counts.append((per_id, id_of))
         for i, w in zip(self.identifiers, self.wavelengths):
-            for table in reflection_tables:
-                refls = table.select_on_experiment_identifiers([i])
-                n_this = refls.select(
-                    refls.get_flags(refls.flags.integrated, all=False)
-                ).size()
+            for per_id, id_of in counts:
+                k = id_of.get(i)
+                if k is None:
+                    continue
+                n_this = int(per_id[k]) if k < len(per_id) else 0
                 if n_this:
                     n += n_this
                     nw += n_this * w
