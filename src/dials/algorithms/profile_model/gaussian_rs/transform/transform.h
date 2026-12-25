@@ -514,8 +514,18 @@ namespace dials { namespace algorithms { namespace profile_model {
                    af::versa<vec2<double>, af::c_grid<2> >& gc_array) const {
         af::versa<vec3<double>, af::c_grid<2> > sp(gc_array.accessor());
         panel.get_pixel_lab_coord_grid(x0_, y0_, attenuation_length, sp.ref());
+        // exp48: gc_from_lab with |s1| and the step divisions hoisted and one
+        // reciprocal square root per corner (equal to rounding)
+        const double s1len = s1_.length();
+        const vec3<double> e1s = e1_ / step_size_[2];
+        const vec3<double> e2s = e2_ / step_size_[1];
+        const double c2 = grid_cent_[2], c1 = grid_cent_[1];
+        const vec3<double> s1 = s1_;
         for (std::size_t k = 0; k < sp.size(); ++k) {
-          gc_array[k] = gc_from_lab(sp[k]);
+          const vec3<double> p = sp[k];
+          const double f = s1len / std::sqrt(p * p);
+          const vec3<double> ds = p * f - s1;
+          gc_array[k] = vec2<double>(c2 + e1s * ds, c1 + e2s * ds);
         }
       }
 
