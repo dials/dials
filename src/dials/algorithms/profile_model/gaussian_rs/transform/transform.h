@@ -315,70 +315,7 @@ namespace dials { namespace algorithms { namespace profile_model {
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
         gc_grid(panel, attenuation_length, gc_array);
 
-        // Loop through all the points in the shoebox. Calculate the polygon
-        // formed by the pixel in the local coordinate system. Find the points
-        // on the grid which intersect with the polygon and the fraction of the
-        // pixel area shared with each grid point. For each intersection, loop
-        // through the frames, mapping the fraction of the pixel value in each
-        // frame to the grid point.
-        af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
-        af::shared<Match> matches;
-        std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
-        // exp48: each frame overlaps only a few grid z-slices; loop over those
-        std::vector<int> kk_begin(shoebox_size_[0]), kk_end(shoebox_size_[0]);
-        for (int k = 0; k < shoebox_size_[0]; ++k) {
-          int b = grid_size_[0], e = 0;
-          for (int kk = 0; kk < grid_size_[0]; ++kk) {
-            if (zfraction(k, kk) != 0) {
-              if (kk < b) b = kk;
-              e = kk + 1;
-            }
-          }
-          kk_begin[k] = b < e ? b : 0;
-          kk_end[k] = b < e ? e : 0;
-        }
-        for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
-          if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
-            // This y-coordinate is outside the bounds of the panel
-            continue;
-          }
-          for (std::size_t i = 0; i < shoebox_size_[2]; ++i) {
-            if (x0_ + i < 0 | x0_ + i >= panel.get_image_size()[0]) {
-              // This x-coordinate is outside the bounds of the panel
-              continue;
-            }
-            // exp48: sum the pixel over frames into the grid frames first,
-            // then spread over the matched grid points; a pixel with no
-            // masked frame contributes nothing, so it is not clipped
-            bool any = false;
-            std::fill(pz.begin(), pz.end(), FloatType(0));
-            for (int k = 0; k < shoebox_size_[0]; ++k) {
-              if (mask(k, j, i)) {
-                any = true;
-                FloatType value = image(k, j, i);
-                for (int kk = kk_begin[k]; kk < kk_end[k]; ++kk) {
-                  pz[kk] += value * zfraction(k, kk);
-                }
-              }
-            }
-            if (!any) continue;
-            vert4 input(gc_array(j, i),
-                        gc_array(j, i + 1),
-                        gc_array(j + 1, i + 1),
-                        gc_array(j + 1, i));
-            matches.clear();
-            quad_to_grid(input, grid_size2, 0, matches);
-            for (int m = 0; m < matches.size(); ++m) {
-              FloatType fraction = matches[m].fraction;
-              int index = matches[m].out;
-              int ii = index % grid_size_[2];
-              int jj = index / grid_size_[2];
-              for (int kk = 0; kk < grid_size_[0]; ++kk) {
-                profile_(kk, jj, ii) += fraction * pz[kk];
-              }
-            }
-          }
-        }
+        map_pixels(panel, image, image, false, mask, gc_array);
       }
 
       /**
@@ -428,20 +365,42 @@ namespace dials { namespace algorithms { namespace profile_model {
           af::c_grid<2>(shoebox_size_[1] + 1, shoebox_size_[2] + 1));
         gc_grid(panel, attenuation_length, gc_array);
 
-        // Loop through all the points in the shoebox. Calculate the polygon
-        // formed by the pixel in the local coordinate system. Find the points
-        // on the grid which intersect with the polygon and the fraction of the
-        // pixel area shared with each grid point. For each intersection, loop
-        // through the frames, mapping the fraction of the pixel value in each
-        // frame to the grid point.
-        af::c_grid<2> grid_size2(grid_size_[1], grid_size_[2]);
-        af::shared<Match> matches;
-        std::vector<FloatType> pz(grid_size_[0]), bz(grid_size_[0]);
-        // exp48: each frame overlaps only a few grid z-slices; loop over those
-        std::vector<int> kk_begin(shoebox_size_[0]), kk_end(shoebox_size_[0]);
-        for (int k = 0; k < shoebox_size_[0]; ++k) {
-          int b = grid_size_[0], e = 0;
-          for (int kk = 0; kk < grid_size_[0]; ++kk) {
+        map_pixels(panel, image, bkgrd, true, mask, gc_array);
+      }
+
+      /**
+       * Loop through all the points in the shoebox. Calculate the polygon
+       * formed by the pixel in the local coordinate system. Find the points
+       * on the grid which intersect with the polygon and the fraction of the
+       * pixel area shared with each grid point. For each intersection, map
+       * the fraction of the pixel value in each frame to the grid point.
+       *
+       * exp48: each pixel is first summed over frames into the grid frames
+       * (frame by frame, so the image is read in order), then spread over the
+       * matched grid points into grid-frame-innermost buffers, which are
+       * copied into profile_ (and background_) at the end. Every element
+       * gets the same additions in the same order as before. A pixel with no
+       * masked frame contributes nothing, so it is not clipped.
+       */
+      void map_pixels(const Panel& panel,
+                      const af::const_ref<FloatType, af::c_grid<3> >& image,
+                      const af::const_ref<FloatType, af::c_grid<3> >& bkgrd,
+                      bool with_bkgrd,
+                      const af::const_ref<bool, af::c_grid<3> >& mask,
+                      const af::versa<vec2<double>, af::c_grid<2> >& gc_array) {
+        af::const_ref<FloatType, af::c_grid<2> > zfraction = zfraction_arr_.const_ref();
+        const int nz = shoebox_size_[0];
+        const int ny = shoebox_size_[1];
+        const int nx = shoebox_size_[2];
+        const int G = grid_size_[0];
+        const int gy = grid_size_[1];
+        const int gx = grid_size_[2];
+
+        // each frame overlaps only a few grid z-slices; loop over those
+        std::vector<int> kk_begin(nz), kk_end(nz);
+        for (int k = 0; k < nz; ++k) {
+          int b = G, e = 0;
+          for (int kk = 0; kk < G; ++kk) {
             if (zfraction(k, kk) != 0) {
               if (kk < b) b = kk;
               e = kk + 1;
@@ -450,35 +409,54 @@ namespace dials { namespace algorithms { namespace profile_model {
           kk_begin[k] = b < e ? b : 0;
           kk_end[k] = b < e ? e : 0;
         }
-        for (std::size_t j = 0; j < shoebox_size_[1]; ++j) {
+
+        // The pixels' sums over frames into the grid frames
+        const std::size_t npix = (std::size_t)ny * nx;
+        std::vector<FloatType> pz(npix * G, FloatType(0));
+        std::vector<FloatType> bz(with_bkgrd ? npix * G : 0, FloatType(0));
+        std::vector<uint8_t> any(npix, 0);
+        for (int k = 0; k < nz; ++k) {
+          const int kb = kk_begin[k];
+          const int ke = kk_end[k];
+          const bool* mk = &mask(k, 0, 0);
+          const FloatType* ik = &image(k, 0, 0);
+          const FloatType* bk = with_bkgrd ? &bkgrd(k, 0, 0) : 0;
+          for (std::size_t p = 0; p < npix; ++p) {
+            if (mk[p]) {
+              any[p] = 1;
+              FloatType* pzp = &pz[p * G];
+              const FloatType ivalue = ik[p];
+              for (int kk = kb; kk < ke; ++kk) {
+                pzp[kk] += ivalue * zfraction(k, kk);
+              }
+              if (with_bkgrd) {
+                FloatType* bzp = &bz[p * G];
+                const FloatType bvalue = bk[p];
+                for (int kk = kb; kk < ke; ++kk) {
+                  bzp[kk] += bvalue * zfraction(k, kk);
+                }
+              }
+            }
+          }
+        }
+
+        // Spread over the matched grid points
+        af::c_grid<2> grid_size2(gy, gx);
+        af::shared<Match> matches;
+        std::vector<FloatType> pt((std::size_t)gy * gx * G, FloatType(0));
+        std::vector<FloatType> bt(with_bkgrd ? pt.size() : 0, FloatType(0));
+        for (int j = 0; j < ny; ++j) {
           if (y0_ + j < 0 | y0_ + j >= panel.get_image_size()[1]) {
             // This y-coordinate is outside the bounds of the panel
             continue;
           }
-          for (std::size_t i = 0; i < shoebox_size_[2]; ++i) {
+          for (int i = 0; i < nx; ++i) {
             if (x0_ + i < 0 | x0_ + i >= panel.get_image_size()[0]) {
               // This x-coordinate is outside the bounds of the panel
               continue;
             }
-            // exp48: sum the pixel over frames into the grid frames first,
-            // then spread over the matched grid points; a pixel with no
-            // masked frame contributes nothing, so it is not clipped
-            bool any = false;
-            std::fill(pz.begin(), pz.end(), FloatType(0));
-            std::fill(bz.begin(), bz.end(), FloatType(0));
-            for (int k = 0; k < shoebox_size_[0]; ++k) {
-              if (mask(k, j, i)) {
-                any = true;
-                FloatType ivalue = image(k, j, i);
-                FloatType bvalue = bkgrd(k, j, i);
-                for (int kk = kk_begin[k]; kk < kk_end[k]; ++kk) {
-                  FloatType zf = zfraction(k, kk);
-                  pz[kk] += ivalue * zf;
-                  bz[kk] += bvalue * zf;
-                }
-              }
-            }
-            if (!any) continue;
+            const std::size_t p = (std::size_t)j * nx + i;
+            if (!any[p]) continue;
             // The corners of the image pixel mapped to transformed grid coordinates
             vert4 input(gc_array(j, i),
                         gc_array(j, i + 1),
@@ -486,15 +464,33 @@ namespace dials { namespace algorithms { namespace profile_model {
                         gc_array(j + 1, i));
             matches.clear();
             quad_to_grid(input, grid_size2, 0, matches);
+            const FloatType* pzp = &pz[p * G];
+            const FloatType* bzp = with_bkgrd ? &bz[p * G] : 0;
             for (int m = 0; m < matches.size(); ++m) {
-              FloatType fraction = matches[m].fraction;
-              int index = matches[m].out;
-              int jj = index / grid_size_[2];
-              int ii = index % grid_size_[2];
-              for (int kk = 0; kk < grid_size_[0]; ++kk) {
-                profile_(kk, jj, ii) += fraction * pz[kk];
-                background_(kk, jj, ii) += fraction * bz[kk];
+              const FloatType fraction = matches[m].fraction;
+              const std::size_t out = (std::size_t)matches[m].out * G;
+              FloatType* ptp = &pt[out];
+              for (int kk = 0; kk < G; ++kk) {
+                ptp[kk] += fraction * pzp[kk];
               }
+              if (with_bkgrd) {
+                FloatType* btp = &bt[out];
+                for (int kk = 0; kk < G; ++kk) {
+                  btp[kk] += fraction * bzp[kk];
+                }
+              }
+            }
+          }
+        }
+        for (int kk = 0; kk < G; ++kk) {
+          for (std::size_t q = 0; q < (std::size_t)gy * gx; ++q) {
+            profile_[kk * gy * gx + q] = pt[q * G + kk];
+          }
+        }
+        if (with_bkgrd) {
+          for (int kk = 0; kk < G; ++kk) {
+            for (std::size_t q = 0; q < (std::size_t)gy * gx; ++q) {
+              background_[kk * gy * gx + q] = bt[q * G + kk];
             }
           }
         }
