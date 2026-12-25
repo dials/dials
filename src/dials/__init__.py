@@ -26,3 +26,19 @@ def _stacktrace_tracer(error, trace, intercepted_call=_lss.set_last_exception):
 if _lss.set_last_exception.__doc__ != _stacktrace_tracer.__doc__:
     # ensure function is only redirected once
     _lss.set_last_exception = _stacktrace_tracer
+
+
+def _claim_openmp_before_fork():
+    """exp48: a forked child never starts an OpenMP thread pool.
+
+    scitbx::omp_fork_safe() lets the first process to ask own OpenMP and makes
+    forks of it run serially. If the parent had not asked yet, each forked
+    worker became an owner and started a full thread team: N workers x N
+    threads. The parent now claims ownership just before any fork."""
+    import os
+
+    os.environ.setdefault("SCITBX_OMP_OWNER_PID", str(os.getpid()))
+
+
+if hasattr(__import__("os"), "register_at_fork"):
+    __import__("os").register_at_fork(before=_claim_openmp_before_fork)
