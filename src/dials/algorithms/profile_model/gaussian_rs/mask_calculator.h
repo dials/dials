@@ -368,11 +368,19 @@ namespace dials { namespace algorithms { namespace profile_model {
         af::versa<vec3<double>, af::c_grid<2> > lab(
           af::c_grid<2>(ysize + 1, xsize + 1));
         panel.get_pixel_lab_coord_grid(x0, y0, attenuation_length, lab.ref());
-        for (int j = 0; j <= ysize; ++j) {
-          for (int i = 0; i <= xsize; ++i) {
-            vec2<double> gxy = cs.from_beam_vector(lab(j, i).normalize() * s0_length);
-            dxy_array(j, i) = (gxy[0] * gxy[0] + gxy[1] * gxy[1]) * delta_b_r2;
-          }
+        // exp48: from_beam_vector with the scaled axes hoisted and one square
+        // root and division per corner (equal to rounding)
+        const double s1_len = cs.s1().length();
+        DIALS_ASSERT(s1_len > 0);
+        const vec3<double> se1 = cs.e1_axis() / s1_len;
+        const vec3<double> se2 = cs.e2_axis() / s1_len;
+        const vec3<double> cs1 = cs.s1();
+        for (std::size_t n = 0; n < lab.size(); ++n) {
+          const vec3<double> p = lab[n];
+          const vec3<double> ds = p * (s0_length / std::sqrt(p * p)) - cs1;
+          const double g0 = se1 * ds;
+          const double g1 = se2 * ds;
+          dxy_array[n] = (g0 * g0 + g1 * g1) * delta_b_r2;
         }
 
         // exp48: the rotation term depends only on the frame and the in-plane
