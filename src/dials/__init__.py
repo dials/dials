@@ -22,16 +22,30 @@ def _tune_process_runtime():
     if _os.environ.get("DIALS_NO_RUNTIME_TUNING"):
         return
     _os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    # numpy madvise(MADV_HUGEPAGE)s every large array. On a host with
+    # fragmented memory each fault then stalls in direct compaction (8BXT
+    # scale 51 -> 28 s, 36GK scale 125 -> 97 s with this off).
+    _os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
+    try:
+        import numpy._core.multiarray as _ma
+    except ImportError:
+        _ma = None
+    if _ma is not None and hasattr(_ma, "_set_madvise_hugepage"):
+        _ma._set_madvise_hugepage(_os.environ["NUMPY_MADVISE_HUGEPAGE"] != "0")
     if not _os.sys.platform.startswith("linux"):
         return
     try:
         import ctypes
 
         libc = ctypes.CDLL(None)
-        m_trim_threshold, m_top_pad, m_mmap_max = -1, -2, -4
-        libc.mallopt(m_mmap_max, 0)
-        libc.mallopt(m_trim_threshold, 1 << 30)
-        libc.mallopt(m_top_pad, 64 << 20)
+        # (mallopt parameter, value, glibc env var that overrides it)
+        for param, value, env in (
+            (-4, 0, "MALLOC_MMAP_MAX_"),
+            (-1, 4 << 30, "MALLOC_TRIM_THRESHOLD_"),
+            (-2, 64 << 20, "MALLOC_TOP_PAD_"),
+        ):
+            if env not in _os.environ:
+                libc.mallopt(param, value)
     except (OSError, AttributeError):
         pass
 

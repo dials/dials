@@ -349,6 +349,7 @@ def _write_runtime_dispatcher_include():
         "# include at start\n"
         'if [ -z "$DIALS_NO_RUNTIME_TUNING" ]; then\n'
         '  export OMP_WAIT_POLICY="${OMP_WAIT_POLICY:-PASSIVE}"\n'
+        '  export NUMPY_MADVISE_HUGEPAGE="${NUMPY_MADVISE_HUGEPAGE:-0}"\n'
         "fi\n"
     )
     try:
