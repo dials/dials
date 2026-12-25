@@ -192,21 +192,31 @@ were considered for use when refining the scaling model.
                             raise DialsMergingStatisticsError(
                                 "no equivalent reflections"
                             )
-                        # exp48: the anomalous half in a forked child, at the
-                        # same time (the result pickles to a few kB)
+                        # exp48: map to the asu and sort the observations
+                        # once, here (OpenMP), for both halves; the anomalous
+                        # half in a forked child, at the same time (the result
+                        # pickles to a few kB)
+                        from iotbx.merging_statistics import _SortedAsuArrays
+
                         from dials.util.mp import ForkFuture
 
+                        cut_array.setup_binner(
+                            n_bins=script.params.output.merging.nbins
+                        )
+                        prep = _SortedAsuArrays(cut_array, anomalous=False)
                         anom_future = ForkFuture(
                             functools.partial(
                                 _overall_and_outer_bin_stats,
-                                cut_array.as_anomalous_array().map_to_asu(),
+                                cut_array,
                                 True,
                                 script.params,
+                                prep,
                             )
                         )
                         cut_stats = _overall_and_outer_bin_stats(
-                            cut_array, False, script.params
+                            cut_array, False, script.params, prep
                         )
+                        del prep
                         cut_anom_stats = anom_future.result()
                 except DialsMergingStatisticsError:
                     pass
@@ -216,11 +226,20 @@ were considered for use when refining the scaling model.
         logger.info(table_1_summary(stats, anom_stats, cut_stats, cut_anom_stats))
 
 
-def _overall_and_outer_bin_stats(i_obs, anomalous, params):
+def _overall_and_outer_bin_stats(i_obs, anomalous, params, prep=None):
     """The parts of iotbx dataset_statistics used by table_1_summary:
-    overall, bins[0] and bins[-1], without the bins in between."""
-    i_obs.setup_binner(n_bins=params.output.merging.nbins)
+    overall, bins[0] and bins[-1], without the bins in between.
+
+    prep (exp48): optional iotbx _SortedAsuArrays of i_obs (binned the same
+    way, with anomalous=False: it holds both the anomalous and non-anomalous
+    views)."""
+    if prep is None:
+        i_obs.setup_binner(n_bins=params.output.merging.nbins)
     binner = i_obs.binner()
+
+    def prepared(i_bin):
+        return {} if prep is None else {"prepared": prep.subset(i_bin)}
+
     kwargs = {
         "anomalous": anomalous,
         "sigma_filtering": None,
@@ -228,11 +247,14 @@ def _overall_and_outer_bin_stats(i_obs, anomalous, params):
         "cc_one_half_significance_level": 0.01,
     }
     return SimpleNamespace(
-        overall=merging_stats(i_obs, anomalous_probability_plot=True, **kwargs),
+        overall=merging_stats(
+            i_obs, anomalous_probability_plot=True, **prepared(None), **kwargs
+        ),
         bins=[
             merging_stats(
                 i_obs.select(binner.selection(i_bin)),
                 d_max_min=binner.bin_d_range(i_bin),
+                **prepared(i_bin),
                 **kwargs,
             )
             for i_bin in (binner.range_used()[0], binner.range_used()[-1])
