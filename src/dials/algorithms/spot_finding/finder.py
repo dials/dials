@@ -124,11 +124,17 @@ class ExtractPixelsFromImage:
         # Set the mask
         if self.mask is not None:
             assert len(self.mask) == len(mask)
-            mask = tuple(m1 & m2 for m1, m2 in zip(mask, self.mask))
+            # exp48: get_mask returns new arrays, so clear the pixels this mask
+            # excludes in place (their indices are computed once)
+            if getattr(self, "_mask_off", None) is None:
+                self._mask_off = tuple((~m).as_1d().iselection() for m in self.mask)
+            for m1, off in zip(mask, self._mask_off):
+                m1.as_1d().set_selected(off, False)
 
-        logger.debug(
-            f"Number of masked pixels for image {index}: {sum(m.count(False) for m in mask)}",
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                f"Number of masked pixels for image {index}: {sum(m.count(False) for m in mask)}",
+            )
 
         # Add the images to the pixel lists
         num_strong = 0
