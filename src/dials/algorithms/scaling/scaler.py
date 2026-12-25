@@ -601,10 +601,15 @@ class SingleScaler(ScalerBase):
             derivs_list = []
             for component in self.components.values():
                 component.update_reflection_data(block_selections=[block_isel])
-                comp_scales, d = component.calculate_scales_and_derivatives(block_id=0)
-                scales_list.append(comp_scales)
+                # exp48: derivatives only when the variances are wanted
                 if calc_cov:
+                    comp_scales, d = component.calculate_scales_and_derivatives(
+                        block_id=0
+                    )
                     derivs_list.append(d)
+                else:
+                    comp_scales = component.calculate_scales(block_id=0)
+                scales_list.append(comp_scales)
                 scales *= comp_scales
             all_scales.extend(scales)
             if calc_cov and self.var_cov_matrix.non_zeroes > 0:
