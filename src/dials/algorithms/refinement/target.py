@@ -45,6 +45,15 @@ phil_scope = parse(phil_str)
 RAD_TO_DEG = 180.0 / math.pi
 
 
+
+class TransposedJacobian:
+    """exp48: a dense Jacobian held as its transpose (nparam x nelem)."""
+
+    __slots__ = ("transpose",)
+
+    def __init__(self, transpose):
+        self.transpose = transpose
+
 class TargetFactory:
     @staticmethod
     def from_parameters_and_experiments(
@@ -458,7 +467,15 @@ class Target:
 
         nelem = len(matches) * len(self._grad_names)
         nparam = len(self._prediction_parameterisation)
-        jacobian = self._build_jacobian(reshaped, nelem=nelem, nparam=nparam)
+        if getattr(self, "_want_transposed_jacobian", False) and not isinstance(
+            self, SparseGradientsMixin
+        ):
+            # exp48: the caller takes J^T (no dense transpose)
+            jacobian = TransposedJacobian(
+                self._build_jacobian_transpose(reshaped, nelem=nelem, nparam=nparam)
+            )
+        else:
+            jacobian = self._build_jacobian(reshaped, nelem=nelem, nparam=nparam)
 
         return (residuals, jacobian, weights)
 
@@ -477,6 +494,19 @@ class Target:
 
         else:
             return None
+
+    @staticmethod
+    def _build_jacobian_transpose(grads_each_dim, nelem=None, nparam=None):
+        """exp48: as _build_jacobian, but return the transpose (nparam rows)."""
+        jacobian_t = flex.double(flex.grid(nparam, nelem))
+        nref = nelem // len(grads_each_dim)
+        row = flex.grid(1, nref)
+        for d, grads in enumerate(grads_each_dim):
+            for i, g in enumerate(grads):
+                g.reshape(row)
+                jacobian_t.matrix_paste_block_in_place(g, i, d * nref)
+                grads[i] = None
+        return jacobian_t
 
     @staticmethod
     def _build_jacobian(grads_each_dim, nelem=None, nparam=None) -> flex.double:

@@ -18,7 +18,7 @@ from scitbx.lstbx import normal_eqns, normal_eqns_solving
 
 from dials.algorithms.refinement import DialsRefineRuntimeError
 
-from .target import Target
+from .target import Target, TransposedJacobian
 
 logger = logging.getLogger(__name__)
 
@@ -745,16 +745,42 @@ class AdaptLstbx(Refinery, normal_eqns.non_linear_ls, normal_eqns.non_linear_ls_
                 )
 
             else:
-                for block in blocks:
-                    (
-                        residuals,
-                        jacobian,
-                        weights,
-                    ) = self._target.compute_residuals_and_gradients(block)
-                    if self._constr_manager is not None:
-                        jacobian = self._constr_manager.constrain_jacobian(jacobian)
+                # exp48: take a dense Jacobian transposed, straight into the
+                # normal equations, unless it is needed as J
+                use_t = (
+                    self._constr_manager is None
+                    and hasattr(self, "add_equations_transposed")
+                    and not any(
+                        k in self.history
+                        for k in (
+                            "parameter_correlation",
+                            "jacobian_structure",
+                            "condition_number",
+                        )
+                    )
+                )
+                self._target._want_transposed_jacobian = use_t
+                try:
+                    for block in blocks:
+                        (
+                            residuals,
+                            jacobian,
+                            weights,
+                        ) = self._target.compute_residuals_and_gradients(block)
+                        if isinstance(jacobian, TransposedJacobian):
+                            self.add_equations_transposed(
+                                residuals, jacobian.transpose, weights
+                            )
+                            jacobian = None
+                            continue
+                        if self._constr_manager is not None:
+                            jacobian = self._constr_manager.constrain_jacobian(
+                                jacobian
+                            )
 
-                    self.add_equations(residuals, jacobian, weights)
+                        self.add_equations(residuals, jacobian, weights)
+                finally:
+                    self._target._want_transposed_jacobian = False
 
                 # Keep reference to the Jacobian in case required by the Journal
                 self._jacobian = jacobian
