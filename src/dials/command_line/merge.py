@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 
 from dxtbx.model import ExperimentList
 from iotbx import mtz, phil
 
 from dials.algorithms.merging.merge import (
+    MergeJSONCollector,
     MTZDataClass,
     collect_html_data_from_merge,
     generate_r_free_flags,
@@ -29,6 +31,7 @@ from dials.util.exclude_images import (
     get_selection_for_valid_image_ranges,
 )
 from dials.util.export_mtz import log_summary, match_wavelengths
+from dials.util.mp import fork_map_capturing_logs
 from dials.util.options import ArgumentParser, reflections_and_experiments_from_files
 from dials.util.version import dials_version
 
@@ -268,9 +271,8 @@ def merge_data_to_mtz(
             reflections_subsets = reflections
 
     # merge and truncate the data for each wavelength group
-    for experimentlist, reflection_table, mtz_dataset in zip(
-        experiments_subsets, reflections_subsets, mtz_datasets
-    ):
+    def merge_group(group):
+        experimentlist, reflection_table, mtz_dataset = group
         # First generate two merge_equivalents objects, collect merging stats
         merged, merged_anomalous, stats_summary = merge(
             experimentlist,
@@ -290,6 +292,33 @@ def merge_data_to_mtz(
         process_merged_data(
             params, mtz_dataset, merged, merged_anomalous, stats_summary
         )
+        json_entry = None
+        if MergeJSONCollector.initiated:
+            json_entry = MergeJSONCollector.data.get(mtz_dataset.wavelength)
+        return mtz_dataset, json_entry
+
+    groups = list(zip(experiments_subsets, reflections_subsets, mtz_datasets))
+    ncpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
+    if (
+        len(groups) > 1
+        and ncpu > 1
+        and hasattr(os, "fork")
+        and not os.environ.get("EXP48_SERIAL_MERGE_WAVELENGTHS")
+    ):
+        # exp48: the wavelength groups are independent: merge them at once in
+        # forked children sharing the CPUs; logs are re-handled in group order
+        nproc = min(len(groups), ncpu)
+        results = fork_map_capturing_logs(
+            merge_group, groups, nproc, omp_threads=max(1, ncpu // nproc)
+        )
+        for i, ((mtz_dataset, json_entry), records) in enumerate(results):
+            log.rehandle_cached_records(records)
+            mtz_datasets[i] = mtz_dataset
+            if json_entry is not None:
+                MergeJSONCollector.data[mtz_dataset.wavelength] = json_entry
+    else:
+        for group in groups:
+            merge_group(group)
 
     if params.r_free_flags.reference:
         r_free_array = r_free_flags_from_reference(params, mtz_datasets)

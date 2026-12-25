@@ -344,6 +344,26 @@ def fork_parallel_map(func, iterable, nproc, callback=None, preserve_order=True)
     return results
 
 
+class _ResolvedFuture:
+    """A ForkFuture's result after it was pickled (see ForkFuture.__reduce__)."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def forked(self) -> bool:
+        return False
+
+    def wait(self):
+        pass
+
+    def result(self):
+        return self._value
+
+
+def _resolved_future(value):
+    return _ResolvedFuture(value)
+
+
 class ForkFuture:
     """exp48: run fn() in a forked child and collect its (picklable) result
     later; the child inherits the parent's data, so nothing is sent to it.
@@ -383,6 +403,11 @@ class ForkFuture:
         """True if fn() is running in a child (False: it will run in this
         process when result() is called)."""
         return self._pid is not None
+
+    def __reduce__(self):
+        # A future sent to another process (e.g. inside a forked worker's
+        # result) is resolved first: its pipe and child belong to this one.
+        return (_resolved_future, (self.result(),))
 
     def wait(self):
         """Wait for the child without using its result (no fallback)."""
