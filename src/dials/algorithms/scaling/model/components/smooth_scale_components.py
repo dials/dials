@@ -230,8 +230,73 @@ class SmoothScaleComponent1D(ScaleComponentBase, SmoothMixin):
         else:
             self._normalised_values.append(normalised_values)
             self._n_refl.append(normalised_values.size())
+        self._weights = [None] * len(self._n_refl)
+
+    def _cache_key(self, block_id):
+        return (
+            self._fixed_initial,
+            len(self.value),
+            self._normalised_values[block_id],
+            self._smoother,
+        )
+
+    def _valid_cached_weights(self, block_id):
+        weights = getattr(self, "_weights", None)
+        if not weights or block_id >= len(weights) or not weights[block_id]:
+            return None
+        w = weights[block_id]
+        key = self._cache_key(block_id)
+        k = w[0]
+        if k[0] == key[0] and k[1] == key[1] and k[2] is key[2] and k[3] is key[3]:
+            return w
+        return None
+
+    def _cached_weights(self, block_id):
+        """exp48: the smoother weights of a block depend only on its
+        coordinates, not on the parameters. From a block's second use
+        (minimisation; a single pass over all reflections stores nothing),
+        keep (key, weight, sumweight, dv_dp), weight with a column for every
+        parameter: the value is then weight * parameters / sumweight (equal to
+        the smoother's to ~1 ulp). The key holds the coordinates and smoother
+        objects and the parameter layout the weights were made for."""
+        weights = getattr(self, "_weights", None)
+        if (
+            weights is None
+            or block_id >= len(weights)
+            or self._n_refl[block_id] < 2
+        ):
+            return None
+        w = self._valid_cached_weights(block_id)
+        if w is not None:
+            return w
+        if weights[block_id] is None:
+            weights[block_id] = False  # seen once
+            return None
+        x = self._normalised_values[block_id]
+        _, weight, sumweight = self._smoother.multi_value_weight(x, self.value)
+        if not sumweight.all_gt(0.0):
+            weights[block_id] = None  # the smoother gives 0 there: no cache
+            return None
+        if self._fixed_initial:
+            _, w_free, _ = self._smoother.multi_value_weight_first_fixed(
+                x, self.value
+            )
+        else:
+            w_free = weight
+        w = (
+            self._cache_key(block_id),
+            weight,
+            sumweight,
+            row_multiply(w_free, 1.0 / sumweight),
+        )
+        weights[block_id] = w
+        return w
 
     def calculate_scales_and_derivatives(self, block_id=0):
+        cached = self._cached_weights(block_id)
+        if cached is not None:
+            _, weight, sumweight, dv_dp = cached
+            return (weight * self.value) / sumweight, dv_dp
         if self._n_refl[block_id] > 1:
             if self._fixed_initial:
                 (
@@ -267,6 +332,10 @@ class SmoothScaleComponent1D(ScaleComponentBase, SmoothMixin):
 
     def calculate_scales(self, block_id=0):
         """ "Only calculate the scales if needed, for performance."""
+        cached = self._valid_cached_weights(block_id)
+        if cached is not None:
+            _, weight, sumweight, _ = cached
+            return (weight * self.value) / sumweight
         if self._n_refl[block_id] > 1:
             value, _, __ = self._smoother.multi_value_weight(
                 self._normalised_values[block_id], self.value

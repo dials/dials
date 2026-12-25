@@ -776,11 +776,12 @@ def test_multiscaler_update_for_minimisation():
 
     block_list = multiscaler.Ih_table.blocked_data_list
 
-    assert list(block_list[0].inverse_scale_factors) == list(
-        expected_scales_for_block_1
+    # exp48: the smooth components' cached weights give the scales to ~1 ulp
+    assert list(block_list[0].inverse_scale_factors) == pytest.approx(
+        list(expected_scales_for_block_1)
     )
-    assert list(block_list[1].inverse_scale_factors) == list(
-        expected_scales_for_block_2
+    assert list(block_list[1].inverse_scale_factors) == pytest.approx(
+        list(expected_scales_for_block_2)
     )
     assert block_list[1].derivatives == expected_derivatives_for_block_2
     assert block_list[0].derivatives == expected_derivatives_for_block_1
