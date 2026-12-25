@@ -56,6 +56,35 @@ def _tune_process_runtime():
 _tune_process_runtime()
 
 
+_WORKER_TUNED = False
+
+
+def retain_freed_memory_in_worker():
+    """exp48: call in a forked worker process. The parent gives freed heap
+    back at once (trim threshold 0, above) so that workers do not copy a
+    retained parent heap; but a worker that then gives back each freed
+    block faults it in again for the next one (6NKQ integrate: 97M minor
+    faults, 340 s sys). Let workers keep up to EXP48_WORKER_TRIM_MB (default
+    1024) of free heap top."""
+    global _WORKER_TUNED
+    if _WORKER_TUNED:
+        return
+    _WORKER_TUNED = True
+    if _os.environ.get("DIALS_NO_RUNTIME_TUNING"):
+        return
+    if "MALLOC_TRIM_THRESHOLD_" in _os.environ:
+        return
+    if not _os.sys.platform.startswith("linux"):
+        return
+    mb = int(_os.environ.get("EXP48_WORKER_TRIM_MB", "1024"))
+    try:
+        import ctypes
+
+        ctypes.CDLL(None).mallopt(-1, min(mb, 2047) << 20)
+    except (OSError, AttributeError):
+        pass
+
+
 def release_freed_memory():
     """exp48: collect reference cycles and return free heap pages to the
     system (glibc malloc_trim). With mmap off (above), the heap keeps the

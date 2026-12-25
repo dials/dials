@@ -239,6 +239,7 @@ def execute_parallel_task(task):
     Helper function to run things on cluster
     """
 
+    dials.retain_freed_memory_in_worker()
     dials.util.log.config_simple_cached()
     result = task()
     handlers = logging.getLogger("dials").handlers
