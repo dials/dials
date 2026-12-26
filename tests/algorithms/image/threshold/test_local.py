@@ -292,3 +292,34 @@ class Test:
         result2_t = transpose_a_flex_bool(result2)
 
         assert (result1 == result2_t).all_eq(True)
+
+
+def test_dispersion_extended_ext_image_gain():
+    """exp48: thresholding raw counts with image_gain equals thresholding
+    raw / gain. With gain 2 the division is exact, so both must agree exactly."""
+    import numpy as np
+
+    from libtbx.phil import parse
+
+    from dials.command_line.find_spots import phil_scope
+    from dials.extensions.dispersion_extended_spotfinder_threshold_ext import (
+        DispersionExtendedSpotFinderThresholdExt,
+    )
+
+    rng = np.random.default_rng(42)
+    counts = rng.poisson(6, size=(200, 300))
+    counts[50:53, 60:63] += 200  # some spots
+    counts[120:122, 200:204] += 80
+    raw = flex.int(counts.astype(np.int32))
+    mask = flex.bool(raw.accessor(), True)
+    mask[10 * 300 + 10] = False
+    gain = 2.0
+    params = phil_scope.fetch(parse("")).extract()
+    a = DispersionExtendedSpotFinderThresholdExt(params).compute_threshold(
+        raw.as_double() / gain, mask
+    )
+    b = DispersionExtendedSpotFinderThresholdExt(params).compute_threshold(
+        raw, mask, image_gain=gain
+    )
+    assert a.count(True) > 0
+    assert list(a) == list(b)

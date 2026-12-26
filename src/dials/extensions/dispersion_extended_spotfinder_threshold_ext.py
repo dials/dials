@@ -24,8 +24,10 @@ class DispersionExtendedSpotFinderThresholdExt:
     def phil():
         return None
 
-    # exp48: the algorithm takes integer images as well as double
+    # exp48: the algorithm takes integer images as well as double, and raw
+    # counts with the gain they would be divided by (image_gain)
     accepts_integer_images = True
+    accepts_image_gain = True
 
     def __init__(self, params):
         """
@@ -36,42 +38,59 @@ class DispersionExtendedSpotFinderThresholdExt:
         self.params = params
         self._algorithm = None
 
-    def compute_threshold(self, image, mask, **kwargs):
+    def compute_threshold(self, image, mask, image_gain=None, **kwargs):
         r"""
         Compute the threshold.
 
         :param image: The image to process
         :param mask: The pixel mask on the image
+        :param image_gain: If given, image holds raw counts and the image to
+                           threshold is image / image_gain (exp48: the test is
+                           made on the counts, with the gain folded into it)
         :\*\*kwargs: Arbitrary keyword arguments
         :returns: A boolean mask showing foreground/background pixels
         """
 
         params = self.params
         if params.spotfinder.threshold.dispersion.global_threshold is libtbx.Auto:
-            if not isinstance(image, flex.double):
-                image = image.as_double()
+            corrected = image
+            if image_gain is not None:
+                corrected = image.as_double() / image_gain
+            elif not isinstance(image, flex.double):
+                corrected = image.as_double()
             params.spotfinder.threshold.dispersion.global_threshold = int(
-                estimate_global_threshold(image, mask)
+                estimate_global_threshold(corrected, mask)
             )
             logger.info(
                 "Setting global_threshold: %i",
                 params.spotfinder.threshold.dispersion.global_threshold,
             )
 
-        # exp48: build the strategy (and its C++ algorithm) once, not per image
-        if getattr(self, "_algorithm", None) is not None:
-            return self._algorithm(image, mask)
-        self._algorithm = DispersionExtendedThresholdStrategy(
-            kernel_size=params.spotfinder.threshold.dispersion.kernel_size,
-            gain=params.spotfinder.threshold.dispersion.gain,
-            mask=params.spotfinder.lookup.mask,
-            n_sigma_b=params.spotfinder.threshold.dispersion.sigma_background,
-            n_sigma_s=params.spotfinder.threshold.dispersion.sigma_strong,
-            min_count=params.spotfinder.threshold.dispersion.min_local,
-            global_threshold=params.spotfinder.threshold.dispersion.global_threshold,
-        )
-
-        return self._algorithm(image, mask)
+        # exp48: build the strategy (and its C++ algorithm) once per image
+        # gain, not per image. For x = raw / g the tests are scale-equivariant:
+        # var(x)/mean(x) > G * b  <=>  var(raw)/mean(raw) > g * G * b,
+        # x >= m + n * sqrt(G * m)  <=>  raw >= m' + n * sqrt(g * G * m'), and
+        # x > t  <=>  raw > g * t.
+        if not hasattr(self, "_algorithms"):
+            self._algorithms = {}
+        algorithm = self._algorithms.get(image_gain)
+        if algorithm is None:
+            scale = 1.0 if image_gain is None else image_gain
+            gain = params.spotfinder.threshold.dispersion.gain
+            if image_gain is not None:
+                gain = (1.0 if gain is None else gain) * image_gain
+            algorithm = DispersionExtendedThresholdStrategy(
+                kernel_size=params.spotfinder.threshold.dispersion.kernel_size,
+                gain=gain,
+                mask=params.spotfinder.lookup.mask,
+                n_sigma_b=params.spotfinder.threshold.dispersion.sigma_background,
+                n_sigma_s=params.spotfinder.threshold.dispersion.sigma_strong,
+                min_count=params.spotfinder.threshold.dispersion.min_local,
+                global_threshold=scale
+                * params.spotfinder.threshold.dispersion.global_threshold,
+            )
+            self._algorithms[image_gain] = algorithm
+        return algorithm(image, mask)
 
 
 def estimate_global_threshold(image, mask=None, plot=False):

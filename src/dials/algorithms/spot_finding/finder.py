@@ -63,17 +63,24 @@ class ExtractPixelsFromImage:
             detector = self.imageset.get_detector()
             assert len(self.mask) == len(detector)
 
-    def _use_raw_data(self):
+    def _raw_data_gains(self):
         """
-        Whether the raw image data can be passed to the threshold function in
-        place of the corrected data: the threshold must accept integer images
-        and the imageset must apply no gain or pedestal (as decided in
-        ImageSet::get_corrected_data).
+        Whether the threshold function can work on the raw image data in place
+        of the corrected data, and if so the per-panel gains the corrected data
+        would be divided by (None if not; all 1.0 when no gain applies).
+
+        The threshold must accept integer images, and the imageset must apply
+        no pedestal and no gain map, only constant per-panel gains (as decided
+        in ImageSet::get_corrected_data). With a gain other than 1 the threshold
+        is given the gain (see compute_threshold's image_gain): the test is the
+        same, but made on the integer counts, so it is exact. On the corrected
+        values raw / gain, ties (a pixel equal to its bound, common for integer
+        counts with gains like 1.5) were decided by rounding.
         """
-        use = getattr(self, "_raw_data_ok", None)
-        if use is not None:
-            return use
-        use = False
+        gains = getattr(self, "_raw_gains", False)
+        if gains is not False:
+            return gains
+        gains = None
         if getattr(
             self.threshold_function, "accepts_integer_images", False
         ) and not os.environ.get("EXP48_NO_RAW_SPOTFINDING"):
@@ -83,16 +90,22 @@ class ExtractPixelsFromImage:
                     lookup.gain.data is None or lookup.gain.data.empty()
                 ) and (lookup.pedestal.data is None or lookup.pedestal.data.empty())
                 detector = self.imageset.get_detector()
-                gains = [p.get_gain() for p in detector]
-                use_gain = all(g > 0 for g in gains) and any(
-                    abs(g - 1.0) > 1e-7 for g in gains
+                panel_gains = [p.get_gain() for p in detector]
+                use_gain = all(g > 0 for g in panel_gains) and any(
+                    abs(g - 1.0) > 1e-7 for g in panel_gains
                 )
                 use_pedestal = any(abs(p.get_pedestal()) > 1e-7 for p in detector)
-                use = no_maps and not use_gain and not use_pedestal
+                if no_maps and not use_pedestal:
+                    if not use_gain:
+                        gains = tuple(1.0 for _ in panel_gains)
+                    elif getattr(
+                        self.threshold_function, "accepts_image_gain", False
+                    ):
+                        gains = tuple(panel_gains)
             except Exception:
-                use = False
-        self._raw_data_ok = use
-        return use
+                gains = None
+        self._raw_gains = gains
+        return gains
 
     def __call__(self, index):
         """
@@ -115,7 +128,8 @@ class ExtractPixelsFromImage:
         # Get the image and mask. exp48: a threshold that accepts integer
         # images gets the raw data when it equals the corrected data (no gain
         # or pedestal), skipping the conversion of every pixel to double.
-        if self._use_raw_data():
+        raw_gains = self._raw_data_gains()
+        if raw_gains is not None:
             image = self.imageset.get_raw_data(index)
         else:
             image = self.imageset.get_corrected_data(index)
@@ -140,6 +154,11 @@ class ExtractPixelsFromImage:
         num_strong = 0
         average_background = 0
         for i_panel, (im, mk) in enumerate(zip(image, mask)):
+            # raw counts with a gain: the threshold is given the gain, and the
+            # spots get the corrected values, raw / gain as in get_corrected_data
+            gain_kwargs = {}
+            if raw_gains is not None and raw_gains[i_panel] != 1.0:
+                gain_kwargs = {"image_gain": raw_gains[i_panel]}
             if self.imageset.is_marked_for_rejection(index):
                 threshold_mask = flex.bool(im.accessor(), False)
             elif self.region_of_interest is not None:
@@ -159,13 +178,16 @@ class ExtractPixelsFromImage:
                     imageset=self.imageset,
                     i_panel=i_panel,
                     region_of_interest=self.region_of_interest,
+                    **gain_kwargs,
                 )
                 threshold_mask = flex.bool(im.accessor(), False)
                 threshold_mask[y0:y1, x0:x1] = tm_roi
             else:
                 threshold_mask = self.threshold_function.compute_threshold(
-                    im, mk, imageset=self.imageset, i_panel=i_panel
+                    im, mk, imageset=self.imageset, i_panel=i_panel, **gain_kwargs
                 )
+            if gain_kwargs:
+                im = im.as_double() / gain_kwargs["image_gain"]
 
             # Add the pixel list
             plist = PixelList(frame, im, threshold_mask)
