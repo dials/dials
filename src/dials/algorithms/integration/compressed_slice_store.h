@@ -109,24 +109,32 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(index < streams_.size());
       DIALS_ASSERT(n > 0);
       std::size_t nbytes = n * sizeof(float);
-      DIALS_ASSERT(nbytes < (std::size_t)std::numeric_limits<int>::max() / 2);
+      DIALS_ASSERT(nbytes < (std::size_t)std::numeric_limits<int>::max() / 4);
       reserve(n);
 
-      // Bitshuffle, then compress. Keep the raw floats if that doesn't help.
-      int32_t status = blosc2_bitshuffle(sizeof(float), nbytes, data, shuffled_.data());
-      DIALS_ASSERT(status == (int32_t)nbytes);
+      // One byte per pixel if the values allow; else bitshuffle, then
+      // compress, keeping the raw floats if that doesn't help.
       uint8_t* out = record_.data() + 4;
-      int csize = LZ4_compress_default(reinterpret_cast<const char*>(shuffled_.data()),
-                                       reinterpret_cast<char*>(out),
-                                       (int)nbytes,
-                                       (int)nbytes - 1);
       uint32_t header;
+      std::size_t csize = pack_bytes(data, n, out);
       if (csize > 0) {
-        header = (uint32_t)csize << 1;
+        header = ((uint32_t)csize << 2) | mode_bytes;
       } else {
-        std::memcpy(out, data, nbytes);
-        csize = nbytes;
-        header = ((uint32_t)nbytes << 1) | 1;
+        int32_t status =
+          blosc2_bitshuffle(sizeof(float), nbytes, data, shuffled_.data());
+        DIALS_ASSERT(status == (int32_t)nbytes);
+        int lz = LZ4_compress_default(reinterpret_cast<const char*>(shuffled_.data()),
+                                      reinterpret_cast<char*>(out),
+                                      (int)nbytes,
+                                      (int)nbytes - 1);
+        if (lz > 0) {
+          csize = lz;
+          header = ((uint32_t)csize << 2) | mode_lz4;
+        } else {
+          std::memcpy(out, data, nbytes);
+          csize = nbytes;
+          header = ((uint32_t)nbytes << 2) | mode_raw;
+        }
       }
       std::memcpy(record_.data(), &header, 4);
       std::size_t size = 4 + csize;
@@ -195,12 +203,16 @@ namespace dials { namespace algorithms {
         uint32_t header;
         std::memcpy(&header, p, 4);
         p += 4;
-        std::size_t csize = header >> 1;
+        std::size_t csize = header >> 2;
+        uint32_t mode = header & 3;
         DIALS_ASSERT(p + csize <= end);
-        if (header & 1) {
+        if (mode == mode_raw) {
           DIALS_ASSERT(csize == nbytes);
           std::memcpy(sdata, p, nbytes);
+        } else if (mode == mode_bytes) {
+          unpack_bytes(p, csize, n, sdata);
         } else {
+          DIALS_ASSERT(mode == mode_lz4);
           int dsize = LZ4_decompress_safe(reinterpret_cast<const char*>(p),
                                           reinterpret_cast<char*>(shuffled_.data()),
                                           (int)csize,
@@ -248,6 +260,63 @@ namespace dials { namespace algorithms {
 
   private:
     static const uint32_t npos = 0xffffffff;
+    // Slice record encodings (the low two bits of a record header)
+    static const uint32_t mode_lz4 = 0;
+    static const uint32_t mode_raw = 1;
+    static const uint32_t mode_bytes = 2;
+    // A byte of 255 marks a value stored in full after the bytes
+    static const uint8_t escape = 255;
+
+    /**
+     * Pack a slice as one byte per pixel: whole numbers 0 to 254 as their
+     * value, anything else (larger, negative, fractional, NaN) as an escape
+     * byte, its float stored exactly after the bytes, in pixel order. Integer
+     * counts from photon-counting detectors are almost all small, so this is
+     * about 1 B/px at the cost of a copy.
+     * @returns The record size, or 0 if more than 1/8 of the pixels escape
+     *          (the caller then compresses the slice with LZ4)
+     */
+    static std::size_t pack_bytes(const float* data, std::size_t n, uint8_t* out) {
+      std::size_t nesc = 0;
+      for (std::size_t i = 0; i < n; ++i) {
+        float v = data[i];
+        bool small = (v >= 0.0f) & (v < 255.0f);  // false for NaN
+        // the conversion is defined for small values only
+        uint8_t b = small ? (uint8_t)v : escape;
+        bool exact = small & ((float)b == v);
+        out[i] = exact ? b : escape;
+        nesc += !exact;
+      }
+      if (nesc * 8 > n) {
+        return 0;
+      }
+      for (std::size_t i = 0, k = 0; k < nesc; ++i) {
+        if (out[i] == escape) {
+          std::memcpy(out + n + k * sizeof(float), &data[i], sizeof(float));
+          ++k;
+        }
+      }
+      return n + nesc * sizeof(float);
+    }
+
+    /** Unpack a slice packed by pack_bytes */
+    static void unpack_bytes(const uint8_t* p,
+                             std::size_t size,
+                             std::size_t n,
+                             float* data) {
+      DIALS_ASSERT(size >= n && (size - n) % sizeof(float) == 0);
+      for (std::size_t i = 0; i < n; ++i) {
+        data[i] = (float)p[i];
+      }
+      std::size_t nesc = (size - n) / sizeof(float);
+      for (std::size_t i = 0, k = 0; k < nesc; ++i) {
+        DIALS_ASSERT(i < n);
+        if (p[i] == escape) {
+          std::memcpy(&data[i], p + n + k * sizeof(float), sizeof(float));
+          ++k;
+        }
+      }
+    }
     static const std::size_t payload_size = chunk_size - sizeof(uint32_t);
 
     struct Chunk {
