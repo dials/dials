@@ -8,9 +8,11 @@
  *  This code is distributed under the BSD license, a copy of which is
  *  included in the root directory of this package.
  */
+#include <cstring>
 #include <boost/python.hpp>
 #include <boost/python/def.hpp>
 #include <dials/algorithms/integration/processor.h>
+#include <dials/util/gil.h>
 #include <dials/algorithms/integration/integrator.h>
 #include <dials/algorithms/integration/manager.h>
 #include <dxtbx/array_family/flex_table_suite.h>
@@ -330,6 +332,141 @@ namespace dials { namespace algorithms { namespace boost_python {
                                compress);
   }
 
+  // exp48: the images in a list, as pointers valid while the list is alive
+  template <typename T>
+  std::vector<const Image<T>*> image_pointers(boost::python::list images) {
+    std::vector<const Image<T>*> result;
+    for (long i = 0; i < boost::python::len(images); ++i) {
+      const Image<T>& image = boost::python::extract<const Image<T>&>(images[i]);
+      result.push_back(&image);
+    }
+    return result;
+  }
+
+  bool is_int_image_list(boost::python::list images) {
+    DIALS_ASSERT(boost::python::len(images) > 0);
+    return boost::python::extract<const Image<int>&>(images[0]).check();
+  }
+
+  // exp48: the pixel copy runs without the GIL, so threads processing
+  // taken reflections can run meanwhile
+  template <typename T>
+  af::shared<std::size_t> next_extract_impl(ShoeboxProcessor& self,
+                                            boost::python::list images,
+                                            std::size_t nthreads) {
+    std::vector<const Image<T>*> ptrs = image_pointers<T>(images);
+    dials::util::ScopedGILRelease nogil;
+    return self.next_extract(ptrs, nthreads);
+  }
+
+  af::shared<std::size_t> next_extract_nogil(ShoeboxProcessor& self,
+                                             boost::python::list images,
+                                             std::size_t nthreads) {
+    return is_int_image_list(images) ? next_extract_impl<int>(self, images, nthreads)
+                                     : next_extract_impl<double>(self, images, nthreads);
+  }
+
+  // exp48: next_batches() then take() of each batch, with one release of the
+  // GIL; returns a list of (indices, rows) pairs
+  template <typename T>
+  boost::python::list next_take_impl(ShoeboxProcessor& self,
+                                     boost::python::list images,
+                                     std::size_t nthreads,
+                                     std::size_t batch_size) {
+    std::vector<const Image<T>*> ptrs = image_pointers<T>(images);
+    std::vector<af::shared<std::size_t> > inds;
+    std::vector<af::reflection_table> tables;
+    {
+      dials::util::ScopedGILRelease nogil;
+      inds = self.next_batches(ptrs, nthreads, batch_size);
+      for (std::size_t i = 0; i < inds.size(); ++i) {
+        tables.push_back(self.take(inds[i].const_ref()));
+      }
+    }
+    boost::python::list result;
+    for (std::size_t i = 0; i < inds.size(); ++i) {
+      result.append(boost::python::make_tuple(inds[i], tables[i]));
+    }
+    return result;
+  }
+
+  boost::python::list next_take_nogil(ShoeboxProcessor& self,
+                                      boost::python::list images,
+                                      std::size_t nthreads,
+                                      std::size_t batch_size) {
+    return is_int_image_list(images)
+             ? next_take_impl<int>(self, images, nthreads, batch_size)
+             : next_take_impl<double>(self, images, nthreads, batch_size);
+  }
+
+  // exp48: free the pixels of processed rows, on the worker thread that owns
+  // them, so that put() has less to do on the main thread
+  void release_shoeboxes_nogil(af::reflection_table reflections) {
+    if (!reflections.contains("shoebox")) {
+      return;
+    }
+    af::shared<Shoebox<> > shoebox = reflections["shoebox"];
+    dials::util::ScopedGILRelease nogil;
+    for (std::size_t i = 0; i < shoebox.size(); ++i) {
+      shoebox[i].deallocate();
+    }
+  }
+
+  // exp48: a new (ny, nx) flex array copied from a C-contiguous buffer of T,
+  // without the GIL (for images passed through shared memory)
+  template <typename T>
+  af::versa<T, af::flex_grid<> > flex_from_buffer(boost::python::object src,
+                                                 std::size_t ny,
+                                                 std::size_t nx) {
+    Py_buffer view;
+    if (PyObject_GetBuffer(src.ptr(), &view, PyBUF_C_CONTIGUOUS) != 0) {
+      boost::python::throw_error_already_set();
+    }
+    const std::size_t n = ny * nx;
+    if ((std::size_t)view.len != n * sizeof(T)) {
+      PyBuffer_Release(&view);
+      throw DIALS_ERROR("flex_from_buffer: buffer size does not match shape");
+    }
+    af::versa<T, af::flex_grid<> > out(af::flex_grid<>(ny, nx),
+                                       af::init_functor_null<T>());
+    {
+      dials::util::ScopedGILRelease nogil;
+      std::memcpy(out.begin(), view.buf, n * sizeof(T));
+    }
+    PyBuffer_Release(&view);
+    return out;
+  }
+
+  // exp48: put() a list of (indices, rows) pairs with one release of the GIL
+  void processor_put_many_nogil(ShoeboxProcessor& self, boost::python::list items) {
+    std::vector<af::shared<std::size_t> > inds;
+    std::vector<af::reflection_table> tables;
+    for (long i = 0; i < boost::python::len(items); ++i) {
+      boost::python::object item = items[i];
+      inds.push_back(boost::python::extract<af::shared<std::size_t> >(item[0])());
+      tables.push_back(boost::python::extract<af::reflection_table>(item[1])());
+    }
+    dials::util::ScopedGILRelease nogil;
+    for (std::size_t i = 0; i < inds.size(); ++i) {
+      self.put(inds[i].const_ref(), tables[i]);
+    }
+  }
+
+  // exp48: take() and put() touch only the processor's table and the batch,
+  // which no other thread uses meanwhile
+  af::reflection_table processor_take_nogil(ShoeboxProcessor& self,
+                                            af::const_ref<std::size_t> ind) {
+    dials::util::ScopedGILRelease nogil;
+    return self.take(ind);
+  }
+
+  void processor_put_nogil(ShoeboxProcessor& self,
+                           af::const_ref<std::size_t> ind,
+                           af::reflection_table reflections) {
+    dials::util::ScopedGILRelease nogil;
+    self.put(ind, reflections);
+  }
+
   /**
    * Wrapper class to allow python function to inherit
    */
@@ -408,18 +545,36 @@ namespace dials { namespace algorithms { namespace boost_python {
       .def("next", &ShoeboxProcessor::next<int>)
       .def("next_data_only", &ShoeboxProcessor::next_data_only<double>)
       .def("next_data_only", &ShoeboxProcessor::next_data_only<int>)
+      .def("next_extract",
+           &next_extract_nogil,
+           (arg("images"), arg("nthreads") = 1))
+      .def("next_take",
+           &next_take_nogil,
+           (arg("images"), arg("nthreads"), arg("batch_size")))
+      .def("put_many", &processor_put_many_nogil)
+      .def_readonly("wall_extract", &ShoeboxProcessor::wall_extract_)
+      .def_readonly("wall_take", &ShoeboxProcessor::wall_take_)
+      .def_readonly("wall_put", &ShoeboxProcessor::wall_put_)
+      .def("take", &processor_take_nogil)
+      .def("put", &processor_put_nogil)
       .def("frame0", &ShoeboxProcessor::frame0)
       .def("frame1", &ShoeboxProcessor::frame1)
       .def("frame", &ShoeboxProcessor::frame)
       .def("nframes", &ShoeboxProcessor::nframes)
       .def("npanels", &ShoeboxProcessor::npanels)
       .def("finished", &ShoeboxProcessor::finished)
+      .def("save", &ShoeboxProcessor::save)
       .def("extract_time", &ShoeboxProcessor::extract_time)
       .def("process_time", &ShoeboxProcessor::process_time)
       .def("compressed", &ShoeboxProcessor::compressed)
       .def("max_compressed_bytes", &ShoeboxProcessor::max_compressed_bytes)
       .def("set_trusted_range", &ShoeboxProcessor::set_trusted_range)
       .def("set_gain_pedestal", &ShoeboxProcessor::set_gain_pedestal);
+
+    def("release_shoeboxes", &release_shoeboxes_nogil);
+    def("flex_int_from_buffer", &flex_from_buffer<int>);
+    def("flex_double_from_buffer", &flex_from_buffer<double>);
+    def("flex_bool_from_buffer", &flex_from_buffer<bool>);
 
     def("max_memory_needed",
         &max_memory_needed,

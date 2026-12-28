@@ -12,10 +12,19 @@
 #include <boost/python/def.hpp>
 #include <dials/algorithms/background/glm/robust_poisson_mean.h>
 #include <dials/algorithms/background/glm/creator.h>
+#include <dials/util/gil.h>
 
 namespace dials { namespace algorithms { namespace background { namespace boost_python {
 
   using namespace boost::python;
+
+  // exp48: model the backgrounds without the GIL, so they can be modelled on
+  // several threads at once
+  af::shared<bool> glm_creator_shoebox_nogil(const GLMBackgroundCreator& self,
+                                             af::ref<Shoebox<> > sbox) {
+    dials::util::ScopedGILRelease nogil;
+    return self.shoebox(sbox);
+  }
 
   BOOST_PYTHON_MODULE(dials_algorithms_background_glm_ext) {
     class_<RobustPoissonMean>("RobustPoissonMean", no_init)
@@ -45,7 +54,7 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
     creator
       .def(init<GLMBackgroundCreator::Model, double, std::size_t, std::size_t>((
         arg("model"), arg("tuning_constant"), arg("max_iter"), arg("min_pixels") = 10)))
-      .def("__call__", &GLMBackgroundCreator::shoebox)
+      .def("__call__", &glm_creator_shoebox_nogil)
       .def("__call__", &GLMBackgroundCreator::volume);
 
     scope in_creator = creator;

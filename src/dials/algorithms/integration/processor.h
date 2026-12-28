@@ -20,6 +20,13 @@
 #include <list>
 #include <vector>
 #include <ctime>
+#include <atomic>
+#include <exception>
+#include <mutex>
+#include <thread>
+#include <condition_variable>
+#include <functional>
+#include <chrono>
 #include <boost/make_shared.hpp>
 #include <boost/shared_ptr.hpp>
 #include <dials/algorithms/integration/compressed_slice_store.h>
@@ -58,6 +65,111 @@ namespace dials { namespace algorithms {
   /**
    * A class to extract shoebox pixels from images
    */
+  /**
+   * exp48: a fixed set of threads to run f(i) for i in [0, n): run() uses
+   * this thread and the pool's, and returns when all are done. The first
+   * exception thrown is rethrown by run().
+   */
+  class ParallelFor {
+  public:
+    explicit ParallelFor(std::size_t nthreads) : generation_(0), stop_(false) {
+      for (std::size_t t = 1; t < nthreads; ++t) {
+        threads_.emplace_back([this]() { loop(); });
+      }
+    }
+
+    ~ParallelFor() {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_ = true;
+      }
+      wake_.notify_all();
+      for (std::size_t t = 0; t < threads_.size(); ++t) {
+        threads_[t].join();
+      }
+    }
+
+    std::size_t size() const {
+      return threads_.size() + 1;
+    }
+
+    void run(std::size_t n, const std::function<void(std::size_t)>& f) {
+      if (threads_.empty() || n <= 1) {
+        for (std::size_t i = 0; i < n; ++i) {
+          f(i);
+        }
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        f_ = &f;
+        n_ = n;
+        next_ = 0;
+        busy_ = threads_.size();
+        error_ = std::exception_ptr();
+        ++generation_;
+      }
+      wake_.notify_all();
+      work();
+      std::unique_lock<std::mutex> lock(mutex_);
+      done_.wait(lock, [this]() { return busy_ == 0; });
+      f_ = NULL;
+      if (error_) {
+        std::rethrow_exception(error_);
+      }
+    }
+
+  private:
+    void work() {
+      for (;;) {
+        std::size_t i = next_++;
+        if (i >= n_) {
+          break;
+        }
+        try {
+          (*f_)(i);
+        } catch (...) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (!error_) {
+            error_ = std::current_exception();
+          }
+          next_ = n_;
+        }
+      }
+    }
+
+    void loop() {
+      std::size_t seen = 0;
+      for (;;) {
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          wake_.wait(lock, [&]() { return stop_ || generation_ != seen; });
+          if (stop_) {
+            return;
+          }
+          seen = generation_;
+        }
+        work();
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          --busy_;
+        }
+        done_.notify_one();
+      }
+    }
+
+    std::vector<std::thread> threads_;
+    std::mutex mutex_;
+    std::condition_variable wake_, done_;
+    const std::function<void(std::size_t)>* f_ = NULL;
+    std::size_t n_ = 0;
+    std::atomic<std::size_t> next_{0};
+    std::size_t busy_ = 0;
+    std::size_t generation_;
+    bool stop_;
+    std::exception_ptr error_;
+  };
+
   class ShoeboxProcessor {
   public:
     /**
@@ -145,180 +257,16 @@ namespace dials { namespace algorithms {
      */
     template <typename T>
     void next(const Image<T>& image, Executor& executor) {
-      using dials::af::boost_python::reflection_table_suite::select_rows_index;
-      using dxtbx::af::flex_table_suite::set_selected_rows_index;
-      typedef Shoebox<>::float_type float_type;
-      typedef af::ref<float_type, af::c_grid<3> > sbox_data_type;
-      typedef af::ref<uint8_t, af::c_grid<3> > sbox_mask_type;
       DIALS_ASSERT(frame_ >= frame0_ && frame_ < frame1_);
       DIALS_ASSERT(image.npanels() == npanels_);
-
-      // Get the initial time
-      double start_time = timestamp();
-
-      // For each image, extract shoeboxes of reflections recorded.
-      // Allocate data where necessary
-      af::ref<Shoebox<> > shoebox = data_["shoebox"];
-      af::shared<std::size_t> process_indices;
       // With compression, if the shoeboxes finishing on this frame would take
       // too much memory decoded all at once, store their last slices too, and
       // decode and process them in batches afterwards.
       bool defer = compress_ && finishing_[frame_ - frame0_] > batch_bytes_;
       af::shared<std::size_t> unprocessed_indices;
-      for (std::size_t p = 0; p < image.npanels(); ++p) {
-        af::const_ref<std::size_t> ind = indices(frame_, p);
-        af::const_ref<T, af::c_grid<2> > data = image.data(p);
-        af::const_ref<bool, af::c_grid<2> > mask = image.mask(p);
-        DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
-        const bool tr = !trusted_lo_.empty();
-        const double tlo = tr ? trusted_lo_[p] : 0.0;
-        const double thi = tr ? trusted_hi_[p] : 0.0;
-        T tl, th;
-        trusted_bounds<T>(tlo, thi, tl, th);
-        // exp48: per-panel constant gain and pedestal applied to the copied
-        // pixels, (value - pedestal) / gain in double as in
-        // ImageSet::get_corrected_data, so raw images can be passed in
-        const bool gp = !gain_.empty();
-        const double gg = gp ? gain_[p] : 1.0;
-        const double pp = gp ? pedestal_[p] : 0.0;
-        for (std::size_t i = 0; i < ind.size(); ++i) {
-          DIALS_ASSERT(ind[i] < shoebox.size());
-          Shoebox<>& sbox = shoebox[ind[i]];
-          bool last = frame_ == sbox.bbox[5] - 1;
-          bool packed = compress_ && (!last || defer);
-          if (frame_ == sbox.bbox[4]) {
-            DIALS_ASSERT(sbox.is_data_allocated() == false);
-            DIALS_ASSERT(sbox.is_background_allocated() == false);
-            if (!packed) {
-              // exp48: a shoebox wholly on the image whose frames are all in
-              // this block has every element written below
-              bool covered = !flatten_ && sbox.bbox[0] >= 0 && sbox.bbox[2] >= 0
-                             && sbox.bbox[1] <= (int)data.accessor()[1]
-                             && sbox.bbox[3] <= (int)data.accessor()[0]
-                             && sbox.bbox[5] <= frame1_;
-              if (covered) {
-                sbox.allocate_data_uninitialised();
-              } else {
-                sbox.allocate_data();
-              }
-            }
-          } else if (compress_ && last && !packed) {
-            // Decode the earlier slices, then write this one in place
-            decode(ind[i], frame_ - sbox.bbox[4]);
-          }
-          int6 b = sbox.bbox;
-          sbox_data_type sdata = sbox.data.ref();
-          sbox_mask_type smask = sbox.mask.ref();
-          DIALS_ASSERT(b[1] > b[0]);
-          DIALS_ASSERT(b[3] > b[2]);
-          DIALS_ASSERT(b[5] > b[4]);
-          DIALS_ASSERT(frame_ >= b[4] && frame_ < b[5]);
-          int x0 = b[0];
-          int x1 = b[1];
-          int y0 = b[2];
-          int y1 = b[3];
-          int z0 = b[4];
-          int xs = x1 - x0;
-          int ys = y1 - y0;
-          int z = frame_ - z0;
-          int yi = (int)data.accessor()[0];
-          int xi = (int)data.accessor()[1];
-          int xb = x0 >= 0 ? 0 : std::abs(x0);
-          int yb = y0 >= 0 ? 0 : std::abs(y0);
-          int xe = x1 <= xi ? xs : xs - (x1 - xi);
-          int ye = y1 <= yi ? ys : ys - (y1 - yi);
-          if (packed) {
-            std::size_t n = (std::size_t)xs * ys;
-            if (xb == 0 && yb == 0 && xe == xs && ye == ys) {
-              // Every pixel is overwritten below
-              slice_data_.resize(n);
-              slice_mask_.resize(n);
-            } else {
-              // Pixels off the image stay zero, as in a newly allocated shoebox
-              slice_data_.assign(n, 0);
-              slice_mask_.assign(n, 0);
-            }
-          }
-          if (yb >= ye || xb >= xe) {
-            if (packed) {
-              store_->append(
-                ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
-              if (last) {
-                unprocessed_indices.push_back(ind[i]);
-              }
-            }
-            continue;
-          }
-          DIALS_ASSERT(yb >= 0 && ye <= ys);
-          DIALS_ASSERT(xb >= 0 && xe <= xs);
-          DIALS_ASSERT(yb + y0 >= 0 && ye + y0 <= yi);
-          DIALS_ASSERT(xb + x0 >= 0 && xe + x0 <= xi);
-          if (flatten_ && !packed) {
-            for (std::size_t y = yb; y < ye; ++y) {
-              for (std::size_t x = xb; x < xe; ++x) {
-                T v = data(y + y0, x + x0);
-                if (gp) {
-                  sdata(0, y, x) += ((double)v - pp) / gg;
-                } else {
-                  sdata(0, y, x) += v;
-                }
-                bool sv = smask(0, y, x) & Valid;
-                bool mv = mask(y + y0, x + x0)
-                          && (!tr || (tlo <= (double)v && (double)v <= thi));
-                smask(0, y, x) = (mv && (z == 0 ? true : sv) ? Valid : 0);
-              }
-            }
-          } else {
-            // exp48: row pointers so the copy vectorises; a packed slice is
-            // staged in slice_data_/slice_mask_, then appended to the store
-            const std::size_t nx = xe - xb;
-            for (std::size_t y = yb; y < ye; ++y) {
-              const T* __restrict drow = &data(y + y0, xb + x0);
-              const bool* __restrict mrow = &mask(y + y0, xb + x0);
-              float_type* __restrict srow =
-                packed ? slice_data_.data() + y * xs + xb : &sdata(z, y, xb);
-              uint8_t* __restrict smrow =
-                packed ? slice_mask_.data() + y * xs + xb : &smask(z, y, xb);
-              if (gp) {
-                const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
-                for (std::size_t x = 0; x < nx; ++x) {
-                  const T v = drow[x];
-                  srow[x] = (float_type)(((double)v - pp) / gg);
-                  uint8_t ok =
-                    m8[x] & (uint8_t)(!tr || ((v >= tl) & (v <= th)));
-                  smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
-                }
-              } else if (tr) {
-                // compare in T (integer bounds for integer data) with uint8
-                // arithmetic so the loop vectorises
-                const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
-                for (std::size_t x = 0; x < nx; ++x) {
-                  const T v = drow[x];
-                  srow[x] = (float_type)v;
-                  uint8_t ok = m8[x] & (uint8_t)(v >= tl) & (uint8_t)(v <= th);
-                  smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
-                }
-              } else {
-                for (std::size_t x = 0; x < nx; ++x) {
-                  srow[x] = (float_type)drow[x];
-                  smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
-                }
-              }
-            }
-            if (packed) {
-              store_->append(
-                ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
-            }
-          }
-          if (frame_ == sbox.bbox[5] - 1) {
-            process_indices.push_back(ind[i]);
-          }
-        }
-      }
-
-      // Update timing info
-      double end_time = timestamp();
-      extract_time_ += end_time - start_time;
+      af::shared<std::size_t> process_indices =
+        extract(image, defer, unprocessed_indices);
+      af::ref<Shoebox<> > shoebox = data_["shoebox"];
 
       // Process all the reflections and set the reflections
       if (defer) {
@@ -544,6 +492,13 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * @returns Whether the shoeboxes are kept after processing
+     */
+    bool save() const {
+      return save_;
+    }
+
+    /**
      * @returns The extract time
      */
     double extract_time() const {
@@ -555,6 +510,212 @@ namespace dials { namespace algorithms {
      */
     double process_time() const {
       return process_time_;
+    }
+
+    /**
+     * exp48: for the threaded integrator. Copy the pixels of the image into
+     * the shoeboxes, as next() does, but return the reflections whose last
+     * frame this is instead of processing them; pass them to take(). Safe to
+     * call without the GIL while other threads process taken reflections.
+     * @param image The image to process
+     * @returns The reflection indices, in the order next() processes them
+     */
+    template <typename T>
+    af::shared<std::size_t> next_extract(const std::vector<const Image<T>*>& images,
+                                         std::size_t nthreads) {
+      DIALS_ASSERT(!compress_);
+      DIALS_ASSERT(!images.empty());
+      DIALS_ASSERT(frame_ >= frame0_ && frame_ + (int)images.size() <= frame1_);
+      // A flat shoebox sums its frames, so they are copied one at a time
+      DIALS_ASSERT(images.size() == 1 || !flatten_);
+      for (std::size_t f = 0; f < images.size(); ++f) {
+        DIALS_ASSERT(images[f]->npanels() == npanels_);
+      }
+      double start_time = timestamp();
+      af::ref<Shoebox<> > shoebox = data_["shoebox"];
+
+      // Split each frame's shoeboxes into contiguous chunks, each copied by
+      // one thread. Different frames write different slices of a shoebox, so
+      // all of the frames' chunks are copied at once, once the shoeboxes
+      // starting on them are allocated. The chunks' completed reflections are
+      // joined in frame order, as extract() lists them frame by frame.
+      // The shoeboxes are copied in order of their first row on the panel, so
+      // that each chunk reads a band of the image, which stays in cache.
+      struct Chunk {
+        int frame;
+        std::size_t panel, i0, i1;
+        const std::size_t* order;
+      };
+      std::size_t total = 0;
+      std::vector<std::vector<std::size_t> > orders(images.size() * npanels_);
+      for (std::size_t f = 0; f < images.size(); ++f) {
+        for (std::size_t p = 0; p < npanels_; ++p) {
+          af::const_ref<std::size_t> ind = indices(frame_ + (int)f, p);
+          std::vector<std::size_t>& order = orders[f * npanels_ + p];
+          order.resize(ind.size());
+          for (std::size_t i = 0; i < ind.size(); ++i) {
+            order[i] = i;
+          }
+          std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            const int6& ba = shoebox[ind[a]].bbox;
+            const int6& bb = shoebox[ind[b]].bbox;
+            return ba[2] < bb[2] || (ba[2] == bb[2] && a < b);
+          });
+          total += ind.size();
+        }
+      }
+      std::size_t target = nthreads > 1 ? 4 * nthreads : 1;
+      std::size_t per = std::max<std::size_t>(64, (total + target - 1) / target);
+      std::vector<Chunk> chunks;
+      for (std::size_t f = 0; f < images.size(); ++f) {
+        for (std::size_t p = 0; p < npanels_; ++p) {
+          std::size_t n = indices(frame_ + (int)f, p).size();
+          for (std::size_t i0 = 0; i0 < n; i0 += per) {
+            Chunk c = {frame_ + (int)f,
+                       p,
+                       i0,
+                       std::min(n, i0 + per),
+                       &orders[f * npanels_ + p].front()};
+            chunks.push_back(c);
+          }
+        }
+      }
+      if (!pool_ || pool_->size() != nthreads) {
+        pool_ = boost::make_shared<ParallelFor>(nthreads);
+      }
+      pool_->run(chunks.size(), [&](std::size_t c) {
+        const Chunk& k = chunks[c];
+        af::const_ref<std::size_t> ind = indices(k.frame, k.panel);
+        std::size_t ny = images[0]->data(k.panel).accessor()[0];
+        std::size_t nx = images[0]->data(k.panel).accessor()[1];
+        for (std::size_t j = k.i0; j < k.i1; ++j) {
+          std::size_t i = k.order[j];
+          DIALS_ASSERT(ind[i] < shoebox.size());
+          Shoebox<>& sbox = shoebox[ind[i]];
+          if (sbox.bbox[4] == k.frame) {
+            DIALS_ASSERT(sbox.is_data_allocated() == false);
+            DIALS_ASSERT(sbox.is_background_allocated() == false);
+            allocate_shoebox(sbox, ny, nx);
+          }
+        }
+      });
+      std::vector<std::vector<std::size_t> > done(chunks.size());
+      af::shared<std::size_t> unprocessed_indices;  // only used with compression
+      pool_->run(chunks.size(), [&](std::size_t c) {
+        const Chunk& k = chunks[c];
+        extract_panel(*images[k.frame - frame_],
+                      shoebox,
+                      k.panel,
+                      k.i0,
+                      k.i1,
+                      k.frame,
+                      false,
+                      true,
+                      false,
+                      done[c],
+                      unprocessed_indices,
+                      k.order);
+      });
+      // The completed reflections, in the order extract() lists them
+      af::shared<std::size_t> result;
+      for (std::size_t f = 0; f < images.size(); ++f) {
+        for (std::size_t p = 0; p < npanels_; ++p) {
+          af::const_ref<std::size_t> ind = indices(frame_ + (int)f, p);
+          for (std::size_t i = 0; i < ind.size(); ++i) {
+            if (shoebox[ind[i]].bbox[5] - 1 == frame_ + (int)f) {
+              result.push_back(ind[i]);
+            }
+          }
+        }
+      }
+      frame_ += (int)images.size();
+      extract_time_ += timestamp() - start_time;
+      return result;
+    }
+
+    /**
+     * exp48: next_extract(), then the completed reflections not yet returned,
+     * in batches of about batch_size, once there are at least batch_size of
+     * them or the last frame has been read; otherwise none
+     * @param image The image to process
+     * @param nthreads The number of threads to copy the pixels with
+     * @param batch_size The number of reflections in a batch
+     * @returns The batches of reflection indices, in order
+     */
+    template <typename T>
+    std::vector<af::shared<std::size_t> > next_batches(
+      const std::vector<const Image<T>*>& images,
+      std::size_t nthreads,
+      std::size_t batch_size) {
+      DIALS_ASSERT(batch_size > 0);
+      double w0 = wall_now();
+      af::shared<std::size_t> ind = next_extract(images, nthreads);
+      wall_extract_ += wall_now() - w0;
+      held_.insert(held_.end(), ind.begin(), ind.end());
+      std::vector<af::shared<std::size_t> > result;
+      if (held_.size() >= batch_size || (finished() && !held_.empty())) {
+        std::size_t n = held_.size();
+        std::size_t nb = (n + batch_size - 1) / batch_size;
+        for (std::size_t b = 0; b < nb; ++b) {
+          std::size_t j = b * n / nb;
+          std::size_t k = (b + 1) * n / nb;
+          result.push_back(af::shared<std::size_t>(&held_[0] + j, &held_[0] + k));
+        }
+        held_.clear();
+      }
+      return result;
+    }
+
+    /**
+     * exp48: the rows of complete shoeboxes, to process on another thread, as
+     * process() passes them to the executor. Unless the shoeboxes are saved,
+     * the table's copies are released, so the returned rows own their pixels.
+     * @param ind The reflection indices
+     * @returns The selected rows
+     */
+    af::reflection_table take(af::const_ref<std::size_t> ind) {
+      using dials::af::boost_python::reflection_table_suite::select_rows_index;
+      struct Timer {
+        double& t;
+        double t0;
+        Timer(double& t_) : t(t_), t0(wall_now()) {}
+        ~Timer() {
+          t += wall_now() - t0;
+        }
+      } timer(wall_take_);
+      af::ref<Shoebox<> > shoebox = data_["shoebox"];
+      for (std::size_t i = 0; i < ind.size(); ++i) {
+        DIALS_ASSERT(ind[i] < shoebox.size());
+        if (!shoebox[ind[i]].is_background_allocated()) {
+          shoebox[ind[i]].allocate_background();
+        }
+      }
+      af::reflection_table reflections = select_rows_index(data_, ind);
+      if (!save_) {
+        for (std::size_t i = 0; i < ind.size(); ++i) {
+          shoebox[ind[i]].deallocate();
+        }
+      }
+      return reflections;
+    }
+
+    /**
+     * exp48: store the processed rows from take() back in the table, as
+     * process() does. Unless saved, their shoeboxes are left deallocated.
+     * @param ind The reflection indices passed to take()
+     * @param reflections The processed rows
+     */
+    void put(af::const_ref<std::size_t> ind, af::reflection_table reflections) {
+      using dxtbx::af::flex_table_suite::set_selected_rows_index;
+      double w0 = wall_now();
+      if (!save_) {
+        af::ref<Shoebox<> > shoebox = reflections["shoebox"];
+        for (std::size_t i = 0; i < shoebox.size(); ++i) {
+          shoebox[i].deallocate();
+        }
+      }
+      set_selected_rows_index(data_, ind, reflections);
+      wall_put_ += wall_now() - w0;
     }
 
     /**
@@ -572,6 +733,248 @@ namespace dials { namespace algorithms {
     }
 
   private:
+    /**
+     * Copy the pixels of the image into the shoeboxes recorded on it
+     * @param image The image
+     * @param defer Store the last slices of compressed shoeboxes too
+     * @param unprocessed_indices Deferred shoeboxes with no pixels on the image
+     * @returns The reflections whose last frame this is
+     */
+    template <typename T>
+    af::shared<std::size_t> extract(const Image<T>& image,
+                                    bool defer,
+                                    af::shared<std::size_t>& unprocessed_indices) {
+      // Get the initial time
+      double start_time = timestamp();
+
+      // For each image, extract shoeboxes of reflections recorded.
+      // Allocate data where necessary
+      af::ref<Shoebox<> > shoebox = data_["shoebox"];
+      std::vector<std::size_t> process_indices;
+      for (std::size_t p = 0; p < image.npanels(); ++p) {
+        extract_panel(image,
+                      shoebox,
+                      p,
+                      0,
+                      indices(frame_, p).size(),
+                      frame_,
+                      defer,
+                      false,
+                      true,
+                      process_indices,
+                      unprocessed_indices);
+      }
+
+      // Update timing info
+      double end_time = timestamp();
+      extract_time_ += end_time - start_time;
+      af::shared<std::size_t> result;
+      if (!process_indices.empty()) {
+        result.insert(result.end(), &process_indices.front(), &process_indices.back() + 1);
+      }
+      return result;
+    }
+
+    /**
+     * Allocate a shoebox's data and mask, uninitialised if every element will
+     * be written (wholly on the image, all of its frames in this block)
+     * @param sbox The shoebox
+     * @param ny The height of the panel
+     * @param nx The width of the panel
+     */
+    void allocate_shoebox(Shoebox<>& sbox, std::size_t ny, std::size_t nx) const {
+      // exp48: a shoebox wholly on the image whose frames are all in this
+      // block has every element written by extract_panel
+      bool covered = !flatten_ && sbox.bbox[0] >= 0 && sbox.bbox[2] >= 0
+                     && sbox.bbox[1] <= (int)nx && sbox.bbox[3] <= (int)ny
+                     && sbox.bbox[5] <= frame1_;
+      if (covered) {
+        sbox.allocate_data_uninitialised();
+      } else {
+        sbox.allocate_data();
+      }
+    }
+
+    /**
+     * Copy a panel's pixels into a range of the shoeboxes recorded on it
+     * @param image The image
+     * @param shoebox The shoeboxes (taken from the table by the caller, so that
+     * threads extracting at once do not share the column's handle)
+     * @param p The panel
+     * @param i0 The first of the panel's shoeboxes on this frame
+     * @param i1 One past the last
+     * @param frame The frame of the image
+     * @param defer Store the last slices of compressed shoeboxes too
+     * @param alloc_background Allocate the background of completed shoeboxes
+     * @param allocate Allocate shoeboxes starting on this frame (else they
+     * must have been allocated already)
+     * @param order If given, the positions in the panel's list to copy are
+     * order[i0] to order[i1 - 1]
+     * @param process_indices Appended with the reflections completed
+     * @param unprocessed_indices Deferred shoeboxes with no pixels on the image
+     */
+    template <typename T>
+    void extract_panel(const Image<T>& image,
+                       af::ref<Shoebox<> > shoebox,
+                       std::size_t p,
+                       std::size_t i0,
+                       std::size_t i1,
+                       int frame,
+                       bool defer,
+                       bool alloc_background,
+                       bool allocate,
+                       std::vector<std::size_t>& process_indices,
+                       af::shared<std::size_t>& unprocessed_indices,
+                       const std::size_t* order = NULL) {
+      typedef Shoebox<>::float_type float_type;
+      typedef af::ref<float_type, af::c_grid<3> > sbox_data_type;
+      typedef af::ref<uint8_t, af::c_grid<3> > sbox_mask_type;
+      af::const_ref<std::size_t> ind = indices(frame, p);
+      af::const_ref<T, af::c_grid<2> > data = image.data(p);
+      af::const_ref<bool, af::c_grid<2> > mask = image.mask(p);
+      DIALS_ASSERT(data.accessor().all_eq(mask.accessor()));
+      const bool tr = !trusted_lo_.empty();
+      const double tlo = tr ? trusted_lo_[p] : 0.0;
+      const double thi = tr ? trusted_hi_[p] : 0.0;
+      T tl, th;
+      trusted_bounds<T>(tlo, thi, tl, th);
+      // exp48: per-panel constant gain and pedestal applied to the copied
+      // pixels, (value - pedestal) / gain in double as in
+      // ImageSet::get_corrected_data, so raw images can be passed in
+      const bool gp = !gain_.empty();
+      const double gg = gp ? gain_[p] : 1.0;
+      const double pp = gp ? pedestal_[p] : 0.0;
+      for (std::size_t k = i0; k < i1; ++k) {
+        const std::size_t i = order != NULL ? order[k] : k;
+        DIALS_ASSERT(ind[i] < shoebox.size());
+        Shoebox<>& sbox = shoebox[ind[i]];
+        bool last = frame == sbox.bbox[5] - 1;
+        bool packed = compress_ && (!last || defer);
+        if (frame == sbox.bbox[4] && !allocate) {
+          DIALS_ASSERT(sbox.is_data_allocated());
+        } else if (frame == sbox.bbox[4]) {
+          DIALS_ASSERT(sbox.is_data_allocated() == false);
+          DIALS_ASSERT(sbox.is_background_allocated() == false);
+          if (!packed) {
+            allocate_shoebox(sbox, data.accessor()[0], data.accessor()[1]);
+          }
+        } else if (compress_ && last && !packed) {
+          // Decode the earlier slices, then write this one in place
+          decode(ind[i], frame - sbox.bbox[4]);
+        }
+        int6 b = sbox.bbox;
+        sbox_data_type sdata = sbox.data.ref();
+        sbox_mask_type smask = sbox.mask.ref();
+        DIALS_ASSERT(b[1] > b[0]);
+        DIALS_ASSERT(b[3] > b[2]);
+        DIALS_ASSERT(b[5] > b[4]);
+        DIALS_ASSERT(frame >= b[4] && frame < b[5]);
+        int x0 = b[0];
+        int x1 = b[1];
+        int y0 = b[2];
+        int y1 = b[3];
+        int z0 = b[4];
+        int xs = x1 - x0;
+        int ys = y1 - y0;
+        int z = frame - z0;
+        int yi = (int)data.accessor()[0];
+        int xi = (int)data.accessor()[1];
+        int xb = x0 >= 0 ? 0 : std::abs(x0);
+        int yb = y0 >= 0 ? 0 : std::abs(y0);
+        int xe = x1 <= xi ? xs : xs - (x1 - xi);
+        int ye = y1 <= yi ? ys : ys - (y1 - yi);
+        if (packed) {
+          std::size_t n = (std::size_t)xs * ys;
+          if (xb == 0 && yb == 0 && xe == xs && ye == ys) {
+            // Every pixel is overwritten below
+            slice_data_.resize(n);
+            slice_mask_.resize(n);
+          } else {
+            // Pixels off the image stay zero, as in a newly allocated shoebox
+            slice_data_.assign(n, 0);
+            slice_mask_.assign(n, 0);
+          }
+        }
+        if (yb >= ye || xb >= xe) {
+          if (packed) {
+            store_->append(
+              ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
+            if (last) {
+              unprocessed_indices.push_back(ind[i]);
+            }
+          }
+          continue;
+        }
+        DIALS_ASSERT(yb >= 0 && ye <= ys);
+        DIALS_ASSERT(xb >= 0 && xe <= xs);
+        DIALS_ASSERT(yb + y0 >= 0 && ye + y0 <= yi);
+        DIALS_ASSERT(xb + x0 >= 0 && xe + x0 <= xi);
+        if (flatten_ && !packed) {
+          for (std::size_t y = yb; y < ye; ++y) {
+            for (std::size_t x = xb; x < xe; ++x) {
+              T v = data(y + y0, x + x0);
+              if (gp) {
+                sdata(0, y, x) += ((double)v - pp) / gg;
+              } else {
+                sdata(0, y, x) += v;
+              }
+              bool sv = smask(0, y, x) & Valid;
+              bool mv = mask(y + y0, x + x0)
+                        && (!tr || (tlo <= (double)v && (double)v <= thi));
+              smask(0, y, x) = (mv && (z == 0 ? true : sv) ? Valid : 0);
+            }
+          }
+        } else {
+          // exp48: row pointers so the copy vectorises; a packed slice is
+          // staged in slice_data_/slice_mask_, then appended to the store
+          const std::size_t nx = xe - xb;
+          for (std::size_t y = yb; y < ye; ++y) {
+            const T* __restrict drow = &data(y + y0, xb + x0);
+            const bool* __restrict mrow = &mask(y + y0, xb + x0);
+            float_type* __restrict srow =
+              packed ? slice_data_.data() + y * xs + xb : &sdata(z, y, xb);
+            uint8_t* __restrict smrow =
+              packed ? slice_mask_.data() + y * xs + xb : &smask(z, y, xb);
+            if (gp) {
+              const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
+              for (std::size_t x = 0; x < nx; ++x) {
+                const T v = drow[x];
+                srow[x] = (float_type)(((double)v - pp) / gg);
+                uint8_t ok =
+                  m8[x] & (uint8_t)(!tr || ((v >= tl) & (v <= th)));
+                smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
+              }
+            } else if (tr) {
+              // compare in T (integer bounds for integer data) with uint8
+              // arithmetic so the loop vectorises
+              const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
+              for (std::size_t x = 0; x < nx; ++x) {
+                const T v = drow[x];
+                srow[x] = (float_type)v;
+                uint8_t ok = m8[x] & (uint8_t)(v >= tl) & (uint8_t)(v <= th);
+                smrow[x] = (uint8_t)(ok * (uint8_t)Valid);
+              }
+            } else {
+              for (std::size_t x = 0; x < nx; ++x) {
+                srow[x] = (float_type)drow[x];
+                smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
+              }
+            }
+          }
+          if (packed) {
+            store_->append(
+              ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
+          }
+        }
+        if (frame == sbox.bbox[5] - 1) {
+          if (alloc_background) {
+            sbox.allocate_background();
+          }
+          process_indices.push_back(ind[i]);
+        }
+      }
+    }
+
     /**
      * Allocate a shoebox's data and mask, and decode its stored slices into
      * them
@@ -652,6 +1055,17 @@ namespace dials { namespace algorithms {
     std::size_t batch_bytes_;
     std::vector<Shoebox<>::float_type> slice_data_;
     std::vector<uint8_t> slice_mask_;
+    std::vector<std::size_t> held_;
+    boost::shared_ptr<ParallelFor> pool_;
+
+  public:
+    // exp48: wall times of the threaded path's steps (prototype diagnostics)
+    double wall_extract_ = 0, wall_take_ = 0, wall_put_ = 0;
+    static double wall_now() {
+      return std::chrono::duration<double>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+    }
   };
 
 }}  // namespace dials::algorithms

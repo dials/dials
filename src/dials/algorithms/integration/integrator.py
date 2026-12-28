@@ -260,6 +260,14 @@ def generate_phil_scope():
         multiprocessing.n_subset_split = None
             .type = int(value_min=1)
             .help = "Number of subsets to split the reflection table for integration."
+
+        threads = False
+          .type = bool
+          .help = "Rotation data: integrate each sweep as a single job in this"
+                  "process, with nproc threads. The images are read once per"
+                  "pass and only the shoeboxes being filled are held, so memory"
+                  "does not grow with nproc. Results do not depend on nproc."
+          .expert_level = 2
       }
 
       summation {
@@ -410,6 +418,7 @@ class Parameters:
         mp.nproc = params.mp.nproc
         mp.njobs = params.mp.njobs
         mp.n_subset_split = params.mp.multiprocessing.n_subset_split
+        mp.threads = params.mp.threads
 
         # Set the lookup parameters
         lookup = processor.Lookup()
@@ -690,12 +699,14 @@ class ProfileModellerExecutor(Executor):
             logger.debug(frame_hist(reflections["bbox"], prefix=" ", symbol="*"))
             logger.debug("")
 
-    def process(self, frame, reflections):
-        """
-        Process the data
+    # The per-reflection steps may run on worker threads (process_independent);
+    # adding to the reference profiles (process_ordered) is done in frame
+    # order on one thread, so the profiles do not depend on the thread count.
+    threadable = True
 
-        :param frame: The frame being processed
-        :param reflections: The reflections to process
+    def process_independent(self, frame, reflections):
+        """
+        The steps of process() that treat each reflection on its own
         """
         # Check if pixels are overloaded
         reflections.is_overloaded(self.experiments)
@@ -707,6 +718,28 @@ class ProfileModellerExecutor(Executor):
         reflections.compute_background(self.experiments)
         reflections.compute_centroid(self.experiments)
         reflections.compute_summed_intensity()
+
+    def process_ordered(self, frame, reflections):
+        """
+        The steps of process() that accumulate across reflections
+        """
+        # Do the profile modelling
+        self.profile_fitter.model(reflections)
+
+        # Print some info
+        fmt = " Modelled % 5d / % 5d reflection profiles on image %d"
+        nmod = reflections.get_flags(reflections.flags.used_in_modelling).count(True)
+        ntot = len(reflections)
+        logger.debug(fmt, nmod, ntot, frame + 1)
+
+    def process(self, frame, reflections):
+        """
+        Process the data
+
+        :param frame: The frame being processed
+        :param reflections: The reflections to process
+        """
+        self.process_independent(frame, reflections)
 
         # Do the profile modelling
         self.profile_fitter.model(reflections)
@@ -853,6 +886,10 @@ class IntegratorExecutor(Executor):
     # profile correlation), 4 int (num_pixels) and 4 vec3_double (xyzobs)
     bytes_per_reflection = 10 * 8 + 4 * 4 + 4 * 24
 
+    # process() treats each reflection on its own, so batches may run on
+    # worker threads (integration.mp.threads)
+    threadable = True
+
     def __init__(
         self, experiments, profile_fitter=None, valid_foreground_threshold=0.75
     ):
@@ -995,6 +1032,9 @@ class FrameSlicedIntegratorExecutor(IntegratorExecutor):
     The class to process the integration data, calculating additional per-frame
     data for the integrated shoeboxes
     """
+
+    # not checked for use on worker threads
+    threadable = False
 
     def __init__(
         self, experiments, profile_fitter=None, valid_foreground_threshold=0.75

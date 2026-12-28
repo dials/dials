@@ -34,6 +34,7 @@ from dials_algorithms_integration_integrator_ext import (
     ReflectionManager,
     ReflectionManagerPerImage,
     ShoeboxProcessor,
+    release_shoeboxes,
 )
 
 __all__ = [
@@ -105,6 +106,7 @@ class MultiProcessing:
         self.njobs = 1
         self.nthreads = 1
         self.n_subset_split = None
+        self.threads = False
 
     def update(self, other):
         self.method = other.method
@@ -112,6 +114,7 @@ class MultiProcessing:
         self.njobs = other.njobs
         self.nthreads = other.nthreads
         self.n_subset_split = other.n_subset_split
+        self.threads = getattr(other, "threads", False)
 
 
 class Lookup:
@@ -300,6 +303,17 @@ class _Processor:
             mp_nproc = min(mp_nproc, len(self.manager))
             mp_njobs = int(math.ceil(len(self.manager) / mp_nproc))
         logger.info(self.manager.summary())
+        if self.manager.params.mp.threads:
+            # each task (a whole sweep) runs here, with mp.nproc threads
+            logger.info(
+                " Using %d threads in one process\n", self.manager.params.mp.nproc
+            )
+            for task in self.manager.tasks():
+                self.manager.accumulate(task())
+            self.manager.finalize()
+            self.manager.time.user_time = time() - start_time
+            result1, result2 = self.manager.result()
+            return result1, result2, self.manager.time
         if mp_njobs > 1:
             assert mp_method != "none" and mp_method is not None
             logger.info(
@@ -312,6 +326,7 @@ class _Processor:
             logger.info(" Using multiprocessing with %d parallel job(s)\n", mp_nproc)
 
         if mp_njobs * mp_nproc > 1:
+
             def process_output(result):
                 rehandle_cached_records(result[1])
                 self.manager.accumulate(result[0])
@@ -454,6 +469,199 @@ def _panel_gain_pedestal(detector):
     )
 
 
+class _FrameReader:
+    """
+    The image and mask of a frame, as Task reads them. Picklable, so that the
+    frames can be read in other processes.
+    """
+
+    def __init__(self, imageset, raw, lazy_trusted, static_mask, lookup_mask):
+        self.imageset = imageset
+        self.raw = raw
+        self.lazy_trusted = lazy_trusted
+        self.static_mask = static_mask
+        self.lookup_mask = lookup_mask
+
+    def __call__(self, i):
+        imageset = self.imageset
+        image = imageset.get_raw_data(i) if self.raw else imageset.get_corrected_data(i)
+        if imageset.is_marked_for_rejection(i):
+            mask = tuple(flex.bool(im.accessor(), False) for im in image)
+        elif self.static_mask is not None:
+            mask = self.static_mask
+        else:
+            if self.lazy_trusted:
+                mask = imageset.get_mask_without_trusted_range(i)
+            else:
+                mask = imageset.get_mask(i)
+            if self.lookup_mask is not None:
+                assert len(mask) == len(self.lookup_mask), (
+                    "Mask/Image are incorrect size %d %d"
+                    % (
+                        len(mask),
+                        len(self.lookup_mask),
+                    )
+                )
+                mask = tuple(m1 & m2 for m1, m2 in zip(self.lookup_mask, mask))
+        return image, mask
+
+
+_EXTRACT_THREADS = int(os.environ.get("EXP48_THR_EXTRACT_THREADS", "0"))
+_NOWORK = bool(os.environ.get("EXP48_THR_NOWORK"))
+_THR_BATCH = int(os.environ.get("EXP48_THR_BATCH", "2000"))
+
+
+def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
+    """
+    exp48: the frame loop of Task, with threads (integration.mp.threads).
+
+    The images are read ahead on reader threads. The main thread copies each
+    image's pixels into the shoeboxes (without the GIL), then hands the
+    reflections completed on that frame, in batches, to worker threads; a
+    worker processes its batch with its own copy of the executor, whose
+    algorithms release the GIL. Each batch owns its shoeboxes while it is
+    processed. Batches are put back, and for profile modelling added to the
+    reference profiles, in the order the serial loop processes them, so the
+    results do not depend on the number of threads.
+
+    :returns: The time spent waiting for images
+    """
+    import collections
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    ordered = getattr(executor, "process_ordered", None)
+    method = "process_independent" if ordered is not None else "process"
+
+    # a copy of the executor for each worker thread: the algorithms share no
+    # models (whose arrays have non-thread-safe reference counts) across threads
+    state = pickle.dumps(executor, protocol=pickle.HIGHEST_PROTOCOL)
+    local = threading.local()
+
+    release = not processor.save()
+
+    def work(frame, batch):
+        if not hasattr(local, "executor"):
+            local.executor = pickle.loads(state)
+        if not _NOWORK:
+            getattr(local.executor, method)(frame, batch)
+        if release and ordered is None:
+            release_shoeboxes(batch)
+
+    if os.environ.get("EXP48_THR_SWITCH"):
+        import sys
+
+        sys.setswitchinterval(float(os.environ["EXP48_THR_SWITCH"]))
+    group = max(1, int(os.environ.get("EXP48_THR_GROUP", group)))
+    extract_threads = _EXTRACT_THREADS or min(8, nthreads)
+    nreaders = int(os.environ.get("EXP48_THR_READERS", max(1, min(4, nthreads // 4))))
+    lookahead = 2 * nreaders + group
+    nworkers = max(1, int(os.environ.get("EXP48_THR_WORKERS", nthreads)))
+    max_pending = 2 * nworkers
+    read_time = 0.0
+    pending = collections.deque()
+
+    tm = collections.Counter()
+    loop_start = time()
+
+    def finish(wait_all):
+        """Put back the batches at the head of the queue that are done (or
+        all of them), in order, with one call"""
+        done = []
+        while pending and (
+            wait_all or pending[0][3].done() or len(pending) > max_pending
+        ):
+            frame, ind, batch, future = pending.popleft()
+            t0 = time()
+            future.result()
+            t1 = time()
+            if ordered is not None:
+                ordered(frame, batch)
+            tm["wait"] += t1 - t0
+            tm["ordered"] += time() - t1
+            done.append((ind, batch))
+        if done:
+            t0 = time()
+            processor.put_many(done)
+            tm["put"] += time() - t0
+
+    # Reader processes, forked before any threads are started; reader
+    # threads if the images cannot be passed through shared memory
+    stream = None
+    nprocs = int(os.environ.get("EXP48_THR_READER_PROCS", 0))
+    if nprocs > 0 and nframes > 1:
+        from dials.algorithms.integration.image_stream import ForkedImageStream
+
+        try:
+            stream = ForkedImageStream(read, nframes, nprocs)
+        except (KeyError, AssertionError, pickle.PicklingError) as e:
+            logger.debug("Not reading images in processes: %s", e)
+    if stream is not None:
+        nreaders = 0
+        lookahead = 0
+        logger.debug("Reading images with %d processes", nprocs)
+
+    with (
+        ThreadPoolExecutor(max(1, nreaders), thread_name_prefix="read") as readers,
+        ThreadPoolExecutor(nworkers, thread_name_prefix="integrate") as workers,
+    ):
+        images = collections.deque(
+            readers.submit(read, i) for i in range(min(lookahead, nframes))
+        )
+        try:
+            i = 0
+            while i < nframes:
+                # a group of frames, copied into the shoeboxes at once
+                g = min(group, nframes - i)
+                group_images = []
+                for j in range(i, i + g):
+                    st = time()
+                    if stream is not None:
+                        image, mask = stream.get(j)
+                    else:
+                        image, mask = images.popleft().result()
+                    read_time += time() - st
+                    if stream is None and j + lookahead < nframes:
+                        images.append(readers.submit(read, j + lookahead))
+                    group_images.append(make_image(image, mask))
+                    del image, mask
+                frame = processor.frame() + g - 1
+                t0 = time()
+                batches = processor.next_take(group_images, extract_threads, _THR_BATCH)
+                tm["extract+take"] += time() - t0
+                del group_images
+                t0 = time()
+                for ind, batch in batches:
+                    pending.append(
+                        (frame, ind, batch, workers.submit(work, frame, batch))
+                    )
+                tm["submit"] += time() - t0
+                del batches
+                finish(False)
+                i += g
+            finish(True)
+        finally:
+            for future in images:
+                future.cancel()
+            for item in pending:
+                item[3].cancel()
+            if stream is not None:
+                stream.close()
+    logger.info(
+        " Threaded loop %.2f s wall (main thread): read wait %.2f s, %s",
+        time() - loop_start,
+        read_time,
+        ", ".join(f"{k} {v:.2f} s" for k, v in sorted(tm.items())),
+    )
+    logger.info(
+        " C++ wall: extract %.2f s, take %.2f s, put %.2f s",
+        processor.wall_extract,
+        processor.wall_take,
+        processor.wall_put,
+    )
+    return read_time
+
+
 class Task:
     """
     A class to perform a processing task.
@@ -544,14 +752,18 @@ class Task:
             flatten=self.params.shoebox.flatten,
         )
 
-        # Create the processor
+        # Create the processor. With threads, the shoeboxes being filled are
+        # those of one block, so they are not compressed.
+        threaded = self.params.mp.threads and getattr(
+            self.executor, "threadable", False
+        )
         processor = ShoeboxProcessor(
             self.reflections,
             len(imageset.get_detector()),
             frame0,
             frame1,
             self.params.debug.output,
-            self.params.shoebox.compress,
+            self.params.shoebox.compress and not threaded,
         )
 
         # Skip converting int data to double if not necessary
@@ -596,36 +808,29 @@ class Task:
         if gain_pedestal is not None:
             processor.set_gain_pedestal(*gain_pedestal)
 
-        # Loop through the imageset, extract pixels and process reflections
-        read_time = 0.0
-        for i in range(len(imageset)):
-            st = time()
-            image = imageset.get_raw_data(i) if raw else imageset.get_corrected_data(i)
-            if imageset.is_marked_for_rejection(i):
-                mask = tuple(flex.bool(im.accessor(), False) for im in image)
-            elif static_mask is not None:
-                mask = static_mask
-            else:
-                if lazy_trusted:
-                    mask = imageset.get_mask_without_trusted_range(i)
-                else:
-                    mask = imageset.get_mask(i)
-                if self.params.lookup.mask is not None:
-                    assert len(mask) == len(self.params.lookup.mask), (
-                        "Mask/Image are incorrect size %d %d"
-                        % (
-                            len(mask),
-                            len(self.params.lookup.mask),
-                        )
-                    )
-                    mask = tuple(
-                        m1 & m2 for m1, m2 in zip(self.params.lookup.mask, mask)
-                    )
+        read = _FrameReader(
+            imageset, raw, lazy_trusted, static_mask, self.params.lookup.mask
+        )
 
-            read_time += time() - st
-            processor.next(make_image(image, mask), self.executor)
-            del image
-            del mask
+        # Loop through the imageset, extract pixels and process reflections
+        if threaded:
+            read_time = _process_threaded(
+                processor,
+                self.executor,
+                read,
+                len(imageset),
+                self.params.mp.nproc,
+                group=1 if self.params.shoebox.flatten else 8,
+            )
+        else:
+            read_time = 0.0
+            for i in range(len(imageset)):
+                st = time()
+                image, mask = read(i)
+                read_time += time() - st
+                processor.next(make_image(image, mask), self.executor)
+                del image
+                del mask
         assert processor.finished(), "Data processor is not finished"
         if processor.compressed():
             logger.debug(
@@ -809,6 +1014,9 @@ class _Manager:
         Sets up a JobList() object in self.jobs
         """
 
+        if self.params.mp.threads:
+            # one job per sweep: the threads share its images
+            self.params.block.size = None
         if self.params.block.size == libtbx.Auto:
             if (
                 self.params.mp.nproc * self.params.mp.njobs == 1
@@ -979,6 +1187,7 @@ class _Manager:
         if (
             self.params.mp.method == "multiprocessing"
             and self.params.mp.nproc > 1
+            and not self.params.mp.threads
             and self.params.block.max_memory_usage is not None
         ):
             # Compute expected memory usage and warn if not enough
@@ -1151,6 +1360,8 @@ class ProcessorStills(_Processor):
         params.block.units = "frames"
         params.shoebox.partials = False
         params.shoebox.flatten = False
+        # the threaded rotation path is not for stills
+        params.mp.threads = False
 
         # Ensure we have the correct type of data
         if not experiments.all_stills():

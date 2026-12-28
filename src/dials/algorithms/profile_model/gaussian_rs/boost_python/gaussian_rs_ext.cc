@@ -15,6 +15,7 @@
 #include <dials/algorithms/profile_model/gaussian_rs/bbox_calculator.h>
 #include <dials/algorithms/profile_model/gaussian_rs/partiality_calculator.h>
 #include <dials/algorithms/profile_model/gaussian_rs/mask_calculator.h>
+#include <dials/util/gil.h>
 #include <dials/algorithms/profile_model/gaussian_rs/ideal_profile.h>
 #include <dials/algorithms/profile_model/gaussian_rs/coordinate_system.h>
 #include <dials/algorithms/profile_model/gaussian_rs/modeller.h>
@@ -25,6 +26,17 @@ namespace dials { namespace algorithms { namespace profile_model {
   namespace gaussian_rs { namespace boost_python {
 
     using namespace boost::python;
+
+    // exp48: compute the masks without the GIL, so they can be computed on
+    // several threads at once
+    void mask_calculator_array_nogil(const MaskCalculatorIface& self,
+                                     af::ref<Shoebox<> > shoebox,
+                                     const af::const_ref<vec3<double> >& s1,
+                                     const af::const_ref<double>& frame,
+                                     const af::const_ref<std::size_t>& panel) {
+      dials::util::ScopedGILRelease nogil;
+      self.array(shoebox, s1, frame, panel);
+    }
 
     /**
      * Helper function to calculate zeta for an array of s1.
@@ -226,7 +238,7 @@ namespace dials { namespace algorithms { namespace profile_model {
              &MaskCalculatorIface::single,
              (arg("shoebox"), arg("s1"), arg("frame"), arg("panel")))
         .def("__call__",
-             &MaskCalculatorIface::array,
+             &mask_calculator_array_nogil,
              (arg("shoebox"), arg("s1"), arg("frame"), arg("panel")))
         .def("__call__",
              &MaskCalculatorIface::volume,

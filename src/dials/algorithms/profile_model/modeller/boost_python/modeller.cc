@@ -10,6 +10,7 @@
  */
 #include <memory>
 #include <boost/python.hpp>
+#include <dials/util/gil.h>
 #include <boost/python/def.hpp>
 #include <iostream>
 #include <dials/algorithms/profile_model/modeller/modeller_interface.h>
@@ -107,6 +108,35 @@ namespace dials { namespace algorithms { namespace boost_python {
     }
   };
 
+  // exp48: fit the profiles without the GIL, so they can be fitted on several
+  // threads at once; not if any modeller is implemented in Python
+  af::shared<bool> multi_exp_fit(const MultiExpProfileModeller& self,
+                                 af::reflection_table reflections) {
+    for (std::size_t i = 0; i < self.size(); ++i) {
+      ProfileModellerIface* m = self[i].get();
+      if (dynamic_cast<boost::python::detail::wrapper_base*>(m) != NULL) {
+        return self.fit(reflections);
+      }
+    }
+    dials::util::ScopedGILRelease nogil;
+    return self.fit(reflections);
+  }
+
+  // exp48: model the profiles without the GIL; not if any modeller is
+  // implemented in Python
+  void multi_exp_model(MultiExpProfileModeller& self,
+                       af::reflection_table reflections) {
+    for (std::size_t i = 0; i < self.size(); ++i) {
+      ProfileModellerIface* m = self[i].get();
+      if (dynamic_cast<boost::python::detail::wrapper_base*>(m) != NULL) {
+        self.model(reflections);
+        return;
+      }
+    }
+    dials::util::ScopedGILRelease nogil;
+    self.model(reflections);
+  }
+
   void export_modeller() {
     class_<ProfileModellerIfaceWrapper,
            std::shared_ptr<ProfileModellerIfaceWrapper>,
@@ -136,11 +166,11 @@ namespace dials { namespace algorithms { namespace boost_python {
     class_<MultiExpProfileModeller>("MultiExpProfileModeller")
       .def("add", &MultiExpProfileModeller::add)
       .def("__getitem__", &MultiExpProfileModeller::operator[])
-      .def("model", &MultiExpProfileModeller::model)
+      .def("model", &multi_exp_model)
       .def("accumulate", &MultiExpProfileModeller::accumulate)
       .def("finalize", &MultiExpProfileModeller::finalize)
       .def("finalized", &MultiExpProfileModeller::finalized)
-      .def("fit", &MultiExpProfileModeller::fit)
+      .def("fit", &multi_exp_fit)
       .def("validate", &MultiExpProfileModeller::validate)
       .def("__len__", &MultiExpProfileModeller::size)
       .def("copy", &MultiExpProfileModeller::copy)

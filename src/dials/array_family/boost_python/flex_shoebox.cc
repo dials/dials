@@ -26,6 +26,8 @@
 #include <scitbx/math/r3_rotation.h>
 #include <scitbx/omp_fork_guard.h>
 #include <dials/config.h>
+#include <dials/util/gil.h>
+#include <boost/optional.hpp>
 
 #include <dxtbx/array_family/ref_pickle_double_buffered.h>
 
@@ -498,6 +500,9 @@ namespace dials { namespace af { namespace boost_python {
     }
     // One shoebox at a time, so that its mask is read from memory once and
     // stays in cache while each code is counted
+    // exp48: without the GIL, so threads can count at once
+    boost::optional<dials::util::ScopedGILRelease> nogil;
+    nogil.emplace();
     for (std::size_t i = 0; i < a.size(); ++i) {
       const uint8_t* mask = a[i].mask.begin();
       std::size_t size = a[i].mask.size();
@@ -525,6 +530,7 @@ namespace dials { namespace af { namespace boost_python {
         result[n][i] = count;
       }
     }
+    nogil.reset();
     boost::python::list out;
     for (std::size_t n = 0; n < n_codes; ++n) {
       out.append(result[n]);
@@ -790,6 +796,7 @@ namespace dials { namespace af { namespace boost_python {
   template <typename FloatType>
   af::shared<Intensity> summed_intensity(const const_ref<Shoebox<FloatType> >& a) {
     af::shared<Intensity> result(a.size(), Intensity());
+    dials::util::ScopedGILRelease nogil;  // exp48: so threads can sum at once
     for (std::size_t i = 0; i < result.size(); ++i) {
       result[i] = a[i].summed_intensity();
     }
@@ -841,6 +848,7 @@ namespace dials { namespace af { namespace boost_python {
   template <typename FloatType>
   af::shared<double> mean_modelled_background(const const_ref<Shoebox<FloatType> >& a) {
     af::shared<double> result(a.size());
+    dials::util::ScopedGILRelease nogil;  // exp48: so threads can run at once
     for (std::size_t i = 0; i < result.size(); ++i) {
       // exp48: branch-free so the loop vectorises
       const FloatType* data = a[i].background.begin();

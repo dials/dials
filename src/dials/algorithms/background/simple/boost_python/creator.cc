@@ -12,6 +12,7 @@
 #include <boost/python.hpp>
 #include <boost/python/def.hpp>
 #include <dials/algorithms/background/simple/creator.h>
+#include <dials/util/gil.h>
 
 namespace dials { namespace algorithms { namespace background { namespace boost_python {
 
@@ -22,6 +23,8 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
                           const af::const_ref<Shoebox<FloatType> >& sbox) {
     af::shared<double> mse(sbox.size());
     af::shared<double> dispersion(sbox.size());
+    // exp48: without the GIL, so threads can model backgrounds at once
+    dials::util::ScopedGILRelease nogil;
     return self(sbox, mse.ref(), dispersion.ref());
   }
 
