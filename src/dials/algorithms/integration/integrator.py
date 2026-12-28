@@ -719,12 +719,16 @@ class ProfileModellerExecutor(Executor):
         reflections.compute_centroid(self.experiments)
         reflections.compute_summed_intensity()
 
-    def process_ordered(self, frame, reflections):
+        # Transform the profiles to be modelled
+        return self.profile_fitter.model_prepare(reflections)
+
+    def process_ordered(self, frame, reflections, prepared):
         """
-        The steps of process() that accumulate across reflections
+        The steps of process() that accumulate across reflections: add the
+        result of process_independent to the profiles
         """
         # Do the profile modelling
-        self.profile_fitter.model(reflections)
+        self.profile_fitter.model_accumulate(prepared)
 
         # Print some info
         fmt = " Modelled % 5d / % 5d reflection profiles on image %d"
@@ -739,10 +743,10 @@ class ProfileModellerExecutor(Executor):
         :param frame: The frame being processed
         :param reflections: The reflections to process
         """
-        self.process_independent(frame, reflections)
+        prepared = self.process_independent(frame, reflections)
 
         # Do the profile modelling
-        self.profile_fitter.model(reflections)
+        self.profile_fitter.model_accumulate(prepared)
 
         # Print some info
         fmt = " Modelled % 5d / % 5d reflection profiles on image %d"

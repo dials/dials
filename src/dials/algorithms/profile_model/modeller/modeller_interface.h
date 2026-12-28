@@ -14,8 +14,30 @@
 
 #include <memory>
 #include <dials/array_family/reflection_table.h>
+#include <dials/error.h>
 
 namespace dials { namespace algorithms {
+
+  /**
+   * The work of ProfileModellerIface::model_prepare(), to be added to a
+   * modeller with model_accumulate()
+   */
+  class ProfileModellerPrepared {
+  public:
+    virtual ~ProfileModellerPrepared() {}
+  };
+
+  /**
+   * The reflections themselves, for modellers that do all the work in
+   * model_accumulate()
+   */
+  class ProfileModellerDeferred : public ProfileModellerPrepared {
+  public:
+    explicit ProfileModellerDeferred(af::reflection_table reflections_)
+        : reflections(reflections_) {}
+
+    af::reflection_table reflections;
+  };
 
   /**
    * The interface for profile modellers
@@ -33,6 +55,32 @@ namespace dials { namespace algorithms {
     virtual ~ProfileModellerIface() {}
 
     virtual void model(af::reflection_table) = 0;
+
+    /**
+     * The part of model() that treats each reflection on its own, which may
+     * run on a copy of the modeller on another thread. It may set flags in
+     * the reflections. model_accumulate() adds the result to the profiles,
+     * in the order the reflections are to be added: preparing and then
+     * accumulating each batch of reflections gives the same profiles as
+     * model(). By default all the work is done in model_accumulate().
+     * @param reflections The reflections
+     * @returns The prepared work
+     */
+    virtual std::shared_ptr<ProfileModellerPrepared> model_prepare(
+      af::reflection_table reflections) const {
+      return std::make_shared<ProfileModellerDeferred>(reflections);
+    }
+
+    /**
+     * Add the work of model_prepare() to the profiles
+     * @param prepared The prepared work
+     */
+    virtual void model_accumulate(std::shared_ptr<ProfileModellerPrepared> prepared) {
+      ProfileModellerDeferred* deferred =
+        dynamic_cast<ProfileModellerDeferred*>(prepared.get());
+      DIALS_ASSERT(deferred != NULL);
+      model(deferred->reflections);
+    }
 
     virtual void accumulate(std::shared_ptr<ProfileModellerIface>) = 0;
 

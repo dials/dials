@@ -124,6 +124,38 @@ namespace dials { namespace algorithms { namespace boost_python {
 
   // exp48: model the profiles without the GIL; not if any modeller is
   // implemented in Python
+  bool any_python_modeller(const MultiExpProfileModeller& self) {
+    for (std::size_t i = 0; i < self.size(); ++i) {
+      ProfileModellerIface* m = self[i].get();
+      if (dynamic_cast<boost::python::detail::wrapper_base*>(m) != NULL) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The GIL is released unless a modeller is implemented in Python
+  std::shared_ptr<MultiExpProfileModeller::Prepared> multi_exp_model_prepare(
+    const MultiExpProfileModeller& self,
+    af::reflection_table reflections) {
+    if (any_python_modeller(self)) {
+      return self.model_prepare(reflections);
+    }
+    dials::util::ScopedGILRelease nogil;
+    return self.model_prepare(reflections);
+  }
+
+  void multi_exp_model_accumulate(
+    MultiExpProfileModeller& self,
+    std::shared_ptr<MultiExpProfileModeller::Prepared> prepared) {
+    if (any_python_modeller(self)) {
+      self.model_accumulate(prepared);
+      return;
+    }
+    dials::util::ScopedGILRelease nogil;
+    self.model_accumulate(prepared);
+  }
+
   void multi_exp_model(MultiExpProfileModeller& self,
                        af::reflection_table reflections) {
     for (std::size_t i = 0; i < self.size(); ++i) {
@@ -163,10 +195,16 @@ namespace dials { namespace algorithms { namespace boost_python {
       .def("valid", &EmpiricalProfileModeller::valid)
       .def("n_reflections", &EmpiricalProfileModeller::n_reflections);
 
+    class_<MultiExpProfileModeller::Prepared,
+           std::shared_ptr<MultiExpProfileModeller::Prepared>,
+           boost::noncopyable>("MultiExpProfileModellerPrepared", no_init);
+
     class_<MultiExpProfileModeller>("MultiExpProfileModeller")
       .def("add", &MultiExpProfileModeller::add)
       .def("__getitem__", &MultiExpProfileModeller::operator[])
       .def("model", &multi_exp_model)
+      .def("model_prepare", &multi_exp_model_prepare)
+      .def("model_accumulate", &multi_exp_model_accumulate)
       .def("accumulate", &MultiExpProfileModeller::accumulate)
       .def("finalize", &MultiExpProfileModeller::finalize)
       .def("finalized", &MultiExpProfileModeller::finalized)

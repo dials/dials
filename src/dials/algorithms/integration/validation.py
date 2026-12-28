@@ -111,6 +111,45 @@ class ValidatedMultiExpProfileModeller:
                     modeller.model(subsample)
                     reflections.set_selected(indices, subsample)
 
+    def model_prepare(self, reflections):
+        """
+        The part of model() that treats each reflection on its own; see
+        ProfileModellerIface.model_prepare
+        """
+        if "profile.index" not in reflections:
+            assert len(self.modellers) == 1
+            return reflections, [
+                (None, None, self.modellers[0].model_prepare(reflections))
+            ]
+        prepared = []
+        for i, modeller in enumerate(self.modellers):
+            mask = reflections["profile.index"] != i
+            indices = flex.size_t_range(len(mask)).select(mask)
+            if len(indices) > 0:
+                subsample = reflections.select(indices)
+                prepared.append((indices, subsample, modeller.model_prepare(subsample)))
+                reflections.set_selected(indices, subsample)
+            else:
+                prepared.append(None)
+        return reflections, prepared
+
+    def model_accumulate(self, prepared):
+        """
+        Add the result of model_prepare to the profiles
+        """
+        reflections, prepared = prepared
+        for modeller, item in zip(self.modellers, prepared):
+            if item is None:
+                continue
+            indices, subsample, work = item
+            modeller.model_accumulate(work)
+            if indices is not None:
+                # the folds overlap, so add the flags set here to those set by
+                # the other folds
+                flags = reflections["flags"].select(indices).as_numpy_array()
+                flags |= subsample["flags"].as_numpy_array()
+                reflections["flags"].set_selected(indices, flex.size_t(flags))
+
     def validate(self, reflections):
         """
         Do the validation.

@@ -261,10 +261,32 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * The transformed profiles of reflections, with the reference profiles
+     * each is added to and the weights
+     */
+    class Prepared : public ProfileModellerPrepared {
+    public:
+      std::vector<af::shared<std::size_t> > indices;
+      std::vector<af::shared<double> > weights;
+      std::vector<data_type> profiles;
+    };
+
+    /**
      * Model the profiles from the reflections
      * @param reflections The reflection list
      */
     void model(af::reflection_table reflections) {
+      model_accumulate(model_prepare(reflections));
+    }
+
+    /**
+     * Transform the reflections used in modelling onto the profile grid
+     * and flag them
+     * @param reflections The reflection list
+     * @returns The transformed profiles
+     */
+    std::shared_ptr<ProfileModellerPrepared> model_prepare(
+      af::reflection_table reflections) const {
       // Check input is OK
       DIALS_ASSERT(reflections.is_consistent());
       DIALS_ASSERT(reflections.contains("shoebox"));
@@ -282,7 +304,8 @@ namespace dials { namespace algorithms {
       af::const_ref<vec3<double> > xyzmm = reflections["xyzcal.mm"];
       af::ref<std::size_t> flags = reflections["flags"];
 
-      // Loop through all the reflections and add them to the model
+      // Loop through all the reflections and transform those to be used
+      std::shared_ptr<Prepared> result = std::make_shared<Prepared>();
       for (std::size_t i = 0; i < reflections.size(); ++i) {
         DIALS_ASSERT(sbox[i].is_consistent());
 
@@ -320,13 +343,32 @@ namespace dials { namespace algorithms {
             weights[j] = sampler_->weight(indices[j], sbox[i].panel, xyzpx[i]);
           }
 
-          // Add the profile
-          add(
-            indices.const_ref(), weights.const_ref(), transform.profile().const_ref());
+          // Keep the profile to add
+          result->indices.push_back(indices);
+          result->weights.push_back(weights);
+          result->profiles.push_back(transform.profile());
 
           // Set the flags
           flags[i] |= af::UsedInModelling;
         }
+      }
+      return result;
+    }
+
+    /**
+     * Add transformed profiles to the reference profiles, in order
+     * @param prepared The result of model_prepare()
+     */
+    void model_accumulate(std::shared_ptr<ProfileModellerPrepared> prepared) {
+      Prepared* p = dynamic_cast<Prepared*>(prepared.get());
+      if (p == NULL) {
+        EmpiricalProfileModeller::model_accumulate(prepared);
+        return;
+      }
+      for (std::size_t k = 0; k < p->profiles.size(); ++k) {
+        add(p->indices[k].const_ref(),
+            p->weights[k].const_ref(),
+            p->profiles[k].const_ref());
       }
     }
 

@@ -543,10 +543,12 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     def work(frame, batch):
         if not hasattr(local, "executor"):
             local.executor = pickle.loads(state)
+        result = None
         if not _NOWORK:
-            getattr(local.executor, method)(frame, batch)
+            result = getattr(local.executor, method)(frame, batch)
         if release and ordered is None:
             release_shoeboxes(batch)
+        return result
 
     if os.environ.get("EXP48_THR_SWITCH"):
         import sys
@@ -573,10 +575,11 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         ):
             frame, ind, batch, future = pending.popleft()
             t0 = time()
-            future.result()
+            result = future.result()
             t1 = time()
-            if ordered is not None:
-                ordered(frame, batch)
+            if ordered is not None and not _NOWORK:
+                ordered(frame, batch, result)
+            del result
             tm["wait"] += t1 - t0
             tm["ordered"] += time() - t1
             done.append((ind, batch))

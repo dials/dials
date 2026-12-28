@@ -53,10 +53,31 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * The work of model_prepare() for each experiment's reflections
+     */
+    class Prepared {
+    public:
+      af::reflection_table reflections;
+      std::vector<af::shared<std::size_t> > indices;
+      std::vector<af::reflection_table> subsets;
+      std::vector<std::shared_ptr<ProfileModellerPrepared> > prepared;
+    };
+
+    /**
      * Model the reflections
      * @param reflections The reflection table
      */
     void model(af::reflection_table reflections) {
+      model_accumulate(model_prepare(reflections));
+    }
+
+    /**
+     * Prepare each experiment's reflections with its modeller's
+     * model_prepare(); see ProfileModellerIface
+     * @param reflections The reflection table
+     * @returns The prepared work
+     */
+    std::shared_ptr<Prepared> model_prepare(af::reflection_table reflections) const {
       using dials::af::boost_python::reflection_table_suite::select_rows_index;
       using dxtbx::af::flex_table_suite::set_selected_rows_index;
 
@@ -68,58 +89,55 @@ namespace dials { namespace algorithms {
       // Get the experiment id
       af::const_ref<int> id = reflections["id"];
 
-      // Compute the number of reflections for each experiment
-      std::vector<std::size_t> num1(size(), 0);
+      // The indices of each experiment's reflections, in order
+      std::shared_ptr<Prepared> result = std::make_shared<Prepared>();
+      result->reflections = reflections;
+      std::vector<std::size_t> num(size(), 0);
       for (std::size_t i = 0; i < id.size(); ++i) {
         DIALS_ASSERT(id[i] >= 0);
-        DIALS_ASSERT(id[i] < num1.size());
-        num1[id[i]]++;
+        DIALS_ASSERT(id[i] < num.size());
+        num[id[i]]++;
       }
-
-      // Compute the offset array
-      std::vector<std::size_t> offset(1, 0);
-      std::partial_sum(num1.begin(), num1.end(), std::back_inserter(offset));
-      DIALS_ASSERT(offset.size() == num1.size() + 1);
-      DIALS_ASSERT(offset.back() == id.size());
-
-      // Compute the indices
-      std::vector<std::size_t> indices(id.size());
-      std::vector<std::size_t> num2(num1.size(), 0);
+      result->indices.resize(size());
+      for (std::size_t i = 0; i < size(); ++i) {
+        result->indices[i].reserve(num[i]);
+      }
       for (std::size_t i = 0; i < id.size(); ++i) {
-        DIALS_ASSERT(id[i] < num1.size());
-        std::size_t o1 = offset[id[i]];
-        std::size_t o2 = offset[id[i] + 1];
-        std::size_t n1 = num1[id[i]];
-        std::size_t n2 = num2[id[i]];
-        std::size_t j = o1 + n2;
-        DIALS_ASSERT(j < o2);
-        DIALS_ASSERT(n2 < n1);
-        DIALS_ASSERT(j < indices.size());
-        indices[j] = i;
-        num2[id[i]]++;
+        result->indices[id[i]].push_back(i);
       }
 
-      // Check we've assigned everything
-      for (std::size_t i = 0; i < num1.size(); ++i) {
-        DIALS_ASSERT(num1[i] == num2[i]);
-      }
-
-      // Process all the reflections
+      // Prepare the reflections of each experiment that has any
+      result->subsets.resize(size());
+      result->prepared.resize(size());
       for (std::size_t i = 0; i < modellers_.size(); ++i) {
-        // Get the indices
-        std::size_t o1 = offset[i];
-        std::size_t o2 = offset[i + 1];
-        DIALS_ASSERT(o2 <= indices.size());
-        DIALS_ASSERT(o1 <= o2);
-        std::size_t n = o2 - o1;
-
-        // If there are reflections for this experiment do some modelling
-        if (n > 0) {
-          af::const_ref<std::size_t> ind(&indices[o1], n);
+        DIALS_ASSERT(result->indices[i].size() == num[i]);
+        if (num[i] > 0) {
+          af::const_ref<std::size_t> ind = result->indices[i].const_ref();
           af::reflection_table subset = select_rows_index(reflections, ind);
           DIALS_ASSERT(modellers_[i] != NULL);
-          modellers_[i]->model(subset);
+          result->prepared[i] = modellers_[i]->model_prepare(subset);
           set_selected_rows_index(reflections, ind, subset);
+          result->subsets[i] = subset;
+        }
+      }
+      return result;
+    }
+
+    /**
+     * Add the work of model_prepare() to each experiment's profiles
+     * @param prepared The prepared work
+     */
+    void model_accumulate(std::shared_ptr<Prepared> prepared) {
+      using dxtbx::af::flex_table_suite::set_selected_rows_index;
+      DIALS_ASSERT(prepared != NULL);
+      DIALS_ASSERT(prepared->prepared.size() == modellers_.size());
+      for (std::size_t i = 0; i < modellers_.size(); ++i) {
+        if (prepared->prepared[i] != NULL) {
+          modellers_[i]->model_accumulate(prepared->prepared[i]);
+          // A modeller may set flags here too
+          set_selected_rows_index(prepared->reflections,
+                                  prepared->indices[i].const_ref(),
+                                  prepared->subsets[i]);
         }
       }
     }
