@@ -253,21 +253,7 @@ namespace dials { namespace algorithms {
           DIALS_ASSERT(xb >= 0 && xe <= xs);
           DIALS_ASSERT(yb + y0 >= 0 && ye + y0 <= yi);
           DIALS_ASSERT(xb + x0 >= 0 && xe + x0 <= xi);
-          if (packed) {
-            for (std::size_t y = yb; y < ye; ++y) {
-              float_type* srow = slice_data_.data() + y * xs;
-              uint8_t* mrow = slice_mask_.data() + y * xs;
-              for (std::size_t x = xb; x < xe; ++x) {
-                T v = data(y + y0, x + x0);
-                bool ok = mask(y + y0, x + x0)
-                          && (!tr || (tlo <= (double)v && (double)v <= thi));
-                srow[x] = gp ? (float_type)(((double)v - pp) / gg) : (float_type)v;
-                mrow[x] = ok ? Valid : 0;
-              }
-            }
-            store_->append(
-              ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
-          } else if (flatten_) {
+          if (flatten_ && !packed) {
             for (std::size_t y = yb; y < ye; ++y) {
               for (std::size_t x = xb; x < xe; ++x) {
                 T v = data(y + y0, x + x0);
@@ -283,13 +269,16 @@ namespace dials { namespace algorithms {
               }
             }
           } else {
-            // exp48: row pointers so the copy vectorises
+            // exp48: row pointers so the copy vectorises; a packed slice is
+            // staged in slice_data_/slice_mask_, then appended to the store
             const std::size_t nx = xe - xb;
             for (std::size_t y = yb; y < ye; ++y) {
               const T* __restrict drow = &data(y + y0, xb + x0);
               const bool* __restrict mrow = &mask(y + y0, xb + x0);
-              float_type* __restrict srow = &sdata(z, y, xb);
-              uint8_t* __restrict smrow = &smask(z, y, xb);
+              float_type* __restrict srow =
+                packed ? slice_data_.data() + y * xs + xb : &sdata(z, y, xb);
+              uint8_t* __restrict smrow =
+                packed ? slice_mask_.data() + y * xs + xb : &smask(z, y, xb);
               if (gp) {
                 const uint8_t* __restrict m8 = reinterpret_cast<const uint8_t*>(mrow);
                 for (std::size_t x = 0; x < nx; ++x) {
@@ -315,6 +304,10 @@ namespace dials { namespace algorithms {
                   smrow[x] = mrow[x] ? (uint8_t)Valid : (uint8_t)0;
                 }
               }
+            }
+            if (packed) {
+              store_->append(
+                ind[i], slice_data_.data(), slice_mask_.data(), slice_data_.size());
             }
           }
           if (frame_ == sbox.bbox[5] - 1) {
