@@ -259,6 +259,7 @@ def test_runtime_error_raised_when_not_enough_memory(mock_flex_max):
 
     phil_mock = mock.Mock()
     phil_mock.mp.method = "multiprocessing"
+    phil_mock.mp.threads = False
     phil_mock.mp.nproc = 4
     phil_mock.block.max_memory_usage = 0.5
 

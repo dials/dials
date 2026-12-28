@@ -170,6 +170,42 @@ def test_basic_threaded_integrate(dials_data, tmp_path):
     assert table.select(table["id"] == 0).size() == 3526
 
 
+@pytest.mark.parametrize("fitting", [True, False])
+def test_mp_threads_same_as_serial(dials_data, tmp_path, fitting):
+    """mp.threads integrates in one process, the same as one serial block."""
+    expts = dials_data("centroid_test_data") / "indexed.expt"
+    refls = dials_data("centroid_test_data") / "indexed.refl"
+    tables = []
+    for name, options in (
+        ("serial", ["nproc=1"]),
+        ("threads", ["nproc=3", "mp.threads=True"]),
+    ):
+        cwd = tmp_path / name
+        cwd.mkdir()
+        result = subprocess.run(
+            [
+                shutil.which("dials.integrate"),
+                expts,
+                refls,
+                f"profile.fitting={fitting}",
+                "background.algorithm=glm",
+                *options,
+            ],
+            cwd=cwd,
+            capture_output=True,
+        )
+        assert not result.returncode and not result.stderr
+        tables.append(flex.reflection_table.from_file(cwd / "integrated.refl"))
+    serial, threaded = tables
+    assert serial.size() == threaded.size() > 0
+    keys = ["miller_index", "flags", "xyzobs.px.value", "intensity.sum.value"]
+    keys.append("background.mean")
+    if fitting:
+        keys.extend(["intensity.prf.value", "intensity.prf.variance"])
+    for key in keys:
+        assert list(serial[key]) == list(threaded[key]), key
+
+
 def test_basic_integrate_output_integrated_only(dials_data, tmp_path):
     exp = load.experiment_list(dials_data("centroid_test_data") / "experiments.json")
     exp[0].identifier = "bar"
