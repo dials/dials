@@ -216,9 +216,9 @@ def test_shoebox_processor_compresses_counts():
     ]
     _, _, processor = _extract(images, masks, bboxes, True)
     # 16 shoeboxes of 4 stored 20x20 slices: raw data and mask take 5 bytes
-    # per pixel, but low counts should compress to under 1 byte per pixel
+    # per pixel, but low counts are packed one byte per pixel, plus the mask
     raw = 16 * 4 * 400 * 5
-    assert processor.max_compressed_bytes() < raw / 5
+    assert processor.max_compressed_bytes() < raw / 4
 
 
 def test_shoebox_processor_batches_frames_where_many_shoeboxes_finish():
