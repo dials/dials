@@ -4,8 +4,11 @@ import collections
 import functools
 import logging
 import math
+import os
 import pickle
 import random
+
+import libtbx
 
 import dials.extensions
 from dials.algorithms.integration import TimingInfo, processor
@@ -262,12 +265,15 @@ def generate_phil_scope():
             .type = int(value_min=1)
             .help = "Number of subsets to split the reflection table for integration."
 
-        threads = False
+        threads = Auto
           .type = bool
           .help = "Rotation data: integrate each sweep as a single job in this"
-                  "process, with nproc threads. The images are read once per"
-                  "pass and only the shoeboxes being filled are held, so memory"
-                  "does not grow with nproc. Results do not depend on nproc."
+                  "process, with nproc threads. The images are read once (the"
+                  "profiles are modelled in the same pass) and only the"
+                  "shoeboxes being filled are held, so memory does not grow"
+                  "with nproc. Results are those of nproc=1 and do not depend"
+                  "on nproc. Auto: when nproc > 1 with multiprocessing on one"
+                  "node (njobs=1)."
           .expert_level = 2
       }
 
@@ -420,6 +426,16 @@ class Parameters:
         mp.njobs = params.mp.njobs
         mp.n_subset_split = params.mp.multiprocessing.n_subset_split
         mp.threads = params.mp.threads
+        if mp.threads in (None, libtbx.Auto):
+            nproc = mp.nproc
+            if nproc in (None, libtbx.Auto):
+                nproc = processor.CPU_COUNT
+            mp.threads = (
+                mp.method == "multiprocessing"
+                and mp.njobs == 1
+                and nproc > 1
+                and os.environ.get("EXP48_THREADS_AUTO", "1") != "0"
+            )
 
         # Set the lookup parameters
         lookup = processor.Lookup()
@@ -1471,7 +1487,10 @@ class Integrator:
             return
         # every profile is final; finalize() marks the model so
         modeller.modellers[0].finalize()
-        reference = flex.reflection_table.concat(references)
+        # (the tables are parts of one table: no ids to renumber, as concat does)
+        reference = flex.reflection_table()
+        for table in references:
+            reference.extend(table)
         reference.sort("exp48.row")
         del reference["exp48.row"]
         self.profile_model_report = ProfileModelReport(
