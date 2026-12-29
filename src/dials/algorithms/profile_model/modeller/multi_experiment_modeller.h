@@ -145,6 +145,9 @@ namespace dials { namespace algorithms {
           set_selected_rows_index(prepared->reflections,
                                   prepared->indices[i].const_ref(),
                                   prepared->subsets[i]);
+          // exp48: used once; free it here (without the GIL)
+          prepared->prepared[i].reset();
+          prepared->subsets[i] = af::reflection_table();
         }
       }
     }
@@ -314,6 +317,7 @@ namespace dials { namespace algorithms {
           for (std::size_t j = 0; j < ind.size(); ++j) {
             success[ind[j]] = subset_success[j];
           }
+          prepared->prepared[i].reset();
         }
       }
       return success;

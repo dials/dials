@@ -493,6 +493,11 @@ namespace dials { namespace algorithms { namespace boost_python {
     }
     dials::util::ScopedGILRelease nogil;
     self.put_many(inds, tables);
+    // The batches are put back for good: empty them here, without the GIL,
+    // rather than when Python drops them
+    for (std::size_t i = 0; i < tables.size(); ++i) {
+      tables[i].clear();
+    }
   }
 
   // exp48: take() and put() touch only the processor's table and the batch,

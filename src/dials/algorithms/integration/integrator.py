@@ -1141,6 +1141,8 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         """
         The steps for each reflection (on a worker thread)
         """
+        import numpy as np
+
         fitter = self.modeller[0]
         modelled = None
         contributors = None
@@ -1151,11 +1153,11 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
             prepared = self.modelling.process_independent(frame, reference)
             release_shoeboxes(reference)
             _, profiles = fitter.profile_contributors(reference)
-            contributors = profiles.as_numpy_array()
+            contributors = profiles.as_numpy_array().astype(np.intp)
             modelled = (reference, prepared)
         nvalfg = self.process_before_fit(frame, reflections)
         fit = fitter.fit_prepare(reflections)
-        needed = fitter.fit_profiles(fit).as_numpy_array()
+        needed = fitter.fit_profiles(fit).as_numpy_array().astype(np.intp)
         self.process_after_fit(frame, reflections, nvalfg)
         release_shoeboxes(reflections)
         return modelled, contributors, fit, needed
@@ -1168,25 +1170,35 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         :returns: The batches that can now be fitted, with the task to fit
                   each, to run on a worker thread before the batch is put back
         """
+        import time as _t
+
         import numpy as np
 
+        t0 = _t.perf_counter()
+        c0 = _t.thread_time()
         modelled, contributors, fit, needed = result
         main = self.main
         fitter = self.modeller[0]
         newly_final = []
+        prof = getattr(main, "prof", None)
+        if prof is None:
+            prof = main.prof = collections.Counter()
         if modelled is not None:
             reference, prepared = modelled
             self.modelling.process_ordered(frame, reference, prepared)
+            prof["accumulate"] += _t.perf_counter() - t0
+            prof["accumulate cpu"] += _t.thread_time() - c0
             del prepared
             del reference["shoebox"]
+            prof["del"] += _t.perf_counter() - t0
             main.references.append(reference)
-            np.subtract.at(main.remaining, contributors, 1)
-            done = np.unique(contributors[main.remaining[contributors] == 0])
+            added = np.bincount(contributors, minlength=len(main.remaining))
+            main.remaining -= added
+            done = np.flatnonzero((added > 0) & (main.remaining == 0) & ~main.final)
             for j in done.tolist():
-                if not main.final[j]:
-                    fitter.finalize_profile(j)
-                    main.final[j] = True
-                    newly_final.append(j)
+                fitter.finalize_profile(j)
+                main.final[j] = True
+                newly_final.append(j)
         if newly_final:
             main.frozen = None
 
@@ -1204,9 +1216,13 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
                 item[2] -= 1
                 if item[2] == 0:
                     ready.append((item[0], item[1]))
+        prof["before copy"] += _t.perf_counter() - t0
         if ready and main.frozen is None:
             # a copy, so that worker threads fit with profiles nothing changes
             main.frozen = fitter.copy()
+            prof["copies"] += 1
+        prof["total"] += _t.perf_counter() - t0
+        prof["total cpu"] += _t.thread_time() - c0
         return [
             (batch, functools.partial(_fit_finish, main.frozen, fit, batch))
             for batch, fit in ready
@@ -1217,6 +1233,12 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         Check that every batch was fitted
         """
         assert not getattr(self.main, "waiting", None), "batches left unfitted"
+        import os
+
+        if getattr(self.main, "prof", None):
+            if os.environ.get("EXP48_THR_PROF"):
+                logger.info(" one pass ordered: %s", dict(self.main.prof))
+            self.main.prof = None
 
     def data(self):
         """

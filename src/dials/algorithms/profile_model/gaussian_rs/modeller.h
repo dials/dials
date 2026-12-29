@@ -370,6 +370,8 @@ namespace dials { namespace algorithms {
             p->weights[k].const_ref(),
             p->profiles[k].const_ref());
       }
+      // exp48: the prepared work is used once; free it here (without the GIL)
+      std::vector<data_type>().swap(p->profiles);
     }
 
     /**
@@ -621,6 +623,11 @@ namespace dials { namespace algorithms {
           continue;
         }
       }
+      // The prepared work is used once: free it here (without the GIL)
+      // rather than with the Python object that holds it
+      std::vector<data_type>().swap(p->profile);
+      std::vector<data_type>().swap(p->background);
+      std::vector<mask_type>().swap(p->mask);
       return success;
     }
 
