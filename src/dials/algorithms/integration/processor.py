@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import pickle
+import threading
 from time import time
 
 import numpy as np
@@ -14,7 +15,9 @@ import psutil
 
 import boost_adaptbx.boost.python
 import libtbx
+from dxtbx import flumpy
 from dxtbx.imageset import ImageSequence
+from dxtbx.util.array_pool import ArrayPool
 
 import dials.algorithms.integration
 import dials.util
@@ -36,6 +39,7 @@ from dials_algorithms_integration_integrator_ext import (
     ReflectionManagerPerImage,
     ShoeboxProcessor,
     release_shoeboxes,
+    sequence_mask_nogil,
 )
 
 __all__ = [
@@ -482,6 +486,45 @@ class _FrameReader:
         self.lazy_trusted = lazy_trusted
         self.static_mask = static_mask
         self.lookup_mask = lookup_mask
+        self._local = threading.local()
+        self._mask_pool = ArrayPool()
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        del state["_local"]
+        del state["_mask_pool"]
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self._local = threading.local()
+        self._mask_pool = ArrayPool()
+
+    def _mask_without_trusted_range(self, i):
+        """imageset.get_mask_without_trusted_range(i), without holding the GIL
+        while the mask is made (from this thread's own copies of the models)"""
+        imageset = self.imageset
+        if not isinstance(imageset, ImageSequence):
+            return imageset.get_mask_without_trusted_range(i)
+        local = self._local
+        models = getattr(local, "models", None)
+        if models is None:
+            models = local.models = pickle.loads(
+                pickle.dumps(
+                    (
+                        imageset.masker(),
+                        imageset.get_detector(),
+                        imageset.get_scan(),
+                        imageset.get_static_mask(),
+                    )
+                )
+            )
+        # (reused arrays: a new mask costs page faults; see ArrayPool)
+        mask = tuple(
+            flumpy.from_numpy(self._mask_pool.empty(m.all(), bool)) for m in models[3]
+        )
+        sequence_mask_nogil(*models[:3], i, models[3], mask)
+        return mask
 
     def __call__(self, i):
         imageset = self.imageset
@@ -492,7 +535,7 @@ class _FrameReader:
             mask = self.static_mask
         else:
             if self.lazy_trusted:
-                mask = imageset.get_mask_without_trusted_range(i)
+                mask = self._mask_without_trusted_range(i)
             else:
                 mask = imageset.get_mask(i)
             if self.lookup_mask is not None:
@@ -780,6 +823,12 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 stream.close()
     # the workers have finished: their copies can be used by the next pass
     shared.release()
+    try:
+        from dxtbx.format._bslz4_direct import release_pool
+    except ImportError:
+        pass
+    else:
+        release_pool()
     read_time = tm.pop("read", 0.0)
     logger.info(
         " Threaded loop %.2f s wall (main thread): read wait %.2f s, %s",

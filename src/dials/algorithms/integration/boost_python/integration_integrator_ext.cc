@@ -16,6 +16,10 @@
 #include <dials/algorithms/integration/integrator.h>
 #include <dials/algorithms/integration/manager.h>
 #include <dxtbx/array_family/flex_table_suite.h>
+#include <dxtbx/masking/goniometer_shadow_masking.h>
+#include <dxtbx/model/detector.h>
+#include <dxtbx/model/scan.h>
+#include <scitbx/constants.h>
 
 using namespace boost::python;
 
@@ -483,6 +487,57 @@ namespace dials { namespace algorithms { namespace boost_python {
     return result;
   }
 
+  /**
+   * Write the mask of image index of an image sequence, as
+   * ImageSequence::get_mask_without_trusted_range gives it (goniometer shadow,
+   * external mask, untrusted rectangles), into the arrays of out (one per
+   * panel), with the GIL released. The masker (or None), detector, scan,
+   * static mask (imageset.get_static_mask()) and out must be the calling
+   * thread's own, as the array handles in them are copied without the GIL.
+   */
+  void sequence_mask_nogil(boost::python::object masker_obj,
+                           const dxtbx::model::Detector& detector,
+                           const dxtbx::model::Scan& scan,
+                           std::size_t index,
+                           boost::python::tuple static_mask,
+                           boost::python::tuple out) {
+    typedef scitbx::af::versa<bool, scitbx::af::flex_grid<> > flex_bool;
+    typedef scitbx::af::versa<bool, scitbx::af::c_grid<2> > grid_bool;
+    const dxtbx::masking::GoniometerShadowMasker* masker = NULL;
+    if (!masker_obj.is_none()) {
+      masker = &boost::python::extract<const dxtbx::masking::GoniometerShadowMasker&>(
+        masker_obj)();
+    }
+    DIALS_ASSERT(boost::python::len(static_mask) == boost::python::len(out));
+    std::vector<flex_bool> statics;
+    dxtbx::format::Image<bool> mask;
+    for (long i = 0; i < boost::python::len(static_mask); ++i) {
+      statics.push_back(boost::python::extract<flex_bool>(static_mask[i])());
+      flex_bool tile = boost::python::extract<flex_bool>(out[i])();
+      DIALS_ASSERT(tile.accessor().all().all_eq(statics.back().accessor().all()));
+      mask.push_back(dxtbx::format::ImageTile<bool>(
+        grid_bool(tile.handle(), scitbx::af::c_grid<2>(tile.accessor()))));
+    }
+    dials::util::ScopedGILRelease nogil;
+    if (masker != NULL) {
+      double scan_angle = scitbx::rad_as_deg(
+        scan.get_angle_from_image_index(index + scan.get_image_range()[0]));
+      masker->get_mask(detector, scan_angle, mask);
+    }
+    for (std::size_t i = 0; i < statics.size(); ++i) {
+      bool* m1 = mask.tile(i).data().begin();
+      const bool* m2 = statics[i].begin();
+      std::size_t n = statics[i].size();
+      if (masker == NULL) {
+        std::copy(m2, m2 + n, m1);
+      } else {
+        for (std::size_t j = 0; j < n; ++j) {
+          m1[j] = m1[j] & m2[j];
+        }
+      }
+    }
+  }
+
   void processor_put_many_nogil(ShoeboxProcessor& self, boost::python::list items) {
     std::vector<af::shared<std::size_t> > inds;
     std::vector<af::reflection_table> tables;
@@ -525,6 +580,14 @@ namespace dials { namespace algorithms { namespace boost_python {
   };
 
   BOOST_PYTHON_MODULE(dials_algorithms_integration_integrator_ext) {
+  def("sequence_mask_nogil",
+      &dials::algorithms::boost_python::sequence_mask_nogil,
+      (arg("masker"),
+       arg("detector"),
+       arg("scan"),
+       arg("index"),
+       arg("static_mask"),
+       arg("out")));
     class_<GroupList::Group>("Group", no_init)
       .def("index", &GroupList::Group::index)
       .def("nindex", &GroupList::Group::nindex)
