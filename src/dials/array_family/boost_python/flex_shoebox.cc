@@ -821,9 +821,11 @@ namespace dials { namespace af { namespace boost_python {
   template <typename FloatType>
   af::shared<double> mean_background(const const_ref<Shoebox<FloatType> >& a) {
     af::shared<double> result(a.size());
+    // exp48: by reference and without the GIL, so threads can run at once
+    dials::util::ScopedGILRelease nogil;
     for (std::size_t i = 0; i < result.size(); ++i) {
-      af::versa<FloatType, af::c_grid<3> > data = a[i].data;
-      af::versa<uint8_t, af::c_grid<3> > mask = a[i].mask;
+      const af::versa<FloatType, af::c_grid<3> >& data = a[i].data;
+      const af::versa<uint8_t, af::c_grid<3> >& mask = a[i].mask;
       double mean = 0.0;
       std::size_t count = 0;
       for (std::size_t j = 0; j < data.size(); ++j) {

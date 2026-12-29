@@ -553,6 +553,8 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             w0, c0 = time(), _thread_time()
         if not hasattr(local, "executor"):
             local.executor = pickle.loads(state)
+            if wprof is not None:
+                wprof["loads"] += time() - w0
         result = None
         if not _NOWORK:
             result = getattr(local.executor, method)(frame, batch)
@@ -707,10 +709,11 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     )
     if wprof:
         logger.info(
-            " workers: %d batches, wall %.1f s, thread cpu %.1f s",
+            " workers: %d batches, wall %.1f s, thread cpu %.1f s, loads %.1f s",
             wprof["n"],
             wprof["wall"],
             wprof["cpu"],
+            wprof["loads"],
         )
     if os.environ.get("EXP48_THR_MI"):
         _log_malloc("end of threaded loop")

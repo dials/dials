@@ -33,6 +33,7 @@ namespace dials { namespace algorithms { namespace background { namespace boost_
                           const af::const_ref<Shoebox<FloatType> >& sbox,
                           af::ref<double> mse,
                           af::ref<double> dispersion) {
+    dials::util::ScopedGILRelease nogil;  // exp48: as call_1
     return self(sbox, mse, dispersion);
   }
 
