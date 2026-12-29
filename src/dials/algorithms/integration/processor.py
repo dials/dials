@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections
 import copy
 import itertools
 import logging
@@ -596,7 +597,6 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
     :returns: The time spent waiting for images
     """
-    import collections
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -651,6 +651,12 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     tm = collections.Counter()
     loop_start = time()
 
+    # An executor's ordered step may keep batches back (returning a list
+    # rather than None): it later returns them, each with a task to run on a
+    # worker thread before the batch is put back
+    deferred = {}
+    followups = collections.deque()
+
     def finish(wait_all):
         """Put back the batches at the head of the queue that are done (or
         all of them), in order, with one call"""
@@ -662,11 +668,23 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             t0 = time()
             result = future.result()
             t1 = time()
+            follow = None
             if ordered is not None and not _NOWORK:
-                ordered(frame, batch, result)
+                follow = ordered(frame, batch, result)
             del result
+            if follow is None:
+                done.append((ind, batch))
+            else:
+                deferred[id(batch)] = (ind, batch)
+                for item, task in follow:
+                    followups.append((*deferred.pop(id(item)), workers.submit(task)))
             tm["wait"] += t1 - t0
             tm["ordered"] += time() - t1
+        while followups and (wait_all or followups[0][2].done()):
+            ind, batch, future = followups.popleft()
+            t0 = time()
+            future.result()
+            tm["wait"] += time() - t0
             done.append((ind, batch))
         if done:
             t0 = time()
@@ -750,11 +768,14 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 del batches
                 finish(False)
             finish(True)
+            assert not deferred, "batches kept back by the executor"
         finally:
             for future in images:
                 future.cancel()
             for item in pending:
                 item[3].cancel()
+            for item in followups:
+                item[2].cancel()
             if stream is not None:
                 stream.close()
     # the workers have finished: their copies can be used by the next pass

@@ -40,6 +40,15 @@ namespace dials { namespace algorithms {
   };
 
   /**
+   * exp48: the work of ProfileModellerIface::fit_prepare(), finished by
+   * fit_finish() once the reference profiles it needs are final
+   */
+  class ProfileFitPrepared {
+  public:
+    virtual ~ProfileFitPrepared() {}
+  };
+
+  /**
    * The interface for profile modellers
    */
   class ProfileModellerIface {
@@ -80,6 +89,71 @@ namespace dials { namespace algorithms {
         dynamic_cast<ProfileModellerDeferred*>(prepared.get());
       DIALS_ASSERT(deferred != NULL);
       model(deferred->reflections);
+    }
+
+    /**
+     * exp48: whether the modeller supports integrating in one pass:
+     * fit_prepare(), fit_finish(), fit_profiles(), profile_contributors()
+     * and finalize_profile(). By default not.
+     */
+    virtual bool supports_fit_prepare() const {
+      return false;
+    }
+
+    /**
+     * exp48: the part of fit() that needs no reference profiles, done while
+     * the reflections have their shoeboxes
+     * @param reflections The reflections
+     * @returns The prepared work
+     */
+    virtual std::shared_ptr<ProfileFitPrepared> fit_prepare(
+      af::reflection_table reflections) const {
+      throw DIALS_ERROR("fit_prepare is not supported");
+    }
+
+    /**
+     * exp48: finish fit() with the reference profiles of this modeller,
+     * which must be final for the profiles fit_profiles() lists; writes the
+     * same results as fit() into the reflections fit_prepare() was given (the
+     * shoeboxes are not used). Uses no reference counts of shared arrays, so
+     * threads may call it on one modeller at once.
+     * @param prepared The result of fit_prepare()
+     * @param reflections The reflections
+     * @returns Success for each reflection
+     */
+    virtual af::shared<bool> fit_finish(std::shared_ptr<ProfileFitPrepared> prepared,
+                                        af::reflection_table reflections) const {
+      throw DIALS_ERROR("fit_finish is not supported");
+    }
+
+    /**
+     * exp48: the reference profiles fit_finish() needs for the prepared work
+     */
+    virtual af::shared<std::size_t> fit_profiles(
+      std::shared_ptr<ProfileFitPrepared> prepared) const {
+      throw DIALS_ERROR("fit_profiles is not supported");
+    }
+
+    /**
+     * exp48: the reference profiles that modelling each reflection could add
+     * to (whether or not it is used), as a list for each reflection given by
+     * offsets into one array of profile indices
+     * @param reflections The reflections
+     * @param offsets The offsets of each reflection's list (size + 1)
+     * @param profiles The profile indices
+     */
+    virtual void profile_contributors(af::reflection_table reflections,
+                                      af::shared<std::size_t> offsets,
+                                      af::shared<std::size_t> profiles) const {
+      throw DIALS_ERROR("profile_contributors is not supported");
+    }
+
+    /**
+     * exp48: finalize one profile, to which nothing more is to be added;
+     * finalize() then finalizes the others
+     */
+    virtual void finalize_profile(std::size_t index) {
+      throw DIALS_ERROR("finalize_profile is not supported");
     }
 
     virtual void accumulate(std::shared_ptr<ProfileModellerIface>) = 0;

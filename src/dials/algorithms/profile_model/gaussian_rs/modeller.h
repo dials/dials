@@ -504,6 +504,175 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * exp48: the transformed shoeboxes of the reflections to fit and the
+     * reference profile each is to be fitted with (or -1 if it is not)
+     */
+    class FitPrepared : public ProfileFitPrepared {
+    public:
+      std::vector<long> index;
+      std::vector<data_type> profile;
+      std::vector<data_type> background;
+      std::vector<mask_type> mask;
+    };
+
+    bool supports_fit_prepare() const {
+      return fit_method_ == ReciprocalSpace;
+    }
+
+    /**
+     * exp48: the part of fit_reciprocal_space() that needs no reference
+     * profiles: the nearest profile and the transformed shoebox
+     * @param reflections The reflections
+     * @returns The prepared work
+     */
+    std::shared_ptr<ProfileFitPrepared> fit_prepare(
+      af::reflection_table reflections) const {
+      DIALS_ASSERT(fit_method_ == ReciprocalSpace);
+      DIALS_ASSERT(reflections.is_consistent());
+      DIALS_ASSERT(reflections.contains("shoebox"));
+      DIALS_ASSERT(reflections.contains("flags"));
+      DIALS_ASSERT(reflections.contains("s1"));
+      DIALS_ASSERT(reflections.contains("xyzcal.px"));
+      DIALS_ASSERT(reflections.contains("xyzcal.mm"));
+      af::const_ref<Shoebox<> > sbox = reflections["shoebox"];
+      af::const_ref<vec3<double> > s1 = reflections["s1"];
+      af::const_ref<vec3<double> > xyzpx = reflections["xyzcal.px"];
+      af::const_ref<vec3<double> > xyzmm = reflections["xyzcal.mm"];
+      af::const_ref<std::size_t> flags = reflections["flags"];
+      std::shared_ptr<FitPrepared> result = std::make_shared<FitPrepared>();
+      result->index.resize(reflections.size(), -1);
+      result->profile.resize(reflections.size());
+      result->background.resize(reflections.size());
+      result->mask.resize(reflections.size());
+      for (std::size_t i = 0; i < reflections.size(); ++i) {
+        DIALS_ASSERT(sbox[i].is_consistent());
+        if (flags[i] & af::DontIntegrate) {
+          continue;
+        }
+        try {
+          std::size_t index = sampler_->nearest(sbox[i].panel, xyzpx[i]);
+          vec3<double> m2 = spec_.goniometer().get_rotation_axis();
+          vec3<double> s0 = spec_.beam()->get_s0();
+          CoordinateSystem cs(m2, s0, s1[i], xyzmm[i][2]);
+          TransformForward<double> transform(spec_,
+                                             cs,
+                                             sbox[i].bbox,
+                                             sbox[i].panel,
+                                             sbox[i].data.const_ref(),
+                                             sbox[i].background.const_ref(),
+                                             sbox[i].mask.const_ref(),
+                                             (uint8_t)(Valid | Foreground));
+          result->profile[i] = transform.profile();
+          result->background[i] = transform.background();
+          result->mask[i] = transform.mask();
+          result->index[i] = (long)index;
+        } catch (dials::error const& e) {
+          continue;
+        }
+      }
+      return result;
+    }
+
+    /**
+     * exp48: the rest of fit_reciprocal_space(), with the reference profiles
+     * of this modeller (by reference, so threads may share the modeller)
+     * @param prepared The result of fit_prepare()
+     * @param reflections The reflections fit_prepare() was given
+     * @returns Success for each reflection
+     */
+    af::shared<bool> fit_finish(std::shared_ptr<ProfileFitPrepared> prepared,
+                                af::reflection_table reflections) const {
+      FitPrepared* p = dynamic_cast<FitPrepared*>(prepared.get());
+      DIALS_ASSERT(p != NULL);
+      DIALS_ASSERT(p->index.size() == reflections.size());
+      af::ref<std::size_t> flags = reflections["flags"];
+      af::ref<double> intensity_val = reflections["intensity.prf.value"];
+      af::ref<double> intensity_var = reflections["intensity.prf.variance"];
+      af::ref<double> reference_cor = reflections["profile.correlation"];
+      af::shared<bool> success(reflections.size(), false);
+      for (std::size_t i = 0; i < reflections.size(); ++i) {
+        intensity_val[i] = 0.0;
+        intensity_var[i] = -1.0;
+        reference_cor[i] = 0.0;
+        flags[i] &= ~af::IntegratedPrf;
+        if (p->index[i] < 0) {
+          continue;
+        }
+        try {
+          std::size_t index = (std::size_t)p->index[i];
+          DIALS_ASSERT(profile_final(index));
+          data_const_reference profile = data_const_ref(index);
+          mask_const_reference mask1 = mask_const_ref(index);
+          data_const_reference c = p->profile[i].const_ref();
+          data_const_reference b = p->background[i].const_ref();
+          mask_const_reference mask2 = p->mask[i].const_ref();
+          af::versa<bool, af::c_grid<3> > m(mask2.accessor());
+          DIALS_ASSERT(mask1.size() == mask2.size());
+          for (std::size_t j = 0; j < m.size(); ++j) {
+            m[j] = mask1[j] && mask2[j];
+          }
+          ProfileFitter<double> fit(c, b, m.const_ref(), profile, 1e-3, 100);
+          intensity_val[i] = fit.intensity()[0];
+          intensity_var[i] = fit.variance()[0];
+          reference_cor[i] = fit.correlation();
+          flags[i] |= af::IntegratedPrf;
+          success[i] = true;
+        } catch (dials::error const& e) {
+          continue;
+        }
+      }
+      return success;
+    }
+
+    /**
+     * exp48: the reference profiles the prepared work is to be fitted with
+     */
+    af::shared<std::size_t> fit_profiles(
+      std::shared_ptr<ProfileFitPrepared> prepared) const {
+      FitPrepared* p = dynamic_cast<FitPrepared*>(prepared.get());
+      DIALS_ASSERT(p != NULL);
+      std::vector<bool> used(size(), false);
+      for (std::size_t i = 0; i < p->index.size(); ++i) {
+        if (p->index[i] >= 0) {
+          DIALS_ASSERT((std::size_t)p->index[i] < used.size());
+          used[p->index[i]] = true;
+        }
+      }
+      af::shared<std::size_t> result;
+      for (std::size_t j = 0; j < used.size(); ++j) {
+        if (used[j]) {
+          result.push_back(j);
+        }
+      }
+      return result;
+    }
+
+    /**
+     * exp48: the profiles model_prepare() could add each reflection to
+     */
+    void profile_contributors(af::reflection_table reflections,
+                              af::shared<std::size_t> offsets,
+                              af::shared<std::size_t> profiles) const {
+      DIALS_ASSERT(reflections.contains("panel"));
+      DIALS_ASSERT(reflections.contains("xyzcal.px"));
+      af::const_ref<std::size_t> panel = reflections["panel"];
+      af::const_ref<vec3<double> > xyzpx = reflections["xyzcal.px"];
+      offsets.push_back(profiles.size());
+      for (std::size_t i = 0; i < reflections.size(); ++i) {
+        // A reflection the sampler cannot place (outside the scan) cannot be
+        // modelled: model_prepare() would fail
+        try {
+          af::shared<std::size_t> indices = sampler_->nearest_n(panel[i], xyzpx[i]);
+          for (std::size_t j = 0; j < indices.size(); ++j) {
+            profiles.push_back(indices[j]);
+          }
+        } catch (dials::error const&) {
+        }
+        offsets.push_back(profiles.size());
+      }
+    }
+
+    /**
      * Return a profile fitter
      * @return The profile fitter class
      */
@@ -611,6 +780,7 @@ namespace dials { namespace algorithms {
                                        grid_method_,
                                        fit_method_);
       result.finalized_ = finalized_;
+      result.profile_final_ = profile_final_;
       result.n_reflections_.assign(n_reflections_.begin(), n_reflections_.end());
       for (std::size_t i = 0; i < data_.size(); ++i) {
         if (data_[i].size() > 0) {

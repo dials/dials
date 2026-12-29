@@ -818,6 +818,30 @@ namespace dials { namespace af { namespace boost_python {
   /**
    * Get the mean background.
    */
+  /**
+   * exp48: copies of the shoeboxes with their own data, mask and background
+   * arrays (a copy of a shoebox shares them)
+   */
+  template <typename FloatType>
+  af::shared<Shoebox<FloatType> > deep_copy(const const_ref<Shoebox<FloatType> >& a) {
+    af::shared<Shoebox<FloatType> > result(a.size());
+    dials::util::ScopedGILRelease nogil;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const Shoebox<FloatType>& s = a[i];
+      Shoebox<FloatType>& r = result[i];
+      r.panel = s.panel;
+      r.bbox = s.bbox;
+      r.flat = s.flat;
+      r.data = af::versa<FloatType, af::c_grid<3> >(s.data.accessor());
+      std::copy(s.data.begin(), s.data.end(), r.data.begin());
+      r.mask = af::versa<uint8_t, af::c_grid<3> >(s.mask.accessor());
+      std::copy(s.mask.begin(), s.mask.end(), r.mask.begin());
+      r.background = af::versa<FloatType, af::c_grid<3> >(s.background.accessor());
+      std::copy(s.background.begin(), s.background.end(), r.background.begin());
+    }
+    return result;
+  }
+
   template <typename FloatType>
   af::shared<double> mean_background(const const_ref<Shoebox<FloatType> >& a) {
     af::shared<double> result(a.size());
@@ -1356,6 +1380,7 @@ namespace dials { namespace af { namespace boost_python {
         .def("bayesian_intensity", &bayesian_intensity<FloatType>)
         .def("summed_intensity", &summed_intensity<FloatType>)
         .def("mean_background", &mean_background<FloatType>)
+        .def("deep_copy", &deep_copy<FloatType>)
         .def("mean_modelled_background", &mean_modelled_background<FloatType>)
         .def("flatten", &flatten<FloatType>)
         .def("apply_background_mask", &apply_background_mask<FloatType>)

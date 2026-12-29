@@ -169,6 +169,38 @@ namespace dials { namespace algorithms { namespace boost_python {
     self.model(reflections);
   }
 
+  // exp48: one-pass fitting; supported only by modellers implemented in C++,
+  // so the GIL is released
+  std::shared_ptr<MultiExpProfileModeller::FitPrepared> multi_exp_fit_prepare(
+    const MultiExpProfileModeller& self,
+    af::reflection_table reflections) {
+    DIALS_ASSERT(self.supports_fit_prepare());
+    dials::util::ScopedGILRelease nogil;
+    return self.fit_prepare(reflections);
+  }
+
+  af::shared<bool> multi_exp_fit_finish(
+    const MultiExpProfileModeller& self,
+    std::shared_ptr<MultiExpProfileModeller::FitPrepared> prepared,
+    af::reflection_table reflections) {
+    DIALS_ASSERT(self.supports_fit_prepare());
+    dials::util::ScopedGILRelease nogil;
+    return self.fit_finish(prepared, reflections);
+  }
+
+  boost::python::tuple multi_exp_profile_contributors(
+    const MultiExpProfileModeller& self,
+    af::reflection_table reflections) {
+    DIALS_ASSERT(self.supports_fit_prepare());
+    af::shared<std::size_t> offsets;
+    af::shared<std::size_t> profiles;
+    {
+      dials::util::ScopedGILRelease nogil;
+      self.profile_contributors(reflections, offsets, profiles);
+    }
+    return boost::python::make_tuple(offsets, profiles);
+  }
+
   void export_modeller() {
     class_<ProfileModellerIfaceWrapper,
            std::shared_ptr<ProfileModellerIfaceWrapper>,
@@ -199,7 +231,18 @@ namespace dials { namespace algorithms { namespace boost_python {
            std::shared_ptr<MultiExpProfileModeller::Prepared>,
            boost::noncopyable>("MultiExpProfileModellerPrepared", no_init);
 
+    class_<MultiExpProfileModeller::FitPrepared,
+           std::shared_ptr<MultiExpProfileModeller::FitPrepared>,
+           boost::noncopyable>("MultiExpProfileFitPrepared", no_init);
+
     class_<MultiExpProfileModeller>("MultiExpProfileModeller")
+      .def("supports_fit_prepare", &MultiExpProfileModeller::supports_fit_prepare)
+      .def("fit_prepare", &multi_exp_fit_prepare)
+      .def("fit_finish", &multi_exp_fit_finish)
+      .def("fit_profiles", &MultiExpProfileModeller::fit_profiles)
+      .def("profile_contributors", &multi_exp_profile_contributors)
+      .def("finalize_profile", &MultiExpProfileModeller::finalize_profile)
+      .def("num_profiles", &MultiExpProfileModeller::num_profiles)
       .def("add", &MultiExpProfileModeller::add)
       .def("__getitem__", &MultiExpProfileModeller::operator[])
       .def("model", &multi_exp_model)

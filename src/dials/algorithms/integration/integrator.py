@@ -44,6 +44,7 @@ from dials_algorithms_integration_integrator_ext import (
     JobList,
     ReflectionManager,
     max_memory_needed,
+    release_shoeboxes,
 )
 
 logger = logging.getLogger(__name__)
@@ -956,6 +957,19 @@ class IntegratorExecutor(Executor):
         :param frame: The frame to process
         :param reflections: The reflections to process
         """
+        nvalfg = self.process_before_fit(frame, reflections)
+        if self.profile_fitter:
+            reflections.compute_fitted_intensity(self.profile_fitter)
+        self.process_after_fit(frame, reflections, nvalfg)
+
+    def process_before_fit(self, frame, reflections):
+        """
+        The steps of process() before the profile fitting
+
+        :param frame: The frame to process
+        :param reflections: The reflections to process
+        :returns: The number of valid foreground pixels of each reflection
+        """
         # Check if pixels are overloaded
         reflections.is_overloaded(self.experiments)
 
@@ -984,8 +998,18 @@ class IntegratorExecutor(Executor):
         reflections.compute_centroid(self.experiments)
 
         reflections.compute_summed_intensity()
-        if self.profile_fitter:
-            reflections.compute_fitted_intensity(self.profile_fitter)
+        return nvalfg
+
+    def process_after_fit(self, frame, reflections, nvalfg):
+        """
+        The steps of process() after the profile fitting, which do not depend
+        on it (but use the shoeboxes)
+
+        :param frame: The frame to process
+        :param reflections: The reflections to process
+        :param nvalfg: The result of process_before_fit
+        """
+        sbox = reflections["shoebox"]
 
         # Compute the number of background/foreground pixels
         (
@@ -1027,6 +1051,186 @@ class IntegratorExecutor(Executor):
         return (
             self.experiments,
             self.profile_fitter,
+            self.valid_foreground_threshold,
+        )
+
+
+class _MainThreadState:
+    """State of an executor kept on the main thread: copies are empty"""
+
+    def __getstate__(self):
+        return {}
+
+    def __setstate__(self, state):
+        pass
+
+
+def _fit_finish(fitter, prepared, reflections):
+    """Finish the profile fitting of a batch (see OnePassIntegratorExecutor)"""
+    success = fitter.fit_finish(prepared, reflections)
+    reflections.set_flags(~success, reflections.flags.failed_during_profile_fitting)
+
+
+class OnePassIntegratorExecutor(IntegratorExecutor):
+    """
+    exp48: model the reference profiles and integrate in one pass over the
+    images (integration.mp.threads), with the results of modelling and then
+    integrating in two passes.
+
+    On worker threads, for each batch of reflections: copies of the reference
+    reflections (with their own shoeboxes) are modelled as in the modelling
+    pass (ProfileModellerExecutor), and all the reflections are integrated up
+    to the profile fitting, of which the part that needs no reference profiles
+    is done (fit_prepare); the shoeboxes are then released. On the main
+    thread, in frame order as in the modelling pass, the modelled reflections
+    are added to the reference profiles. A profile is final when all the
+    reference reflections that could add to it have been added; a batch is
+    fitted (fit_finish, on a worker thread, with a copy of the reference
+    profiles) when all the profiles it needs are final.
+    """
+
+    def __init__(self, experiments, modeller, valid_foreground_threshold=0.75):
+        """
+        :param experiments: The experiment list
+        :param modeller: A ValidatedMultiExpProfileModeller with one
+                         MultiExpProfileModeller (one fold)
+        :param valid_foreground_threshold: As for IntegratorExecutor
+        """
+        super().__init__(experiments, None, valid_foreground_threshold)
+        self.modeller = modeller
+        self.modelling = ProfileModellerExecutor(experiments, modeller)
+        self.main = _MainThreadState()
+        self.main.references = []
+
+    def initialize(self, frame0, frame1, reflections):
+        """
+        Initialize the job: count the reference reflections that could add to
+        each profile (the job has all the reflections of its experiments)
+        """
+        super().initialize(frame0, frame1, reflections)
+        import numpy as np
+
+        fitter = self.modeller[0]
+        selection = reflections.get_flags(reflections.flags.reference_spot)
+        nprofiles = fitter.num_profiles()
+        main = self.main
+        main.remaining = np.zeros(nprofiles, dtype=np.int64)
+        if selection.count(True) > 0:
+            _, profiles = fitter.profile_contributors(reflections.select(selection))
+            main.remaining = np.bincount(
+                profiles.as_numpy_array(), minlength=nprofiles
+            ).astype(np.int64)
+        main.final = np.array(
+            [False] * nprofiles if not hasattr(main, "final") else main.final
+        )
+        # profiles of the job's experiments that nothing can add to are final
+        # now; those of other experiments (other jobs) stay as they are
+        experiments = set(reflections["id"])
+        offsets = [0]
+        for i in range(len(fitter)):
+            offsets.append(offsets[-1] + len(fitter[i]))
+        for i in experiments:
+            for j in range(offsets[i], offsets[i + 1]):
+                if main.remaining[j] == 0 and not main.final[j]:
+                    fitter.finalize_profile(j)
+                    main.final[j] = True
+        main.waiting = {}
+        main.frozen = None
+
+    def process_independent(self, frame, reflections):
+        """
+        The steps for each reflection (on a worker thread)
+        """
+        fitter = self.modeller[0]
+        modelled = None
+        contributors = None
+        selection = reflections.get_flags(reflections.flags.reference_spot)
+        if selection.count(True) > 0:
+            reference = reflections.select(selection)
+            reference["shoebox"] = reference["shoebox"].deep_copy()
+            prepared = self.modelling.process_independent(frame, reference)
+            release_shoeboxes(reference)
+            _, profiles = fitter.profile_contributors(reference)
+            contributors = profiles.as_numpy_array()
+            modelled = (reference, prepared)
+        nvalfg = self.process_before_fit(frame, reflections)
+        fit = fitter.fit_prepare(reflections)
+        needed = fitter.fit_profiles(fit).as_numpy_array()
+        self.process_after_fit(frame, reflections, nvalfg)
+        release_shoeboxes(reflections)
+        return modelled, contributors, fit, needed
+
+    def process_ordered(self, frame, reflections, result):
+        """
+        Add the modelled reflections to the profiles, in frame order (on the
+        main thread)
+
+        :returns: The batches that can now be fitted, with the task to fit
+                  each, to run on a worker thread before the batch is put back
+        """
+        import numpy as np
+
+        modelled, contributors, fit, needed = result
+        main = self.main
+        fitter = self.modeller[0]
+        newly_final = []
+        if modelled is not None:
+            reference, prepared = modelled
+            self.modelling.process_ordered(frame, reference, prepared)
+            del prepared
+            del reference["shoebox"]
+            main.references.append(reference)
+            np.subtract.at(main.remaining, contributors, 1)
+            done = np.unique(contributors[main.remaining[contributors] == 0])
+            for j in done.tolist():
+                if not main.final[j]:
+                    fitter.finalize_profile(j)
+                    main.final[j] = True
+                    newly_final.append(j)
+        if newly_final:
+            main.frozen = None
+
+        # A batch is ready when the last profile it needs is final
+        ready = []
+        missing = needed[~main.final[needed]].tolist()
+        if missing:
+            item = [reflections, fit, len(missing)]
+            for j in missing:
+                main.waiting.setdefault(j, []).append(item)
+        else:
+            ready.append((reflections, fit))
+        for j in newly_final:
+            for item in main.waiting.pop(j, ()):
+                item[2] -= 1
+                if item[2] == 0:
+                    ready.append((item[0], item[1]))
+        if ready and main.frozen is None:
+            # a copy, so that worker threads fit with profiles nothing changes
+            main.frozen = fitter.copy()
+        return [
+            (batch, functools.partial(_fit_finish, main.frozen, fit, batch))
+            for batch, fit in ready
+        ]
+
+    def finalize(self):
+        """
+        Check that every batch was fitted
+        """
+        assert not getattr(self.main, "waiting", None), "batches left unfitted"
+
+    def data(self):
+        """
+        :return: The profile modeller and the modelled reference reflections
+        """
+        return self.modeller, self.main.references
+
+    def __getinitargs__(self):
+        """
+        Support for pickling
+        """
+        return (
+            self.experiments,
+            self.modeller,
             self.valid_foreground_threshold,
         )
 
@@ -1188,6 +1392,71 @@ class Integrator:
         self.params = Parameters.from_phil(params.integration)
         self.profile_model_report = None
         self.integration_report = None
+
+    def one_pass_modeller(self):
+        """
+        exp48: the profile modeller for modelling the profiles and integrating
+        in one pass (OnePassIntegratorExecutor), if that can be done: with
+        threads, profile fitting by modellers that support it, no profile
+        validation and no debug output. Otherwise None.
+        """
+        import os
+
+        params = self.params
+        if os.environ.get("EXP48_ONE_PASS", "1") == "0":
+            return None
+        mp = params.integration.mp
+        if not getattr(mp, "threads", False) or mp.method != "multiprocessing":
+            return None
+        if mp.n_subset_split:
+            return None
+        if params.frame_slice_shoeboxes or self.ExecutorClass is not IntegratorExecutor:
+            return None
+        if not params.profile.fitting:
+            return None
+        if any(e.profile.fitting_class() is None for e in self.experiments):
+            return None
+        if params.profile.validation.number_of_partitions > 1:
+            return None
+        if params.debug_reference_output:
+            return None
+        if params.integration.debug.output or params.modelling.debug.output:
+            return None
+        selection = self.reflections.get_flags(self.reflections.flags.reference_spot)
+        if selection.count(True) == 0:
+            return None
+        modeller = MultiExpProfileModeller()
+        for expr in self.experiments:
+            modeller.add(expr.profile.fitting_class()(expr))
+        if not modeller.supports_fit_prepare():
+            return None
+        return ValidatedMultiExpProfileModeller([modeller])
+
+    def report_one_pass_modelling(self, data):
+        """
+        exp48: the profile model report after OnePassIntegratorExecutor
+
+        :param data: The executor's data() for each job
+        """
+        modeller = None
+        references = []
+        for value in data.values():
+            if value is None:
+                continue
+            modeller, refs = value
+            references.extend(refs)
+        if modeller is None:
+            return
+        # every profile is final; finalize() marks the model so
+        modeller.modellers[0].finalize()
+        reference = flex.reflection_table.concat(references)
+        reference.sort("exp48.row")
+        del reference["exp48.row"]
+        self.profile_model_report = ProfileModelReport(
+            self.experiments, modeller.modellers[0], reference
+        )
+        logger.info("")
+        logger.info(self.profile_model_report.as_str(prefix=" "))
 
     def fit_profiles(self):
         """Do profile fitting if appropriate.
@@ -1417,12 +1686,17 @@ class Integrator:
         # Initialize the reflections
         self.initialize_reflections(self.experiments, self.params, self.reflections)
 
-        # Check if we want to do some profile fitting
-        profile_fitter = self.fit_profiles()
+        # Check if we want to do some profile fitting (exp48: in the same pass
+        # as the integration if possible)
+        one_pass = self.one_pass_modeller()
+        profile_fitter = None if one_pass is not None else self.fit_profiles()
 
         logger.info("=" * 80)
         logger.info("")
-        logger.info("Integrating reflections")
+        if one_pass is not None:
+            logger.info("Modelling reflection profiles and integrating reflections")
+        else:
+            logger.info("Integrating reflections")
         logger.info("")
 
         # Create the data processor
@@ -1431,11 +1705,23 @@ class Integrator:
             if self.params.frame_slice_shoeboxes
             else self.ExecutorClass
         )
-        executor = ExecutorClass(
-            self.experiments,
-            profile_fitter,
-            self.params.profile.valid_foreground_threshold,
-        )
+
+        def _make_executor(one_pass, profile_fitter):
+            if one_pass is not None:
+                self.reflections["exp48.row"] = flex.size_t_range(len(self.reflections))
+                return OnePassIntegratorExecutor(
+                    self.experiments,
+                    one_pass,
+                    self.params.profile.valid_foreground_threshold,
+                )
+            return ExecutorClass(
+                self.experiments,
+                profile_fitter,
+                self.params.profile.valid_foreground_threshold,
+            )
+
+        executor = _make_executor(one_pass, profile_fitter)
+        one_pass_data = {}
 
         # determine the max memory needed during integration
         def _determine_max_memory_needed(experiments, reflections):
@@ -1499,7 +1785,9 @@ class Integrator:
             )
             processor.executor = executor
             # Process the reflections
-            reflections, _, time_info = processor.process()
+            reflections, data, time_info = processor.process()
+            if isinstance(executor, OnePassIntegratorExecutor):
+                one_pass_data.update(data)
             return reflections, time_info
 
         if self.params.integration.mp.method != "multiprocessing":
@@ -1529,6 +1817,17 @@ class Integrator:
                 # will not fail a memory check in the processor, so proceed
                 self.reflections, time_info = _run_processor(self.reflections)
             else:
+                if one_pass is not None:
+                    # each subset would model the profiles from its own
+                    # reference reflections: model them all first instead
+                    del self.reflections["exp48.row"]
+                    one_pass = None
+                    executor = _make_executor(None, self.fit_profiles())
+                    tables = _iterative_table_split(
+                        [self.reflections],
+                        self.experiments,
+                        MEMORY_LIMIT * max_memory_usage,
+                    )
                 # Split the reflections and process by performing multiple
                 # passes over each imageset
                 time_info = TimingInfo()
@@ -1546,6 +1845,10 @@ Splitting reflection table into %s subsets for processing
                     reflections.extend(processed)
                     time_info += this_time_info
                 self.reflections = reflections
+
+        if one_pass is not None:
+            del self.reflections["exp48.row"]
+            self.report_one_pass_modelling(one_pass_data)
 
         # Finalize the reflections
         self.reflections, self.experiments = self.finalize_reflections(
