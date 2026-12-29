@@ -372,13 +372,14 @@ namespace dials { namespace algorithms { namespace boost_python {
   boost::python::list next_take_impl(ShoeboxProcessor& self,
                                      boost::python::list images,
                                      std::size_t nthreads,
-                                     std::size_t batch_size) {
+                                     std::size_t batch_size,
+                                     std::size_t batch_bytes) {
     std::vector<const Image<T>*> ptrs = image_pointers<T>(images);
     std::vector<af::shared<std::size_t> > inds;
     std::vector<af::reflection_table> tables;
     {
       dials::util::ScopedGILRelease nogil;
-      inds = self.next_batches(ptrs, nthreads, batch_size);
+      inds = self.next_batches(ptrs, nthreads, batch_size, batch_bytes);
       tables = self.take_many(inds);
     }
     boost::python::list result;
@@ -391,10 +392,11 @@ namespace dials { namespace algorithms { namespace boost_python {
   boost::python::list next_take_nogil(ShoeboxProcessor& self,
                                       boost::python::list images,
                                       std::size_t nthreads,
-                                      std::size_t batch_size) {
+                                      std::size_t batch_size,
+                                      std::size_t batch_bytes) {
     return is_int_image_list(images)
-             ? next_take_impl<int>(self, images, nthreads, batch_size)
-             : next_take_impl<double>(self, images, nthreads, batch_size);
+             ? next_take_impl<int>(self, images, nthreads, batch_size, batch_bytes)
+             : next_take_impl<double>(self, images, nthreads, batch_size, batch_bytes);
   }
 
   // exp48: free the pixels of processed rows, on the worker thread that owns
@@ -551,7 +553,10 @@ namespace dials { namespace algorithms { namespace boost_python {
            (arg("images"), arg("nthreads") = 1))
       .def("next_take",
            &next_take_nogil,
-           (arg("images"), arg("nthreads"), arg("batch_size")))
+           (arg("images"),
+            arg("nthreads"),
+            arg("batch_size"),
+            arg("batch_bytes") = 0))
       .def("put_many", &processor_put_many_nogil)
       .def("wall_parts", &processor_wall_parts)
       .def_readonly("wall_extract", &ShoeboxProcessor::wall_extract_)

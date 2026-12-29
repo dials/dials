@@ -555,11 +555,19 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
         sys.setswitchinterval(float(os.environ["EXP48_THR_SWITCH"]))
     group = max(1, int(os.environ.get("EXP48_THR_GROUP", group)))
+    # Freed shoeboxes stay in the threads' malloc arenas; return them
+    trim_every = int(os.environ.get("EXP48_THR_TRIM", 0))
+    if trim_every:
+        import ctypes
+
+        _libc = ctypes.CDLL("libc.so.6")
     extract_threads = _EXTRACT_THREADS or min(8, nthreads)
     nreaders = int(os.environ.get("EXP48_THR_READERS", max(1, min(4, nthreads // 4))))
     lookahead = 2 * nreaders + group
     nworkers = max(1, int(os.environ.get("EXP48_THR_WORKERS", nthreads)))
-    max_pending = 2 * nworkers
+    # The shoeboxes in flight are at most about (nworkers + 4) batches
+    max_pending = nworkers + 4
+    batch_bytes = int(float(os.environ.get("EXP48_THR_BATCH_MB", 256)) * 2**20)
     read_time = 0.0
     pending = collections.deque()
 
@@ -630,7 +638,9 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                     del image, mask
                 frame = processor.frame() + g - 1
                 t0 = time()
-                batches = processor.next_take(group_images, extract_threads, _THR_BATCH)
+                batches = processor.next_take(
+                    group_images, extract_threads, _THR_BATCH, batch_bytes
+                )
                 tm["extract+take"] += time() - t0
                 del group_images
                 t0 = time()
@@ -642,6 +652,10 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 del batches
                 finish(False)
                 i += g
+                if trim_every and i // trim_every != (i - g) // trim_every:
+                    t0 = time()
+                    _libc.malloc_trim(0)
+                    tm["trim"] += time() - t0
             finish(True)
         finally:
             for future in images:
@@ -666,7 +680,45 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         " C++ parts: take prep %.2f copy %.2f dealloc %.2f; put prep %.2f copy %.2f",
         *processor.wall_parts()[:5],
     )
+    if os.environ.get("EXP48_THR_MI"):
+        _log_malloc("end of threaded loop")
     return read_time
+
+
+def _log_malloc(what):
+    """exp48 diagnostic: heap use, then the same after malloc_trim"""
+    import ctypes
+
+    class _MI(ctypes.Structure):
+        _fields_ = [
+            (n, ctypes.c_size_t)
+            for n in (
+                "arena ordblks smblks hblks hblkhd usmblks fsmblks uordblks"
+                " fordblks keepcost"
+            ).split()
+        ]
+
+    libc = ctypes.CDLL("libc.so.6")
+    libc.mallinfo2.restype = _MI
+
+    def rss():
+        with open("/proc/self/status") as f:
+            return int(f.read().split("VmRSS:")[1].split()[0]) / 1e6
+
+    mi = libc.mallinfo2()
+    r0 = rss()
+    libc.malloc_trim(0)
+    logger.info(
+        " %s: rss %.2f GB (%.2f after trim), arena %.2f GB used %.2f free %.2f"
+        " mmap %.2f",
+        what,
+        r0,
+        rss(),
+        mi.arena / 1e9,
+        mi.uordblks / 1e9,
+        mi.fordblks / 1e9,
+        mi.hblkhd / 1e9,
+    )
 
 
 class Task:

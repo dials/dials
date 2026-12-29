@@ -16,6 +16,7 @@
 #include <iostream>
 #include <iomanip>
 #include <algorithm>
+#include <cstdlib>
 #include <numeric>
 #include <list>
 #include <vector>
@@ -30,6 +31,7 @@
 #include <boost/make_shared.hpp>
 #include <boost/shared_ptr.hpp>
 #include <dials/algorithms/integration/compressed_slice_store.h>
+#include <dials/algorithms/integration/buffer_pool.h>
 #include <dials/model/data/image.h>
 #include <dials/model/data/shoebox.h>
 #include <dials/array_family/reflection_table.h>
@@ -637,7 +639,11 @@ namespace dials { namespace algorithms {
       if (!pool_ || pool_->size() != nthreads) {
         pool_ = boost::make_shared<ParallelFor>(nthreads);
       }
-      pool_->run(chunks.size(), [&](std::size_t c) {
+      if (!buffers_ && std::getenv("EXP48_THR_NO_POOL") == NULL) {
+        buffers_ = std::make_shared<BufferPool>();
+      }
+      static const bool alloc_serial = std::getenv("EXP48_THR_ALLOC_SERIAL") != NULL;
+      auto allocate_chunk = [&](std::size_t c) {
         const Chunk& k = chunks[c];
         af::const_ref<std::size_t> ind = indices(k.frame, k.panel);
         std::size_t ny = images[0]->data(k.panel).accessor()[0];
@@ -652,7 +658,14 @@ namespace dials { namespace algorithms {
             allocate_shoebox(sbox, ny, nx);
           }
         }
-      });
+      };
+      if (alloc_serial) {
+        for (std::size_t c = 0; c < chunks.size(); ++c) {
+          allocate_chunk(c);
+        }
+      } else {
+        pool_->run(chunks.size(), allocate_chunk);
+      }
       std::vector<std::vector<std::size_t> > done(chunks.size());
       af::shared<std::size_t> unprocessed_indices;  // only used with compression
       pool_->run(chunks.size(), [&](std::size_t c) {
@@ -693,30 +706,46 @@ namespace dials { namespace algorithms {
      * them or the last frame has been read; otherwise none
      * @param image The image to process
      * @param nthreads The number of threads to copy the pixels with
-     * @param batch_size The number of reflections in a batch
+     * @param batch_size The most reflections in a batch
+     * @param batch_bytes The most shoebox bytes in a batch (if more than 0),
+     * so the memory of the batches in flight is bounded whatever the
+     * shoebox size; a batch has at least one reflection
      * @returns The batches of reflection indices, in order
      */
     template <typename T>
     std::vector<af::shared<std::size_t> > next_batches(
       const std::vector<const Image<T>*>& images,
       std::size_t nthreads,
-      std::size_t batch_size) {
+      std::size_t batch_size,
+      std::size_t batch_bytes = 0) {
       DIALS_ASSERT(batch_size > 0);
       double w0 = wall_now();
       af::shared<std::size_t> ind = next_extract(images, nthreads);
       wall_extract_ += wall_now() - w0;
       held_.insert(held_.end(), ind.begin(), ind.end());
       std::vector<af::shared<std::size_t> > result;
-      if (held_.size() >= batch_size || (finished() && !held_.empty())) {
-        std::size_t n = held_.size();
-        std::size_t nb = (n + batch_size - 1) / batch_size;
-        for (std::size_t b = 0; b < nb; ++b) {
-          std::size_t j = b * n / nb;
-          std::size_t k = (b + 1) * n / nb;
-          result.push_back(af::shared<std::size_t>(&held_[0] + j, &held_[0] + k));
+      af::const_ref<Shoebox<> > shoebox = data_["shoebox"];
+      std::size_t start = 0, count = 0, bytes = 0;
+      for (std::size_t i = 0; i < held_.size(); ++i) {
+        const int6& b = shoebox[held_[i]].bbox;
+        // data, mask and background
+        bytes += (std::size_t)(b[1] - b[0]) * (b[3] - b[2]) * (b[5] - b[4])
+                 * (2 * sizeof(Shoebox<>::float_type) + 1);
+        count++;
+        if (count >= batch_size || (batch_bytes > 0 && bytes >= batch_bytes)) {
+          result.push_back(
+            af::shared<std::size_t>(&held_[0] + start, &held_[0] + i + 1));
+          start = i + 1;
+          count = 0;
+          bytes = 0;
         }
-        held_.clear();
       }
+      if (finished() && start < held_.size()) {
+        result.push_back(
+          af::shared<std::size_t>(&held_[0] + start, &held_[0] + held_.size()));
+        start = held_.size();
+      }
+      held_.erase(held_.begin(), held_.begin() + start);
       return result;
     }
 
@@ -798,7 +827,7 @@ namespace dials { namespace algorithms {
         for (std::size_t i = 0; i < ind.size(); ++i) {
           DIALS_ASSERT(ind[i] < shoebox.size());
           if (!shoebox[ind[i]].is_background_allocated()) {
-            shoebox[ind[i]].allocate_background();
+            allocate_shoebox_background(shoebox[ind[i]]);
           }
         }
         result.push_back(af::reflection_table(ind.size()));
@@ -822,6 +851,22 @@ namespace dials { namespace algorithms {
       if (!pool_) {
         pool_ = boost::make_shared<ParallelFor>(1);
       }
+      // Unless saved, the shoeboxes are moved to the rows taken, and the
+      // table keeps the new rows' empty shoeboxes (with the same bounding
+      // boxes), made on this thread: neither copies of the pixel arrays nor
+      // allocations of empty arrays on the other threads are left behind.
+      std::size_t c_sbox = ncols;
+      if (!save_) {
+        std::size_t c = 0;
+        for (af::reflection_table::const_iterator it = data_.begin();
+             it != data_.end();
+             ++it, ++c) {
+          if (it->first == "shoebox") {
+            c_sbox = c;
+          }
+        }
+        DIALS_ASSERT(c_sbox < ncols);
+      }
       double p1 = wall_now();
       wall_parts_[0] += p1 - p0;
       std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
@@ -830,23 +875,28 @@ namespace dials { namespace algorithms {
         std::size_t c = k % ncols;
         std::size_t b = chunks[k / ncols].first;
         std::pair<std::size_t, std::size_t> r = chunks[k / ncols].second;
+        if (c == c_sbox) {
+          af::shared<Shoebox<> >& taken =
+            boost::get<af::shared<Shoebox<> > >(*out[b][c]);
+          af::const_ref<std::size_t> ind = inds[b].const_ref();
+          for (std::size_t i = r.first; i < r.second; ++i) {
+            Shoebox<>& from = shoebox[ind[i]];
+            Shoebox<>& to = taken[i];
+            to.panel = from.panel;
+            to.bbox = from.bbox;
+            to.flat = from.flat;
+            std::swap(from.data, to.data);
+            std::swap(from.mask, to.mask);
+            std::swap(from.background, to.background);
+          }
+          return;
+        }
         copy_rows_visitor visitor(
           *out[b][c], inds[b].const_ref(), r.first, r.second, false);
         in[c]->apply_visitor(visitor);
       });
       double p2 = wall_now();
       wall_parts_[1] += p2 - p1;
-      if (!save_) {
-        // The rows taken now own the pixels; the table's copies of their
-        // shoeboxes (different shoeboxes in each task) are released
-        pool_->run(chunks.size(), [&](std::size_t k) {
-          af::const_ref<std::size_t> ind = inds[chunks[k].first].const_ref();
-          for (std::size_t i = chunks[k].second.first; i < chunks[k].second.second;
-               ++i) {
-            shoebox[ind[i]].deallocate();
-          }
-        });
-      }
       wall_parts_[2] += wall_now() - p2;
       wall_take_ += wall_now() - w0;
       return result;
@@ -868,15 +918,7 @@ namespace dials { namespace algorithms {
       double p0 = wall_now();
       for (std::size_t b = 0; b < tables.size(); ++b) {
         DIALS_ASSERT(inds[b].size() == tables[b].nrows());
-        if (!save_) {
-          af::ref<Shoebox<> > shoebox = tables[b]["shoebox"];
-          for (std::size_t i = 0; i < shoebox.size(); ++i) {
-            if (shoebox[i].data.size() > 0 || shoebox[i].mask.size() > 0
-                || shoebox[i].background.size() > 0) {
-              shoebox[i].deallocate();
-            }
-          }
-        }
+
         // Create any new columns in the table first
         for (af::reflection_table::const_iterator it = tables[b].begin();
              it != tables[b].end();
@@ -892,6 +934,11 @@ namespace dials { namespace algorithms {
         for (af::reflection_table::const_iterator it = tables[b].begin();
              it != tables[b].end();
              ++it) {
+          // Unless saved, the table already has the (empty) shoeboxes; the
+          // pixels go with the rows
+          if (!save_ && it->first == "shoebox") {
+            continue;
+          }
           af::reflection_table::iterator jt = data_.find(it->first);
           DIALS_ASSERT(jt != data_.end());
           in.push_back(std::make_pair(b, &it->second));
@@ -995,10 +1042,36 @@ namespace dials { namespace algorithms {
       bool covered = !flatten_ && sbox.bbox[0] >= 0 && sbox.bbox[2] >= 0
                      && sbox.bbox[1] <= (int)nx && sbox.bbox[3] <= (int)ny
                      && sbox.bbox[5] <= frame1_;
+      if (buffers_) {
+        // As allocate_data(_uninitialised), from the buffer pool
+        af::c_grid<3> accessor(sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
+        sbox.data = buffers_->versa<Shoebox<>::float_type>(accessor);
+        sbox.mask = buffers_->versa<uint8_t>(accessor);
+        if (!covered) {
+          std::fill(sbox.data.begin(), sbox.data.end(), 0);
+          std::fill(sbox.mask.begin(), sbox.mask.end(), 0);
+        }
+        return;
+      }
       if (covered) {
         sbox.allocate_data_uninitialised();
       } else {
         sbox.allocate_data();
+      }
+    }
+
+    /**
+     * Allocate a shoebox's background, as allocate_background(), from the
+     * buffer pool if there is one
+     * @param sbox The shoebox
+     */
+    void allocate_shoebox_background(Shoebox<>& sbox) const {
+      if (buffers_) {
+        af::c_grid<3> accessor(sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
+        sbox.background = buffers_->versa<Shoebox<>::float_type>(accessor);
+        std::fill(sbox.background.begin(), sbox.background.end(), 0);
+      } else {
+        sbox.allocate_background();
       }
     }
 
@@ -1175,7 +1248,7 @@ namespace dials { namespace algorithms {
         }
         if (frame == sbox.bbox[5] - 1) {
           if (alloc_background) {
-            sbox.allocate_background();
+            allocate_shoebox_background(sbox);
           }
           process_indices.push_back(ind[i]);
         }
@@ -1269,6 +1342,7 @@ namespace dials { namespace algorithms {
 
   private:
     boost::shared_ptr<ParallelFor> pool_;
+    std::shared_ptr<BufferPool> buffers_;
 
   public:
     // exp48: wall times of the threaded path's steps (prototype diagnostics)
