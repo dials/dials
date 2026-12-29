@@ -511,6 +511,70 @@ _NOWORK = bool(os.environ.get("EXP48_THR_NOWORK"))
 _THR_BATCH = int(os.environ.get("EXP48_THR_BATCH", "2000"))
 
 
+class _ThreadCopies:
+    """
+    Copies of one object, one for each thread using it at a time, kept for
+    later use: pickles that refer to the object load with a free copy instead
+    of a new one. Only the copies of the most recent object are kept.
+    """
+
+    _current = None
+
+    @classmethod
+    def of(cls, obj):
+        if cls._current is None or cls._current.obj is not obj:
+            cls._current = cls(obj)
+        return cls._current
+
+    def __init__(self, obj):
+        import threading
+
+        self.obj = obj
+        self.state = None
+        if obj is not None:
+            self.state = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+        self.free = []
+        self.used = []
+        self.lock = threading.Lock()
+
+    def dumps(self, obj):
+        import io
+
+        buf = io.BytesIO()
+        pickler = pickle.Pickler(buf, protocol=pickle.HIGHEST_PROTOCOL)
+        if self.obj is not None:
+            pickler.persistent_id = lambda o: "shared" if o is self.obj else None
+        pickler.dump(obj)
+        return buf.getvalue()
+
+    def loads(self, data):
+        import io
+
+        copies = []
+
+        def persistent_load(pid):
+            assert pid == "shared"
+            if not copies:
+                with self.lock:
+                    copy_ = self.free.pop() if self.free else None
+                if copy_ is None:
+                    copy_ = pickle.loads(self.state)
+                with self.lock:
+                    self.used.append(copy_)
+                copies.append(copy_)
+            return copies[0]
+
+        unpickler = pickle.Unpickler(io.BytesIO(data))
+        unpickler.persistent_load = persistent_load
+        return unpickler.load()
+
+    def release(self):
+        """Make the copies in use free again; when no thread uses them"""
+        with self.lock:
+            self.free.extend(self.used)
+            self.used = []
+
+
 def _thread_time():
     import time as _t
 
@@ -540,8 +604,11 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     method = "process_independent" if ordered is not None else "process"
 
     # a copy of the executor for each worker thread: the algorithms share no
-    # models (whose arrays have non-thread-safe reference counts) across threads
-    state = pickle.dumps(executor, protocol=pickle.HIGHEST_PROTOCOL)
+    # models (whose arrays have non-thread-safe reference counts) across threads.
+    # The experiment list is the same in every pass (and costs most to copy), so
+    # each thread's copy of it is kept for later passes
+    shared = _ThreadCopies.of(getattr(executor, "experiments", None))
+    state = shared.dumps(executor)
     local = threading.local()
 
     release = not processor.save()
@@ -552,7 +619,7 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         if wprof is not None:
             w0, c0 = time(), _thread_time()
         if not hasattr(local, "executor"):
-            local.executor = pickle.loads(state)
+            local.executor = shared.loads(state)
             if wprof is not None:
                 wprof["loads"] += time() - w0
         result = None
@@ -690,6 +757,8 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 item[3].cancel()
             if stream is not None:
                 stream.close()
+    # the workers have finished: their copies can be used by the next pass
+    shared.release()
     read_time = tm.pop("read", 0.0)
     logger.info(
         " Threaded loop %.2f s wall (main thread): read wait %.2f s, %s",
