@@ -66,6 +66,60 @@ namespace dials { namespace algorithms {
    * A class to extract shoebox pixels from images
    */
   /**
+   * exp48: copy rows [i0, i1) of a column to rows index[i0..i1) of an
+   * existing column of the same type (scatter), or rows index[i0..i1) of a
+   * column to rows [i0, i1) of an existing column (gather), through
+   * references only, so no array handle is copied
+   */
+  struct copy_rows_visitor : public boost::static_visitor<void> {
+    af::reflection_table::mapped_type& out;
+    af::const_ref<std::size_t> index;
+    std::size_t i0, i1;
+    bool scatter;
+    copy_rows_visitor(af::reflection_table::mapped_type& out_,
+                      af::const_ref<std::size_t> index_,
+                      std::size_t i0_,
+                      std::size_t i1_,
+                      bool scatter_)
+        : out(out_), index(index_), i0(i0_), i1(i1_), scatter(scatter_) {}
+    template <typename U>
+    void operator()(const U& column) {
+      U* result = boost::get<U>(&out);
+      DIALS_ASSERT(result != NULL);
+      DIALS_ASSERT(i1 <= index.size());
+      if (scatter) {
+        DIALS_ASSERT(column.size() == index.size());
+        for (std::size_t i = i0; i < i1; ++i) {
+          DIALS_ASSERT(index[i] < result->size());
+          (*result)[index[i]] = column[i];
+        }
+      } else {
+        DIALS_ASSERT(result->size() == index.size());
+        for (std::size_t i = i0; i < i1; ++i) {
+          DIALS_ASSERT(index[i] < column.size());
+          (*result)[i] = column[index[i]];
+        }
+      }
+    }
+  };
+
+  /**
+   * exp48: the row ranges of a set of batches of rows, for tasks of at most
+   * a given number of rows
+   */
+  inline std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
+  row_chunks(const std::vector<af::shared<std::size_t> >& inds, std::size_t per) {
+    std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > > chunks;
+    for (std::size_t b = 0; b < inds.size(); ++b) {
+      for (std::size_t i0 = 0; i0 < inds[b].size(); i0 += per) {
+        chunks.push_back(std::make_pair(
+          b, std::make_pair(i0, std::min(inds[b].size(), i0 + per))));
+      }
+    }
+    return chunks;
+  }
+
+  /**
    * exp48: a fixed set of threads to run f(i) for i in [0, n): run() uses
    * this thread and the pool's, and returns when all are done. The first
    * exception thrown is rethrown by run().
@@ -719,6 +773,159 @@ namespace dials { namespace algorithms {
     }
 
     /**
+     * exp48: take() of several batches of rows, the columns copied on the
+     * thread pool. The output columns are created here; each task then copies
+     * one column of one batch through references, so no array handle is
+     * copied on two threads.
+     * @param inds The reflection indices of each batch
+     * @returns The selected rows of each batch
+     */
+    std::vector<af::reflection_table> take_many(
+      const std::vector<af::shared<std::size_t> >& inds) {
+      typedef af::reflection_table::mapped_type column_type;
+      double w0 = wall_now();
+      af::ref<Shoebox<> > shoebox = data_["shoebox"];
+      std::vector<af::reflection_table> result;
+      std::vector<const column_type*> in;
+      for (af::reflection_table::const_iterator it = data_.begin(); it != data_.end();
+           ++it) {
+        in.push_back(&it->second);
+      }
+      std::vector<std::vector<column_type*> > out(inds.size());
+      double p0 = wall_now();
+      for (std::size_t b = 0; b < inds.size(); ++b) {
+        af::const_ref<std::size_t> ind = inds[b].const_ref();
+        for (std::size_t i = 0; i < ind.size(); ++i) {
+          DIALS_ASSERT(ind[i] < shoebox.size());
+          if (!shoebox[ind[i]].is_background_allocated()) {
+            shoebox[ind[i]].allocate_background();
+          }
+        }
+        result.push_back(af::reflection_table(ind.size()));
+        for (af::reflection_table::const_iterator it = data_.begin();
+             it != data_.end();
+             ++it) {
+          dxtbx::af::flex_table_suite::create_column_visitor<af::reflection_table>
+            visitor(result.back(), it->first);
+          it->second.apply_visitor(visitor);
+        }
+      }
+      for (std::size_t b = 0; b < inds.size(); ++b) {
+        for (af::reflection_table::iterator it = result[b].begin();
+             it != result[b].end();
+             ++it) {
+          out[b].push_back(&it->second);
+        }
+        DIALS_ASSERT(out[b].size() == in.size());
+      }
+      std::size_t ncols = in.size();
+      if (!pool_) {
+        pool_ = boost::make_shared<ParallelFor>(1);
+      }
+      double p1 = wall_now();
+      wall_parts_[0] += p1 - p0;
+      std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
+        chunks = row_chunks(inds, 1024);
+      pool_->run(chunks.size() * ncols, [&](std::size_t k) {
+        std::size_t c = k % ncols;
+        std::size_t b = chunks[k / ncols].first;
+        std::pair<std::size_t, std::size_t> r = chunks[k / ncols].second;
+        copy_rows_visitor visitor(
+          *out[b][c], inds[b].const_ref(), r.first, r.second, false);
+        in[c]->apply_visitor(visitor);
+      });
+      double p2 = wall_now();
+      wall_parts_[1] += p2 - p1;
+      if (!save_) {
+        // The rows taken now own the pixels; the table's copies of their
+        // shoeboxes (different shoeboxes in each task) are released
+        pool_->run(chunks.size(), [&](std::size_t k) {
+          af::const_ref<std::size_t> ind = inds[chunks[k].first].const_ref();
+          for (std::size_t i = chunks[k].second.first; i < chunks[k].second.second;
+               ++i) {
+            shoebox[ind[i]].deallocate();
+          }
+        });
+      }
+      wall_parts_[2] += wall_now() - p2;
+      wall_take_ += wall_now() - w0;
+      return result;
+    }
+
+    /**
+     * exp48: put() of several batches, the columns copied on the thread pool
+     * as in take_many()
+     * @param inds The reflection indices passed to take()
+     * @param tables The processed rows
+     */
+    void put_many(const std::vector<af::shared<std::size_t> >& inds,
+                  std::vector<af::reflection_table>& tables) {
+      typedef af::reflection_table::mapped_type column_type;
+      DIALS_ASSERT(inds.size() == tables.size());
+      double w0 = wall_now();
+      std::vector<std::pair<std::size_t, const column_type*> > in;
+      std::vector<column_type*> out;
+      double p0 = wall_now();
+      for (std::size_t b = 0; b < tables.size(); ++b) {
+        DIALS_ASSERT(inds[b].size() == tables[b].nrows());
+        if (!save_) {
+          af::ref<Shoebox<> > shoebox = tables[b]["shoebox"];
+          for (std::size_t i = 0; i < shoebox.size(); ++i) {
+            if (shoebox[i].data.size() > 0 || shoebox[i].mask.size() > 0
+                || shoebox[i].background.size() > 0) {
+              shoebox[i].deallocate();
+            }
+          }
+        }
+        // Create any new columns in the table first
+        for (af::reflection_table::const_iterator it = tables[b].begin();
+             it != tables[b].end();
+             ++it) {
+          if (data_.find(it->first) == data_.end()) {
+            dxtbx::af::flex_table_suite::create_column_visitor<af::reflection_table>
+              visitor(data_, it->first);
+            it->second.apply_visitor(visitor);
+          }
+        }
+      }
+      for (std::size_t b = 0; b < tables.size(); ++b) {
+        for (af::reflection_table::const_iterator it = tables[b].begin();
+             it != tables[b].end();
+             ++it) {
+          af::reflection_table::iterator jt = data_.find(it->first);
+          DIALS_ASSERT(jt != data_.end());
+          in.push_back(std::make_pair(b, &it->second));
+          out.push_back(&jt->second);
+        }
+      }
+      if (!pool_) {
+        pool_ = boost::make_shared<ParallelFor>(1);
+      }
+      double p1 = wall_now();
+      wall_parts_[3] += p1 - p0;
+      // Tasks of up to 1024 rows of one column of one batch
+      std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
+        chunks;
+      for (std::size_t k = 0; k < in.size(); ++k) {
+        std::size_t n = inds[in[k].first].size();
+        for (std::size_t i0 = 0; i0 < n; i0 += 1024) {
+          chunks.push_back(std::make_pair(k, std::make_pair(i0, std::min(n, i0 + 1024))));
+        }
+      }
+      pool_->run(chunks.size(), [&](std::size_t t) {
+        std::size_t k = chunks[t].first;
+        copy_rows_visitor visitor(*out[k],
+                                  inds[in[k].first].const_ref(),
+                                  chunks[t].second.first,
+                                  chunks[t].second.second,
+                                  true);
+        in[k].second->apply_visitor(visitor);
+      });
+      wall_parts_[4] += wall_now() - p1;
+      wall_put_ += wall_now() - w0;
+    }
+
+    /**
      * @returns Whether the shoeboxes are compressed while being read
      */
     bool compressed() const {
@@ -1056,6 +1263,11 @@ namespace dials { namespace algorithms {
     std::vector<Shoebox<>::float_type> slice_data_;
     std::vector<uint8_t> slice_mask_;
     std::vector<std::size_t> held_;
+
+  public:
+    double wall_parts_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+  private:
     boost::shared_ptr<ParallelFor> pool_;
 
   public:

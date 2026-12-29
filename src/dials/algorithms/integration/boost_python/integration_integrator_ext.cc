@@ -379,9 +379,7 @@ namespace dials { namespace algorithms { namespace boost_python {
     {
       dials::util::ScopedGILRelease nogil;
       inds = self.next_batches(ptrs, nthreads, batch_size);
-      for (std::size_t i = 0; i < inds.size(); ++i) {
-        tables.push_back(self.take(inds[i].const_ref()));
-      }
+      tables = self.take_many(inds);
     }
     boost::python::list result;
     for (std::size_t i = 0; i < inds.size(); ++i) {
@@ -438,6 +436,11 @@ namespace dials { namespace algorithms { namespace boost_python {
   }
 
   // exp48: put() a list of (indices, rows) pairs with one release of the GIL
+  boost::python::tuple processor_wall_parts(const ShoeboxProcessor& self) {
+    const double* w = self.wall_parts_;
+    return boost::python::make_tuple(w[0], w[1], w[2], w[3], w[4], w[5]);
+  }
+
   void processor_put_many_nogil(ShoeboxProcessor& self, boost::python::list items) {
     std::vector<af::shared<std::size_t> > inds;
     std::vector<af::reflection_table> tables;
@@ -447,9 +450,7 @@ namespace dials { namespace algorithms { namespace boost_python {
       tables.push_back(boost::python::extract<af::reflection_table>(item[1])());
     }
     dials::util::ScopedGILRelease nogil;
-    for (std::size_t i = 0; i < inds.size(); ++i) {
-      self.put(inds[i].const_ref(), tables[i]);
-    }
+    self.put_many(inds, tables);
   }
 
   // exp48: take() and put() touch only the processor's table and the batch,
@@ -552,6 +553,7 @@ namespace dials { namespace algorithms { namespace boost_python {
            &next_take_nogil,
            (arg("images"), arg("nthreads"), arg("batch_size")))
       .def("put_many", &processor_put_many_nogil)
+      .def("wall_parts", &processor_wall_parts)
       .def_readonly("wall_extract", &ShoeboxProcessor::wall_extract_)
       .def_readonly("wall_take", &ShoeboxProcessor::wall_take_)
       .def_readonly("wall_put", &ShoeboxProcessor::wall_put_)

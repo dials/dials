@@ -662,6 +662,10 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         processor.wall_take,
         processor.wall_put,
     )
+    logger.info(
+        " C++ parts: take prep %.2f copy %.2f dealloc %.2f; put prep %.2f copy %.2f",
+        *processor.wall_parts()[:5],
+    )
     return read_time
 
 
