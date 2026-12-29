@@ -640,10 +640,9 @@ namespace dials { namespace algorithms {
       if (!pool_ || pool_->size() != nthreads) {
         pool_ = boost::make_shared<ParallelFor>(nthreads);
       }
-      if (!buffers_ && std::getenv("EXP48_THR_NO_POOL") == NULL) {
+      if (!buffers_) {
         buffers_ = std::make_shared<BufferPool>();
       }
-      static const bool alloc_serial = std::getenv("EXP48_THR_ALLOC_SERIAL") != NULL;
       auto allocate_chunk = [&](std::size_t c) {
         const Chunk& k = chunks[c];
         af::const_ref<std::size_t> ind = indices(k.frame, k.panel);
@@ -660,13 +659,7 @@ namespace dials { namespace algorithms {
           }
         }
       };
-      if (alloc_serial) {
-        for (std::size_t c = 0; c < chunks.size(); ++c) {
-          allocate_chunk(c);
-        }
-      } else {
-        pool_->run(chunks.size(), allocate_chunk);
-      }
+      pool_->run(chunks.size(), allocate_chunk);
       std::vector<std::vector<std::size_t> > done(chunks.size());
       af::shared<std::size_t> unprocessed_indices;  // only used with compression
       pool_->run(chunks.size(), [&](std::size_t c) {
@@ -720,9 +713,7 @@ namespace dials { namespace algorithms {
       std::size_t batch_size,
       std::size_t batch_bytes = 0) {
       DIALS_ASSERT(batch_size > 0);
-      double w0 = wall_now();
       af::shared<std::size_t> ind = next_extract(images, nthreads);
-      wall_extract_ += wall_now() - w0;
       held_.insert(held_.end(), ind.begin(), ind.end());
       std::vector<af::shared<std::size_t> > result;
       af::const_ref<Shoebox<> > shoebox = shoebox_column_.const_ref();
@@ -803,14 +794,6 @@ namespace dials { namespace algorithms {
      */
     af::reflection_table take(af::const_ref<std::size_t> ind) {
       using dials::af::boost_python::reflection_table_suite::select_rows_index;
-      struct Timer {
-        double& t;
-        double t0;
-        Timer(double& t_) : t(t_), t0(wall_now()) {}
-        ~Timer() {
-          t += wall_now() - t0;
-        }
-      } timer(wall_take_);
       af::ref<Shoebox<> > shoebox = data_["shoebox"];
       for (std::size_t i = 0; i < ind.size(); ++i) {
         DIALS_ASSERT(ind[i] < shoebox.size());
@@ -835,7 +818,6 @@ namespace dials { namespace algorithms {
      */
     void put(af::const_ref<std::size_t> ind, af::reflection_table reflections) {
       using dxtbx::af::flex_table_suite::set_selected_rows_index;
-      double w0 = wall_now();
       if (!save_) {
         af::ref<Shoebox<> > shoebox = reflections["shoebox"];
         for (std::size_t i = 0; i < shoebox.size(); ++i) {
@@ -843,7 +825,6 @@ namespace dials { namespace algorithms {
         }
       }
       set_selected_rows_index(data_, ind, reflections);
-      wall_put_ += wall_now() - w0;
     }
 
     /**
@@ -857,7 +838,6 @@ namespace dials { namespace algorithms {
     std::vector<af::reflection_table> take_many(
       const std::vector<af::shared<std::size_t> >& inds) {
       typedef af::reflection_table::mapped_type column_type;
-      double w0 = wall_now();
       af::ref<Shoebox<> > shoebox = data_["shoebox"];
       std::vector<af::reflection_table> result;
       std::vector<const column_type*> in;
@@ -866,7 +846,6 @@ namespace dials { namespace algorithms {
         in.push_back(&it->second);
       }
       std::vector<std::vector<column_type*> > out(inds.size());
-      double p0 = wall_now();
       for (std::size_t b = 0; b < inds.size(); ++b) {
         af::const_ref<std::size_t> ind = inds[b].const_ref();
         for (std::size_t i = 0; i < ind.size(); ++i) {
@@ -912,8 +891,6 @@ namespace dials { namespace algorithms {
         }
         DIALS_ASSERT(c_sbox < ncols);
       }
-      double p1 = wall_now();
-      wall_parts_[0] += p1 - p0;
       std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
         chunks = row_chunks(inds, 1024);
       take_pool_->run(chunks.size() * ncols, [&](std::size_t k) {
@@ -940,10 +917,6 @@ namespace dials { namespace algorithms {
           *out[b][c], inds[b].const_ref(), r.first, r.second, false);
         in[c]->apply_visitor(visitor);
       });
-      double p2 = wall_now();
-      wall_parts_[1] += p2 - p1;
-      wall_parts_[2] += wall_now() - p2;
-      wall_take_ += wall_now() - w0;
       return result;
     }
 
@@ -957,10 +930,8 @@ namespace dials { namespace algorithms {
                   std::vector<af::reflection_table>& tables) {
       typedef af::reflection_table::mapped_type column_type;
       DIALS_ASSERT(inds.size() == tables.size());
-      double w0 = wall_now();
       std::vector<std::pair<std::size_t, const column_type*> > in;
       std::vector<column_type*> out;
-      double p0 = wall_now();
       for (std::size_t b = 0; b < tables.size(); ++b) {
         DIALS_ASSERT(inds[b].size() == tables[b].nrows());
 
@@ -993,15 +964,14 @@ namespace dials { namespace algorithms {
       if (!pool_) {
         pool_ = boost::make_shared<ParallelFor>(1);
       }
-      double p1 = wall_now();
-      wall_parts_[3] += p1 - p0;
       // Tasks of up to 1024 rows of one column of one batch
       std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
         chunks;
       for (std::size_t k = 0; k < in.size(); ++k) {
         std::size_t n = inds[in[k].first].size();
         for (std::size_t i0 = 0; i0 < n; i0 += 1024) {
-          chunks.push_back(std::make_pair(k, std::make_pair(i0, std::min(n, i0 + 1024))));
+          chunks.push_back(
+            std::make_pair(k, std::make_pair(i0, std::min(n, i0 + 1024))));
         }
       }
       take_pool_->run(chunks.size(), [&](std::size_t t) {
@@ -1013,8 +983,6 @@ namespace dials { namespace algorithms {
                                   true);
         in[k].second->apply_visitor(visitor);
       });
-      wall_parts_[4] += wall_now() - p1;
-      wall_put_ += wall_now() - w0;
     }
 
     /**
@@ -1069,7 +1037,8 @@ namespace dials { namespace algorithms {
       extract_time_ += end_time - start_time;
       af::shared<std::size_t> result;
       if (!process_indices.empty()) {
-        result.insert(result.end(), &process_indices.front(), &process_indices.back() + 1);
+        result.insert(
+          result.end(), &process_indices.front(), &process_indices.back() + 1);
       }
       return result;
     }
@@ -1089,7 +1058,8 @@ namespace dials { namespace algorithms {
                      && sbox.bbox[5] <= frame1_;
       if (buffers_) {
         // As allocate_data(_uninitialised), from the buffer pool
-        af::c_grid<3> accessor(sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
+        af::c_grid<3> accessor(
+          sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
         sbox.data = buffers_->versa<Shoebox<>::float_type>(accessor);
         sbox.mask = buffers_->versa<uint8_t>(accessor);
         if (!covered) {
@@ -1112,7 +1082,8 @@ namespace dials { namespace algorithms {
      */
     void allocate_shoebox_background(Shoebox<>& sbox) const {
       if (buffers_) {
-        af::c_grid<3> accessor(sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
+        af::c_grid<3> accessor(
+          sbox.flat ? 1 : sbox.zsize(), sbox.ysize(), sbox.xsize());
         sbox.background = buffers_->versa<Shoebox<>::float_type>(accessor);
         std::fill(sbox.background.begin(), sbox.background.end(), 0);
       } else {
@@ -1382,10 +1353,6 @@ namespace dials { namespace algorithms {
     std::vector<uint8_t> slice_mask_;
     std::vector<std::size_t> held_;
 
-  public:
-    double wall_parts_[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-
-  private:
     boost::shared_ptr<ParallelFor> pool_;
     boost::shared_ptr<ParallelFor> take_pool_;
     af::shared<Shoebox<> > shoebox_column_;
@@ -1393,15 +1360,6 @@ namespace dials { namespace algorithms {
     std::exception_ptr async_error_;
     std::vector<af::shared<std::size_t> > async_result_;
     std::shared_ptr<BufferPool> buffers_;
-
-  public:
-    // exp48: wall times of the threaded path's steps (prototype diagnostics)
-    double wall_extract_ = 0, wall_take_ = 0, wall_put_ = 0;
-    static double wall_now() {
-      return std::chrono::duration<double>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-    }
   };
 
 }}  // namespace dials::algorithms

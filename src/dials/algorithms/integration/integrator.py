@@ -4,7 +4,6 @@ import collections
 import functools
 import logging
 import math
-import os
 import pickle
 import random
 
@@ -430,12 +429,7 @@ class Parameters:
             nproc = mp.nproc
             if nproc in (None, libtbx.Auto):
                 nproc = processor.CPU_COUNT
-            mp.threads = (
-                mp.method == "multiprocessing"
-                and mp.njobs == 1
-                and nproc > 1
-                and os.environ.get("EXP48_THREADS_AUTO", "1") != "0"
-            )
+            mp.threads = mp.method == "multiprocessing" and mp.njobs == 1 and nproc > 1
 
         # Set the lookup parameters
         lookup = processor.Lookup()
@@ -1185,26 +1179,16 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         :returns: The batches that can now be fitted, with the task to fit
                   each, to run on a worker thread before the batch is put back
         """
-        import time as _t
-
         import numpy as np
 
-        t0 = _t.perf_counter()
-        c0 = _t.thread_time()
         modelled, contributors, fit, needed = result
         main = self.main
         fitter = self.modeller[0]
         newly_final = []
-        prof = getattr(main, "prof", None)
-        if prof is None:
-            prof = main.prof = collections.Counter()
         if modelled is not None:
             reference, prepared = modelled
             self.modelling.process_ordered(frame, reference, prepared)
-            prof["accumulate"] += _t.perf_counter() - t0
-            prof["accumulate cpu"] += _t.thread_time() - c0
             del prepared, reference
-            prof["del"] += _t.perf_counter() - t0
             added = np.bincount(contributors, minlength=len(main.remaining))
             main.remaining -= added
             done = np.flatnonzero((added > 0) & (main.remaining == 0) & ~main.final)
@@ -1229,13 +1213,9 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
                 item[2] -= 1
                 if item[2] == 0:
                     ready.append((item[0], item[1]))
-        prof["before copy"] += _t.perf_counter() - t0
         if ready and main.frozen is None:
             # a copy, so that worker threads fit with profiles nothing changes
             main.frozen = fitter.copy()
-            prof["copies"] += 1
-        prof["total"] += _t.perf_counter() - t0
-        prof["total cpu"] += _t.thread_time() - c0
         return [
             (batch, functools.partial(_fit_finish, main.frozen, fit, batch))
             for batch, fit in ready
@@ -1246,12 +1226,6 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         Check that every batch was fitted
         """
         assert not getattr(self.main, "waiting", None), "batches left unfitted"
-        import os
-
-        if getattr(self.main, "prof", None):
-            if os.environ.get("EXP48_THR_PROF"):
-                logger.info(" one pass ordered: %s", dict(self.main.prof))
-            self.main.prof = None
 
     def data(self):
         """
@@ -1435,11 +1409,7 @@ class Integrator:
         threads, profile fitting by modellers that support it, no profile
         validation and no debug output. Otherwise None.
         """
-        import os
-
         params = self.params
-        if os.environ.get("EXP48_ONE_PASS", "1") == "0":
-            return None
         mp = params.integration.mp
         if not getattr(mp, "threads", False) or mp.method != "multiprocessing":
             return None

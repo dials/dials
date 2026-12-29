@@ -550,11 +550,6 @@ class _FrameReader:
         return image, mask
 
 
-_EXTRACT_THREADS = int(os.environ.get("EXP48_THR_EXTRACT_THREADS", "0"))
-_NOWORK = bool(os.environ.get("EXP48_THR_NOWORK"))
-_THR_BATCH = int(os.environ.get("EXP48_THR_BATCH", "2000"))
-
-
 class _ThreadCopies:
     """
     Copies of one object, one for each thread using it at a time, kept for
@@ -619,12 +614,6 @@ class _ThreadCopies:
             self.used = []
 
 
-def _thread_time():
-    import time as _t
-
-    return _t.thread_time()
-
-
 def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     """
     exp48: the frame loop of Task, with threads (integration.mp.threads).
@@ -656,43 +645,27 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
     release = not processor.save()
 
-    wprof = collections.Counter() if os.environ.get("EXP48_THR_PROF") else None
-
     def work(frame, batch):
-        if wprof is not None:
-            w0, c0 = time(), _thread_time()
         if not hasattr(local, "executor"):
             local.executor = shared.loads(state)
-            if wprof is not None:
-                wprof["loads"] += time() - w0
-        result = None
-        if not _NOWORK:
-            result = getattr(local.executor, method)(frame, batch)
+        result = getattr(local.executor, method)(frame, batch)
         if release and ordered is None:
             release_shoeboxes(batch)
-        if wprof is not None:
-            wprof["wall"] += time() - w0
-            wprof["cpu"] += _thread_time() - c0
-            wprof["n"] += 1
         return result
 
-    if os.environ.get("EXP48_THR_SWITCH"):
-        import sys
-
-        sys.setswitchinterval(float(os.environ["EXP48_THR_SWITCH"]))
-    group = max(1, int(os.environ.get("EXP48_THR_GROUP", group)))
-    extract_threads = _EXTRACT_THREADS or min(8, nthreads)
-    nreaders = int(os.environ.get("EXP48_THR_READERS", max(1, min(4, nthreads // 4))))
+    # More threads copying pixels than this only add memory (per-thread
+    # malloc arenas)
+    extract_threads = min(8, nthreads)
+    nreaders = max(1, min(4, nthreads // 4))
     lookahead = 2 * nreaders + group
-    nworkers = max(1, int(os.environ.get("EXP48_THR_WORKERS", nthreads)))
-    # The shoeboxes in flight are at most about (nworkers + 4) batches
+    nworkers = nthreads
+    # The shoeboxes in flight are at most about (nworkers + 4) batches of at
+    # most batch_rows reflections and batch_bytes of shoeboxes
     max_pending = nworkers + 4
-    batch_bytes = int(float(os.environ.get("EXP48_THR_BATCH_MB", 256)) * 2**20)
+    batch_rows = 2000
+    batch_bytes = 256 * 2**20
     read_time = 0.0
     pending = collections.deque()
-
-    tm = collections.Counter()
-    loop_start = time()
 
     # An executor's ordered step may keep batches back (returning a list
     # rather than None): it later returns them, each with a task to run on a
@@ -708,11 +681,9 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             wait_all or pending[0][3].done() or len(pending) > max_pending
         ):
             frame, ind, batch, future = pending.popleft()
-            t0 = time()
             result = future.result()
-            t1 = time()
             follow = None
-            if ordered is not None and not _NOWORK:
+            if ordered is not None:
                 follow = ordered(frame, batch, result)
             del result
             if follow is None:
@@ -721,37 +692,15 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 deferred[id(batch)] = (ind, batch)
                 for item, task in follow:
                     followups.append((*deferred.pop(id(item)), workers.submit(task)))
-            tm["wait"] += t1 - t0
-            tm["ordered"] += time() - t1
         while followups and (wait_all or followups[0][2].done()):
             ind, batch, future = followups.popleft()
-            t0 = time()
             future.result()
-            tm["wait"] += time() - t0
             done.append((ind, batch))
         if done:
-            t0 = time()
             processor.put_many(done)
-            tm["put"] += time() - t0
-
-    # Reader processes, forked before any threads are started; reader
-    # threads if the images cannot be passed through shared memory
-    stream = None
-    nprocs = int(os.environ.get("EXP48_THR_READER_PROCS", 0))
-    if nprocs > 0 and nframes > 1:
-        from dials.algorithms.integration.image_stream import ForkedImageStream
-
-        try:
-            stream = ForkedImageStream(read, nframes, nprocs)
-        except (KeyError, AssertionError, pickle.PicklingError) as e:
-            logger.debug("Not reading images in processes: %s", e)
-    if stream is not None:
-        nreaders = 0
-        lookahead = 0
-        logger.debug("Reading images with %d processes", nprocs)
 
     with (
-        ThreadPoolExecutor(max(1, nreaders), thread_name_prefix="read") as readers,
+        ThreadPoolExecutor(nreaders, thread_name_prefix="read") as readers,
         ThreadPoolExecutor(nworkers, thread_name_prefix="integrate") as workers,
     ):
         images = collections.deque(
@@ -761,15 +710,13 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
             def read_group(i, g):
                 """The images of frames i to i + g - 1"""
+                nonlocal read_time
                 group_images = []
                 for j in range(i, i + g):
                     st = time()
-                    if stream is not None:
-                        image, mask = stream.get(j)
-                    else:
-                        image, mask = images.popleft().result()
-                    tm["read"] += time() - st
-                    if stream is None and j + lookahead < nframes:
+                    image, mask = images.popleft().result()
+                    read_time += time() - st
+                    if j + lookahead < nframes:
                         images.append(readers.submit(read, j + lookahead))
                     group_images.append(make_image(image, mask))
                 return group_images
@@ -781,12 +728,10 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             g = min(group, nframes)
             current = read_group(0, g)
             frame = processor.frame() + g - 1
-            processor.next_start(current, extract_threads, _THR_BATCH, batch_bytes)
+            processor.next_start(current, extract_threads, batch_rows, batch_bytes)
             i = g
             while current is not None:
-                t0 = time()
                 batches = processor.next_wait_take()
-                tm["extract+take wait"] += time() - t0
                 batch_frame = frame
                 current = None
                 if i < nframes:
@@ -794,10 +739,9 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                     current = read_group(i, g)
                     frame += g
                     processor.next_start(
-                        current, extract_threads, _THR_BATCH, batch_bytes
+                        current, extract_threads, batch_rows, batch_bytes
                     )
                     i += g
-                t0 = time()
                 for ind, batch in batches:
                     pending.append(
                         (
@@ -807,7 +751,6 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                             workers.submit(work, batch_frame, batch),
                         )
                     )
-                tm["submit"] += time() - t0
                 del batches
                 finish(False)
             finish(True)
@@ -819,8 +762,6 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 item[3].cancel()
             for item in followups:
                 item[2].cancel()
-            if stream is not None:
-                stream.close()
     # the workers have finished: their copies can be used by the next pass
     shared.release()
     try:
@@ -829,70 +770,7 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         pass
     else:
         release_pool()
-    read_time = tm.pop("read", 0.0)
-    logger.info(
-        " Threaded loop %.2f s wall (main thread): read wait %.2f s, %s",
-        time() - loop_start,
-        read_time,
-        ", ".join(f"{k} {v:.2f} s" for k, v in sorted(tm.items())),
-    )
-    logger.info(
-        " C++ wall: extract %.2f s, take %.2f s, put %.2f s",
-        processor.wall_extract,
-        processor.wall_take,
-        processor.wall_put,
-    )
-    logger.info(
-        " C++ parts: take prep %.2f copy %.2f dealloc %.2f; put prep %.2f copy %.2f",
-        *processor.wall_parts()[:5],
-    )
-    if wprof:
-        logger.info(
-            " workers: %d batches, wall %.1f s, thread cpu %.1f s, loads %.1f s",
-            wprof["n"],
-            wprof["wall"],
-            wprof["cpu"],
-            wprof["loads"],
-        )
-    if os.environ.get("EXP48_THR_MI"):
-        _log_malloc("end of threaded loop")
     return read_time
-
-
-def _log_malloc(what):
-    """exp48 diagnostic: heap use, then the same after malloc_trim"""
-    import ctypes
-
-    class _MI(ctypes.Structure):
-        _fields_ = [
-            (n, ctypes.c_size_t)
-            for n in (
-                "arena ordblks smblks hblks hblkhd usmblks fsmblks uordblks"
-                " fordblks keepcost"
-            ).split()
-        ]
-
-    libc = ctypes.CDLL("libc.so.6")
-    libc.mallinfo2.restype = _MI
-
-    def rss():
-        with open("/proc/self/status") as f:
-            return int(f.read().split("VmRSS:")[1].split()[0]) / 1e6
-
-    mi = libc.mallinfo2()
-    r0 = rss()
-    libc.malloc_trim(0)
-    logger.info(
-        " %s: rss %.2f GB (%.2f after trim), arena %.2f GB used %.2f free %.2f"
-        " mmap %.2f",
-        what,
-        r0,
-        rss(),
-        mi.arena / 1e9,
-        mi.uordblks / 1e9,
-        mi.fordblks / 1e9,
-        mi.hblkhd / 1e9,
-    )
 
 
 class Task:

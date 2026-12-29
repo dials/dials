@@ -333,7 +333,8 @@ namespace dials { namespace algorithms {
       af::shared<std::size_t> result;
       for (std::size_t i = 0; i < modellers_.size(); ++i) {
         if (prepared->prepared[i]) {
-          af::shared<std::size_t> p = modellers_[i]->fit_profiles(prepared->prepared[i]);
+          af::shared<std::size_t> p =
+            modellers_[i]->fit_profiles(prepared->prepared[i]);
           for (std::size_t j = 0; j < p.size(); ++j) {
             result.push_back(offset[i] + p[j]);
           }

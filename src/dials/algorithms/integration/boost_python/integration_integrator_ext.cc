@@ -366,8 +366,10 @@ namespace dials { namespace algorithms { namespace boost_python {
   af::shared<std::size_t> next_extract_nogil(ShoeboxProcessor& self,
                                              boost::python::list images,
                                              std::size_t nthreads) {
-    return is_int_image_list(images) ? next_extract_impl<int>(self, images, nthreads)
-                                     : next_extract_impl<double>(self, images, nthreads);
+    if (is_int_image_list(images)) {
+      return next_extract_impl<int>(self, images, nthreads);
+    }
+    return next_extract_impl<double>(self, images, nthreads);
   }
 
   // exp48: next_batches() then take() of each batch, with one release of the
@@ -439,12 +441,6 @@ namespace dials { namespace algorithms { namespace boost_python {
     }
     PyBuffer_Release(&view);
     return out;
-  }
-
-  // exp48: put() a list of (indices, rows) pairs with one release of the GIL
-  boost::python::tuple processor_wall_parts(const ShoeboxProcessor& self) {
-    const double* w = self.wall_parts_;
-    return boost::python::make_tuple(w[0], w[1], w[2], w[3], w[4], w[5]);
   }
 
   // exp48: next_batches_start(); the images list must be kept alive by the
@@ -538,6 +534,7 @@ namespace dials { namespace algorithms { namespace boost_python {
     }
   }
 
+  // exp48: put() a list of (indices, rows) pairs with one release of the GIL
   void processor_put_many_nogil(ShoeboxProcessor& self, boost::python::list items) {
     std::vector<af::shared<std::size_t> > inds;
     std::vector<af::reflection_table> tables;
@@ -670,10 +667,6 @@ namespace dials { namespace algorithms { namespace boost_python {
            &next_start,
            (arg("images"), arg("nthreads"), arg("batch_size"), arg("batch_bytes")))
       .def("next_wait_take", &next_wait_take)
-      .def("wall_parts", &processor_wall_parts)
-      .def_readonly("wall_extract", &ShoeboxProcessor::wall_extract_)
-      .def_readonly("wall_take", &ShoeboxProcessor::wall_take_)
-      .def_readonly("wall_put", &ShoeboxProcessor::wall_put_)
       .def("take", &processor_take_nogil)
       .def("put", &processor_put_nogil)
       .def("frame0", &ShoeboxProcessor::frame0)
