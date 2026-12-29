@@ -459,13 +459,13 @@ class ProfileModelReport(Report):
     A class to store the profile model report
     """
 
-    def __init__(self, experiments, fitter, reflections):
+    def __init__(self, experiments, fitter, reflections=None):
         """
-        Create the integration report
+        Create the profile model report
 
         :param experiments: The experiment list
-        :param profile_model: The profile model
-        :param reflections: The reflection table
+        :param fitter: The profile model
+        :param reflections: The reflection table (not used)
         """
         # Initialise the report class
         super().__init__()

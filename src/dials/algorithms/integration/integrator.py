@@ -1116,7 +1116,6 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
         self.modeller = modeller
         self.modelling = ProfileModellerExecutor(experiments, modeller)
         self.main = _MainThreadState()
-        self.main.references = []
 
     def initialize(self, frame0, frame1, reflections):
         """
@@ -1204,10 +1203,8 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
             self.modelling.process_ordered(frame, reference, prepared)
             prof["accumulate"] += _t.perf_counter() - t0
             prof["accumulate cpu"] += _t.thread_time() - c0
-            del prepared
-            del reference["shoebox"]
+            del prepared, reference
             prof["del"] += _t.perf_counter() - t0
-            main.references.append(reference)
             added = np.bincount(contributors, minlength=len(main.remaining))
             main.remaining -= added
             done = np.flatnonzero((added > 0) & (main.remaining == 0) & ~main.final)
@@ -1258,9 +1255,9 @@ class OnePassIntegratorExecutor(IntegratorExecutor):
 
     def data(self):
         """
-        :return: The profile modeller and the modelled reference reflections
+        :return: The profile modeller
         """
-        return self.modeller, self.main.references
+        return self.modeller
 
     def __getinitargs__(self):
         """
@@ -1477,24 +1474,15 @@ class Integrator:
         :param data: The executor's data() for each job
         """
         modeller = None
-        references = []
         for value in data.values():
-            if value is None:
-                continue
-            modeller, refs = value
-            references.extend(refs)
+            if value is not None:
+                modeller = value
         if modeller is None:
             return
         # every profile is final; finalize() marks the model so
         modeller.modellers[0].finalize()
-        # (the tables are parts of one table: no ids to renumber, as concat does)
-        reference = flex.reflection_table()
-        for table in references:
-            reference.extend(table)
-        reference.sort("exp48.row")
-        del reference["exp48.row"]
         self.profile_model_report = ProfileModelReport(
-            self.experiments, modeller.modellers[0], reference
+            self.experiments, modeller.modellers[0]
         )
         logger.info("")
         logger.info(self.profile_model_report.as_str(prefix=" "))
@@ -1749,7 +1737,6 @@ class Integrator:
 
         def _make_executor(one_pass, profile_fitter):
             if one_pass is not None:
-                self.reflections["exp48.row"] = flex.size_t_range(len(self.reflections))
                 return OnePassIntegratorExecutor(
                     self.experiments,
                     one_pass,
@@ -1861,7 +1848,6 @@ class Integrator:
                 if one_pass is not None:
                     # each subset would model the profiles from its own
                     # reference reflections: model them all first instead
-                    del self.reflections["exp48.row"]
                     one_pass = None
                     executor = _make_executor(None, self.fit_profiles())
                     tables = _iterative_table_split(
@@ -1888,7 +1874,6 @@ Splitting reflection table into %s subsets for processing
                 self.reflections = reflections
 
         if one_pass is not None:
-            del self.reflections["exp48.row"]
             self.report_one_pass_modelling(one_pass_data)
 
         # Finalize the reflections
