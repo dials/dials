@@ -511,6 +511,12 @@ _NOWORK = bool(os.environ.get("EXP48_THR_NOWORK"))
 _THR_BATCH = int(os.environ.get("EXP48_THR_BATCH", "2000"))
 
 
+def _thread_time():
+    import time as _t
+
+    return _t.thread_time()
+
+
 def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
     """
     exp48: the frame loop of Task, with threads (integration.mp.threads).
@@ -540,7 +546,11 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
     release = not processor.save()
 
+    wprof = collections.Counter() if os.environ.get("EXP48_THR_PROF") else None
+
     def work(frame, batch):
+        if wprof is not None:
+            w0, c0 = time(), _thread_time()
         if not hasattr(local, "executor"):
             local.executor = pickle.loads(state)
         result = None
@@ -548,6 +558,10 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             result = getattr(local.executor, method)(frame, batch)
         if release and ordered is None:
             release_shoeboxes(batch)
+        if wprof is not None:
+            wprof["wall"] += time() - w0
+            wprof["cpu"] += _thread_time() - c0
+            wprof["n"] += 1
         return result
 
     if os.environ.get("EXP48_THR_SWITCH"):
@@ -555,12 +569,6 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
 
         sys.setswitchinterval(float(os.environ["EXP48_THR_SWITCH"]))
     group = max(1, int(os.environ.get("EXP48_THR_GROUP", group)))
-    # Freed shoeboxes stay in the threads' malloc arenas; return them
-    trim_every = int(os.environ.get("EXP48_THR_TRIM", 0))
-    if trim_every:
-        import ctypes
-
-        _libc = ctypes.CDLL("libc.so.6")
     extract_threads = _EXTRACT_THREADS or min(8, nthreads)
     nreaders = int(os.environ.get("EXP48_THR_READERS", max(1, min(4, nthreads // 4))))
     lookahead = 2 * nreaders + group
@@ -620,10 +628,9 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
             readers.submit(read, i) for i in range(min(lookahead, nframes))
         )
         try:
-            i = 0
-            while i < nframes:
-                # a group of frames, copied into the shoeboxes at once
-                g = min(group, nframes - i)
+
+            def read_group(i, g):
+                """The images of frames i to i + g - 1"""
                 group_images = []
                 for j in range(i, i + g):
                     st = time()
@@ -631,31 +638,48 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                         image, mask = stream.get(j)
                     else:
                         image, mask = images.popleft().result()
-                    read_time += time() - st
+                    tm["read"] += time() - st
                     if stream is None and j + lookahead < nframes:
                         images.append(readers.submit(read, j + lookahead))
                     group_images.append(make_image(image, mask))
-                    del image, mask
-                frame = processor.frame() + g - 1
+                return group_images
+
+            # A pipeline: while the pixels of a group of frames are copied
+            # into the shoeboxes (in C++, on the pool), the reflections
+            # completed by the previous group are handed to the workers and
+            # the processed batches put back
+            g = min(group, nframes)
+            current = read_group(0, g)
+            frame = processor.frame() + g - 1
+            processor.next_start(current, extract_threads, _THR_BATCH, batch_bytes)
+            i = g
+            while current is not None:
                 t0 = time()
-                batches = processor.next_take(
-                    group_images, extract_threads, _THR_BATCH, batch_bytes
-                )
-                tm["extract+take"] += time() - t0
-                del group_images
+                batches = processor.next_wait_take()
+                tm["extract+take wait"] += time() - t0
+                batch_frame = frame
+                current = None
+                if i < nframes:
+                    g = min(group, nframes - i)
+                    current = read_group(i, g)
+                    frame += g
+                    processor.next_start(
+                        current, extract_threads, _THR_BATCH, batch_bytes
+                    )
+                    i += g
                 t0 = time()
                 for ind, batch in batches:
                     pending.append(
-                        (frame, ind, batch, workers.submit(work, frame, batch))
+                        (
+                            batch_frame,
+                            ind,
+                            batch,
+                            workers.submit(work, batch_frame, batch),
+                        )
                     )
                 tm["submit"] += time() - t0
                 del batches
                 finish(False)
-                i += g
-                if trim_every and i // trim_every != (i - g) // trim_every:
-                    t0 = time()
-                    _libc.malloc_trim(0)
-                    tm["trim"] += time() - t0
             finish(True)
         finally:
             for future in images:
@@ -664,6 +688,7 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
                 item[3].cancel()
             if stream is not None:
                 stream.close()
+    read_time = tm.pop("read", 0.0)
     logger.info(
         " Threaded loop %.2f s wall (main thread): read wait %.2f s, %s",
         time() - loop_start,
@@ -680,6 +705,13 @@ def _process_threaded(processor, executor, read, nframes, nthreads, group=8):
         " C++ parts: take prep %.2f copy %.2f dealloc %.2f; put prep %.2f copy %.2f",
         *processor.wall_parts()[:5],
     )
+    if wprof:
+        logger.info(
+            " workers: %d batches, wall %.1f s, thread cpu %.1f s",
+            wprof["n"],
+            wprof["wall"],
+            wprof["cpu"],
+        )
     if os.environ.get("EXP48_THR_MI"):
         _log_malloc("end of threaded loop")
     return read_time

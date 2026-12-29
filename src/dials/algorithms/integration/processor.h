@@ -260,6 +260,7 @@ namespace dials { namespace algorithms {
       DIALS_ASSERT(data.contains("shoebox"));
       DIALS_ASSERT(data.size() > 0);
       af::const_ref<Shoebox<> > shoebox = data["shoebox"];
+      shoebox_column_ = data["shoebox"];
       std::size_t size = nframes_ * npanels_;
       std::vector<std::size_t> num(size, 0);
       std::vector<std::size_t> count(size, 0);
@@ -588,7 +589,7 @@ namespace dials { namespace algorithms {
         DIALS_ASSERT(images[f]->npanels() == npanels_);
       }
       double start_time = timestamp();
-      af::ref<Shoebox<> > shoebox = data_["shoebox"];
+      af::ref<Shoebox<> > shoebox = shoebox_column_.ref();
 
       // Split each frame's shoeboxes into contiguous chunks, each copied by
       // one thread. Different frames write different slices of a shoebox, so
@@ -724,7 +725,7 @@ namespace dials { namespace algorithms {
       wall_extract_ += wall_now() - w0;
       held_.insert(held_.end(), ind.begin(), ind.end());
       std::vector<af::shared<std::size_t> > result;
-      af::const_ref<Shoebox<> > shoebox = data_["shoebox"];
+      af::const_ref<Shoebox<> > shoebox = shoebox_column_.const_ref();
       std::size_t start = 0, count = 0, bytes = 0;
       for (std::size_t i = 0; i < held_.size(); ++i) {
         const int6& b = shoebox[held_[i]].bbox;
@@ -746,6 +747,50 @@ namespace dials { namespace algorithms {
         start = held_.size();
       }
       held_.erase(held_.begin(), held_.begin() + start);
+      return result;
+    }
+
+    ~ShoeboxProcessor() {
+      if (async_.joinable()) {
+        async_.join();
+      }
+    }
+
+    /**
+     * exp48: start next_batches() on a background thread, so the caller can
+     * meanwhile put() earlier batches (which touches other columns of the
+     * table) or work in Python; next_batches_wait() returns the result. The
+     * images must outlive the call to next_batches_wait().
+     */
+    template <typename T>
+    void next_batches_start(const std::vector<const Image<T>*>& images,
+                            std::size_t nthreads,
+                            std::size_t batch_size,
+                            std::size_t batch_bytes) {
+      DIALS_ASSERT(!async_.joinable());
+      async_error_ = std::exception_ptr();
+      async_result_.clear();
+      async_ = std::thread([this, images, nthreads, batch_size, batch_bytes]() {
+        try {
+          async_result_ = next_batches(images, nthreads, batch_size, batch_bytes);
+        } catch (...) {
+          async_error_ = std::current_exception();
+        }
+      });
+    }
+
+    /**
+     * exp48: wait for next_batches_start()
+     * @returns The batches of reflection indices
+     */
+    std::vector<af::shared<std::size_t> > next_batches_wait() {
+      DIALS_ASSERT(async_.joinable());
+      async_.join();
+      if (async_error_) {
+        std::rethrow_exception(async_error_);
+      }
+      std::vector<af::shared<std::size_t> > result;
+      result.swap(async_result_);
       return result;
     }
 
@@ -848,8 +893,8 @@ namespace dials { namespace algorithms {
         DIALS_ASSERT(out[b].size() == in.size());
       }
       std::size_t ncols = in.size();
-      if (!pool_) {
-        pool_ = boost::make_shared<ParallelFor>(1);
+      if (!take_pool_) {
+        take_pool_ = boost::make_shared<ParallelFor>(pool_ ? pool_->size() : 1);
       }
       // Unless saved, the shoeboxes are moved to the rows taken, and the
       // table keeps the new rows' empty shoeboxes (with the same bounding
@@ -871,7 +916,7 @@ namespace dials { namespace algorithms {
       wall_parts_[0] += p1 - p0;
       std::vector<std::pair<std::size_t, std::pair<std::size_t, std::size_t> > >
         chunks = row_chunks(inds, 1024);
-      pool_->run(chunks.size() * ncols, [&](std::size_t k) {
+      take_pool_->run(chunks.size() * ncols, [&](std::size_t k) {
         std::size_t c = k % ncols;
         std::size_t b = chunks[k / ncols].first;
         std::pair<std::size_t, std::size_t> r = chunks[k / ncols].second;
@@ -959,7 +1004,7 @@ namespace dials { namespace algorithms {
           chunks.push_back(std::make_pair(k, std::make_pair(i0, std::min(n, i0 + 1024))));
         }
       }
-      pool_->run(chunks.size(), [&](std::size_t t) {
+      take_pool_->run(chunks.size(), [&](std::size_t t) {
         std::size_t k = chunks[t].first;
         copy_rows_visitor visitor(*out[k],
                                   inds[in[k].first].const_ref(),
@@ -1342,6 +1387,11 @@ namespace dials { namespace algorithms {
 
   private:
     boost::shared_ptr<ParallelFor> pool_;
+    boost::shared_ptr<ParallelFor> take_pool_;
+    af::shared<Shoebox<> > shoebox_column_;
+    std::thread async_;
+    std::exception_ptr async_error_;
+    std::vector<af::shared<std::size_t> > async_result_;
     std::shared_ptr<BufferPool> buffers_;
 
   public:

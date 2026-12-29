@@ -443,6 +443,46 @@ namespace dials { namespace algorithms { namespace boost_python {
     return boost::python::make_tuple(w[0], w[1], w[2], w[3], w[4], w[5]);
   }
 
+  // exp48: next_batches_start(); the images list must be kept alive by the
+  // caller until next_wait_take()
+  template <typename T>
+  void next_start_impl(ShoeboxProcessor& self,
+                       boost::python::list images,
+                       std::size_t nthreads,
+                       std::size_t batch_size,
+                       std::size_t batch_bytes) {
+    std::vector<const Image<T>*> ptrs = image_pointers<T>(images);
+    self.next_batches_start(ptrs, nthreads, batch_size, batch_bytes);
+  }
+
+  void next_start(ShoeboxProcessor& self,
+                  boost::python::list images,
+                  std::size_t nthreads,
+                  std::size_t batch_size,
+                  std::size_t batch_bytes) {
+    if (is_int_image_list(images)) {
+      next_start_impl<int>(self, images, nthreads, batch_size, batch_bytes);
+    } else {
+      next_start_impl<double>(self, images, nthreads, batch_size, batch_bytes);
+    }
+  }
+
+  // exp48: next_batches_wait() then take_many(), without the GIL
+  boost::python::list next_wait_take(ShoeboxProcessor& self) {
+    std::vector<af::shared<std::size_t> > inds;
+    std::vector<af::reflection_table> tables;
+    {
+      dials::util::ScopedGILRelease nogil;
+      inds = self.next_batches_wait();
+      tables = self.take_many(inds);
+    }
+    boost::python::list result;
+    for (std::size_t i = 0; i < inds.size(); ++i) {
+      result.append(boost::python::make_tuple(inds[i], tables[i]));
+    }
+    return result;
+  }
+
   void processor_put_many_nogil(ShoeboxProcessor& self, boost::python::list items) {
     std::vector<af::shared<std::size_t> > inds;
     std::vector<af::reflection_table> tables;
@@ -536,7 +576,7 @@ namespace dials { namespace algorithms { namespace boost_python {
       .def("process", pure_virtual(&Executor::process))
       .enable_pickling();
 
-    class_<ShoeboxProcessor>("ShoeboxProcessor", no_init)
+    class_<ShoeboxProcessor, boost::noncopyable>("ShoeboxProcessor", no_init)
       .def(init<af::reflection_table, std::size_t, int, int, bool, bool>(
         (arg("data"),
          arg("npanels"),
@@ -558,6 +598,10 @@ namespace dials { namespace algorithms { namespace boost_python {
             arg("batch_size"),
             arg("batch_bytes") = 0))
       .def("put_many", &processor_put_many_nogil)
+      .def("next_start",
+           &next_start,
+           (arg("images"), arg("nthreads"), arg("batch_size"), arg("batch_bytes")))
+      .def("next_wait_take", &next_wait_take)
       .def("wall_parts", &processor_wall_parts)
       .def_readonly("wall_extract", &ShoeboxProcessor::wall_extract_)
       .def_readonly("wall_take", &ShoeboxProcessor::wall_take_)
