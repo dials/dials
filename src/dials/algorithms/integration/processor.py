@@ -933,6 +933,10 @@ class Task:
                 self.params.mp.nproc,
                 group=1 if self.params.shoebox.flatten else 8,
             )
+            # with the malloc tuning (mmap off) the sweep's freed shoebox
+            # arrays stay in the heap as holes; give them back before the next
+            # sweep (6NKQ, 7 sweeps: 53 GB of free heap kept by the end)
+            dials.release_freed_memory()
         else:
             read_time = 0.0
             for i in range(len(imageset)):
